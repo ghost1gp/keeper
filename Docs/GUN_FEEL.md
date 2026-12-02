@@ -530,3 +530,15 @@ cargador fuera de cuadro.
 - **M4 vuelve a FOV 56** (`Scripts/ads_vm_fov_1202c.py`): con 71 el desfase alza/poste caminando en ADS (referencia `Call of Duty 2026-11-27 00-07-40.mp4`, suite sway_ads) bajaba ~25 %. Kastov con 78 / -3 queda dentro de tolerancia en `sight_osc`; `sight_y` +2,5 px.
 - Espejo de codigo: https://github.com/ghost1gp/keeper (privado, solo codigo; `Scripts/sync_code_repo.ps1`, hook post-commit).
 - Hook post-commit del espejo de codigo corre en primer plano.
+
+## Martillazo en ADS (2026-12-02)
+
+Ghost: "no se aprecia que retroceda el martillazo". `[SIGHTLOG]` ahora trae como ultima columna `VmKickPos.X` (cm, negativo =
+hacia el ojo). Rafaga ADS de 2 s: Kastov max -2,67 cm, M4 -2,08 cm. Se subio `KickBackADS`/`ADSKickBackMaxCm`
+(`Scripts/ads_hammer_1202.py`): Kastov 2,45/2,7 -> 2,9/3,3, M4 1,7/2,1 -> 2,8/3,4. Resultado: max -3,95 cm en las dos; el alza
+crece x1,20 (Kastov, video x1,16) y x1,27 (M4, video x1,48, que se habia bajado a x1,15). Con 3,4/3,6 el pop de mano subia a 3,4
+(umbral 1,5), por eso el valor intermedio. Efecto colateral: `sight_y` Kastov en rafaga ADS +5 px (arma mas cerca del ojo).
+
+Pops de recarga (`m_mag.rel_pop` etc.): el salto de la muneca (4 cm en 3 cuadros, t~2,87 s) ocurre en `ReloadEmpty` cuando la mano
+izquierda va al cargador; el baseline de `m_dry` ya tenia 4,78. No es el pivote (con `cg_hipWristPivotLeft 0` es igual): el paso
+`m_mag` ahora llega a la recarga antes de acabar los 3 s, asi que mide el salto que antes no veia. No se toco.
