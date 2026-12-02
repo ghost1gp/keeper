@@ -804,7 +804,7 @@ void AMW19Character::UpdateStepMetrics(float DeltaTime)
 				{
 					// Serie para comparar con un video (Scripts/video/sway_fit.awk): mira en px, rotación de la cámara y FOV del mundo.
 					const FRotator CR = FirstPersonCamera->GetComponentRotation();
-					UE_LOG(LogTemp, Log, TEXT("[SIGHTLOG] %.4f %.3f %.3f %.5f %.5f %.3f"), T, M.SightPxX.Last(), M.SightPxY.Last(), CR.Yaw, CR.Pitch, FirstPersonCamera->FieldOfView);
+					UE_LOG(LogTemp, Log, TEXT("[SIGHTLOG] %.4f %.3f %.3f %.5f %.5f %.3f %.3f"), T, M.SightPxX.Last(), M.SightPxY.Last(), CR.Yaw, CR.Pitch, FirstPersonCamera->FieldOfView, VmKickPos.X);
 				}
 			}
 		}
