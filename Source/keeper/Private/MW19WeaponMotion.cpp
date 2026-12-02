@@ -1,0 +1,645 @@
+// Movimiento procedural del arma estilo MW: bob del viewmodel por postura, atenuación del sway idle
+// al moverse/girar, peso del sway en ADS y escalas de kick. Los valores por defecto son los dvars que
+// se leyeron en la consola del juego; la matemática es nuestra (interpretación de lo que hace cada uno).
+
+#include "MW19WeaponMotion.h"
+#include "MW19Character.h"
+#include "MW19MovementComponent.h"
+#include "MW19CameraComponent.h"
+#include "MW19WeaponComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "HAL/IConsoleManager.h"
+#include "Engine/Engine.h"
+
+// ---------------- Recoil ----------------
+static TAutoConsoleVariable<float> CVarViewKickScale(
+	TEXT("bg_recoil_viewkick_scale"), 1.f,
+	TEXT("Escala del kick que mueve la mira (recoil real). MW: 1."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarGunKickScale(
+	TEXT("bg_recoil_gunkick_scale"), 1.f,
+	TEXT("Escala del kick visual del arma (punch de cámara + capa de recoil de la animación). No mueve la mira. MW: 1."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarRecoilResetCooldown(
+	TEXT("bg_weaponmotion_recoil_anim_time_reset_cooldown"), 300.f,
+	TEXT("ms sin disparar tras los que el patrón de recoil vuelve al primer tiro. MW: 300."), ECVF_Default);
+
+// ---------------- Sway ----------------
+static TAutoConsoleVariable<float> CVarSpringADSWeight(
+	TEXT("bg_weaponmotion_cinematicmotion_viewmodel_spring_ads_weight"), 0.1f,
+	TEXT("Peso del sway de giro del viewmodel en ADS (1 = igual que en cadera). MW: 0.1."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarIdleMaxMoveFactor(
+	TEXT("bg_weaponmotion_idle_max_move_factor"), 0.25f,
+	TEXT("Factor del sway idle al moverse a idle_max_move_speed o más (1 = no cambia). MW: 1; 0,25 iguala la oscilación caminando en ADS de los videos (sway 8 direcciones y quieto)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleMaxMoveSpeed(
+	TEXT("bg_weaponmotion_idle_max_move_speed"), 40.f,
+	TEXT("Velocidad (pulgadas/s) a la que se llega a idle_max_move_factor. MW: 40."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleMaxTurnFactor(
+	TEXT("bg_weaponmotion_idle_max_turn_factor"), 0.5f,
+	TEXT("Factor del sway idle al girar a idle_max_turn_speed o más. MW: 0.5."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleMaxTurnSpeed(
+	TEXT("bg_weaponmotion_idle_max_turn_speed"), 45.f,
+	TEXT("Velocidad de giro (grados/s) a la que se llega a idle_max_turn_factor. MW: 45."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleSmoothIn(
+	TEXT("bg_weaponmotion_idle_movement_smooth_duration_in"), 800.f,
+	TEXT("ms para que el sway idle baje al empezar a moverse/girar. MW: 800."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleSmoothOut(
+	TEXT("bg_weaponmotion_idle_movement_smooth_duration_out"), 800.f,
+	TEXT("ms para que el sway idle vuelva al dejar de moverse/girar. MW: 800."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarIdleSwayFreqX(
+	TEXT("r_scope_relief_sway_freq_x"), 0.85f,
+	TEXT("Escala de frecuencia del eje X (yaw) del sway idle en ADS (período 4 s / escala). Video kastov-m4-sway-ads: 0,85 (4,7 s)."), ECVF_Default);
+// (antes 1,3 y 1,1, de la cvar de MW del mismo nombre; el video da la vertical casi el doble de rápida)
+static TAutoConsoleVariable<float> CVarIdleSwayFreqY(
+	TEXT("r_scope_relief_sway_freq_y"), 1.38f,
+	TEXT("Escala de frecuencia del eje Y (pitch) del sway idle en ADS. Video kastov-m4-sway-ads: 1,38 (2,9 s)."), ECVF_Default);
+
+// ---------------- Salto / caída ----------------
+static TAutoConsoleVariable<float> CVarZVelTimeJump(
+	TEXT("bg_weaponmotion_movement_z_vel_time_jump"), 100.f,
+	TEXT("ms con los que el arma sigue la velocidad vertical al subir (salto). MW: 100."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZVelTimeFall(
+	TEXT("bg_weaponmotion_movement_z_vel_time_fall"), 100.f,
+	TEXT("ms con los que el arma sigue la velocidad vertical al bajar (caída). MW: 100."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZVelOffset(
+	TEXT("cg_weaponZVelOffset"), 0.4f,
+	TEXT("cm que baja (al subir) o sube (al caer) el arma por cada m/s de velocidad vertical (nuestro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZVelOffsetMax(
+	TEXT("cg_weaponZVelOffsetMax"), 6.f,
+	TEXT("Tope en cm del desplazamiento vertical del arma al saltar/caer (nuestro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZVelOffsetMaxUp(
+	TEXT("cg_weaponZVelOffsetMaxUp"), -1.f,
+	TEXT("Tope en cm de lo que SUBE el arma al caer (-1 = cg_weaponZVelOffsetMax). MW19 sube mucho menos de lo que baja al despegar."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZVelPitch(
+	TEXT("cg_weaponZVelPitch"), 0.6f,
+	TEXT("Grados de pitch del arma por cada m/s de velocidad vertical (nuestro), con el mismo tope relativo."), ECVF_Default);
+
+// ---------------- Stride: el arma y la mira se desplazan según la dirección en que caminás ----------------
+#define MW19_STRIDE_CVAR(Name, Default) \
+	static TAutoConsoleVariable<float> CVarStride_##Name( \
+		TEXT("bg_weaponmotion_stride_" #Name), Default, TEXT("Stride (MW: " #Default ")."), ECVF_Default);
+MW19_STRIDE_CVAR(gun_offset_hip_forward, -0.05f)
+MW19_STRIDE_CVAR(gun_offset_hip_side, -0.05f)
+MW19_STRIDE_CVAR(gun_offset_hip_up, 0.f)
+MW19_STRIDE_CVAR(gun_offset_ads_forward, 0.006f)
+MW19_STRIDE_CVAR(gun_offset_ads_side, 0.003f)
+MW19_STRIDE_CVAR(gun_offset_ads_up, 0.f)
+MW19_STRIDE_CVAR(view_offset_hip_forward, 0.02f)
+MW19_STRIDE_CVAR(view_offset_hip_side, 0.02f)
+MW19_STRIDE_CVAR(view_offset_hip_up, 0.f)
+MW19_STRIDE_CVAR(view_offset_ads_forward, 0.06f)
+MW19_STRIDE_CVAR(view_offset_ads_side, 0.06f)
+MW19_STRIDE_CVAR(view_offset_ads_up, 0.f)
+MW19_STRIDE_CVAR(max_speed_hip, 80.f)
+MW19_STRIDE_CVAR(max_speed_ads, 40.f)
+#undef MW19_STRIDE_CVAR
+
+// Por arma: FWeaponFeelStats "Caminar ADS". 999 = usar el stat del arma (cualquier otro valor lo pisa para todas, para probar).
+// Caminar agachado desde la cadera (video jump-crouch-prone-to-implement.mp4, 47-61 s). Todas las armas; parado no cambia.
+static TAutoConsoleVariable<float> CVarCrouchStrideScale(TEXT("cg_crouchStrideScale"), 0.15f, TEXT("Agachado (cadera): escala del stride respecto de parado."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrouchMovePitch(TEXT("cg_crouchMovePitch"), 0.28f, TEXT("Agachado (cadera): cabeceo del arma al caminar, a velocidad completa (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrouchMoveYaw(TEXT("cg_crouchMoveYaw"), -0.43f, TEXT("Agachado (cadera): guiñada del arma al caminar, a velocidad completa (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarADSStrideSide(TEXT("cg_adsStrideSide"), 999.f, TEXT("Escala del corrimiento de costado de la mira caminando en ADS (999 = stat del arma)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarADSStrideForward(TEXT("cg_adsStrideForward"), 999.f, TEXT("Escala del corrimiento adelante/atrás de la mira caminando en ADS (999 = stat del arma; puede ser negativo)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarADSStrideUp(TEXT("cg_adsStrideUp"), 999.f, TEXT("Grados que sube el arma caminando en ADS a velocidad máxima de ADS (999 = stat del arma)."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarStrideScale(
+	TEXT("cg_weaponStrideScale"), 0.2f,
+	TEXT("Multiplicador global del stride (nuestro). Offset del arma = velocidad (pulgadas/s, tope max_speed) × gun_offset pulgadas; ")
+	TEXT("offset de vista = velocidad × view_offset grados de giro del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarWeaponMotionDebug(
+	TEXT("cg_weaponMotionDebug"), 0,
+	TEXT("1 = muestra en pantalla el stride y el bob del arma; 2 = además lo escribe en el log."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideIdleFraction(
+	TEXT("cg_weaponStrideIdleFraction"), 0.f,
+	TEXT("Desfase de stride estando quieto, como fracción del máximo caminando (nuestro). 0 = nada."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideADSScale(
+	TEXT("cg_weaponStrideADSScale"), 1.0f, // video de Ghost 00-07-40 (M4 en ADS caminando): alza ±4 px vertical, 5-8 px de costado; con 1.0 da 9 x 7
+	TEXT("Multiplicador del stride apuntando (ADS). 1 = como MW, menos = la mira se corre menos al caminar."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideBackwardScale(
+	TEXT("cg_weaponStrideBackwardScale"), 0.1f,
+	TEXT("Escala del stride caminando hacia atrás (reemplaza a cg_weaponStrideScale en ese caso; nuestro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideRandomness(
+	TEXT("cg_weaponStrideRandomness"), 0.25f,
+	TEXT("Variación aleatoria suave del stride (0 = nada, 0.25 = ±25% y algo de desvío lateral; nuestro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideRandomRate(
+	TEXT("cg_weaponStrideRandomRate"), 0.7f,
+	TEXT("Qué tan rápido cambia esa variación (nuestro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideTurnFactor(
+	TEXT("cg_weaponStrideTurnFactor"), 0.5f,
+	TEXT("Desfase de stride al girar la cámara a bg_weaponmotion_idle_max_turn_speed o más, como fracción del máximo caminando (nuestro; 0 = apagado)."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarStrideIdleDir(
+	TEXT("cg_weaponStrideIdleDir"), TEXT("1 0"),
+	TEXT("Dirección del desfase de stride quieto, como si caminaras (adelante derecha). \"1 0\" = como caminando hacia adelante, \"1 1\" = diagonal (nuestro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideTrackRate(
+	TEXT("cg_weaponStrideTrackRate"), 6.f,
+	TEXT("Qué tan rápido el stride sigue los cambios de dirección/velocidad (nuestro, 1/s)."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarZSpringFreq(
+	TEXT("cg_weaponZSpringFreq"), 1.5f,
+	TEXT("Frecuencia (Hz) del resorte vertical del arma al saltar/aterrizar. Ajustado contra MW19 (video 2026-11-27 00-07-40, 46,9-48,2 s; Scripts/anim/jump_log.ps1)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZSpringDamping(
+	TEXT("cg_weaponZSpringDamping"), 0.38f,
+	TEXT("Amortiguación del resorte vertical (1 = sin rebote, menos = más rebote; nuestro)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarZInertial(
+	TEXT("cg_weaponZInertial"), 1,
+	TEXT("1 = el arma reacciona a la aceleración del salto (empujón al despegar, flota arriba en el aire, golpe al aterrizar; MW19). 0 = a la velocidad vertical (anterior)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZAirUp(
+	TEXT("cg_weaponZAirUp"), 0.7f,
+	TEXT("Modo inercial: cm que sube el arma mientras estás en el aire."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarJumpImpulse(
+	TEXT("cg_weaponJumpImpulse"), 6.5f,
+	TEXT("Modo inercial: golpe hacia abajo del arma al despegar, en cm/s por cada m/s de salto."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZPitchPerCm(
+	TEXT("cg_weaponZPitchPerCm"), 1.5f,
+	TEXT("Modo inercial: grados de pitch del arma por cada cm de desplazamiento vertical."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZAdsScale(
+	TEXT("cg_weaponZAdsScale"), 0.35f,
+	TEXT("Modo inercial: fracción del movimiento vertical de salto que queda en ADS (sin video de MW19 en ADS; 0,35 deja la mira como antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarLandImpulse(
+	TEXT("cg_weaponLandImpulse"), 4.f,
+	TEXT("Golpe hacia abajo del arma al aterrizar, en cm/s por cada m/s de caída (nuestro)."), ECVF_Default);
+
+// ---------------- Offsets de pose (calibrados contra keeper_video) ----------------
+static TAutoConsoleVariable<FString> CVarViewmodelHipOffset(
+	TEXT("cg_viewmodelHipOffset"), TEXT("0 0 0"),
+	TEXT("Corrimiento del arma en cadera, cm \"adelante derecha arriba\" (espacio de cámara). Se apaga en ADS."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarViewmodelHipRot(
+	TEXT("cg_viewmodelHipRot"), TEXT("0 0 0"),
+	TEXT("Rotación extra del arma en cadera, grados \"pitch yaw roll\". Se apaga en ADS."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarViewmodelADSRot(
+	TEXT("cg_viewmodelADSRot"), TEXT("0 0 0"),
+	TEXT("Rotación fina del arma en ADS, grados \"pitch yaw roll\" (alinear alza y guión)."), ECVF_Default);
+// Sway idle en cadera: como una persona sosteniendo el arma. Tres capas de ruido continuo (no se repite):
+// deriva lenta de las manos, respiración (sobre todo vertical) y micro-temblor. Se apaga al moverse y en ADS.
+static TAutoConsoleVariable<float> CVarHipIdleSway(TEXT("cg_hipIdleSway"), 1.f,
+	TEXT("Intensidad del sway idle de cadera (1 = calibrado contra el video de MW, 0 = apagado)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipIdleSwayDeg(TEXT("cg_hipIdleSwayDeg"), 0.84f,
+	TEXT("Amplitud base del sway idle de cadera en grados."), ECVF_Default);
+// Pose del arma según hacia dónde mira la cámara (como en MW: mirando arriba el arma se centra y se
+// para; mirando abajo se ladea mostrando el costado). Se aplica en cadera, entera a ±90° de pitch.
+static TAutoConsoleVariable<float> CVarViewmodelPitchUpStart(TEXT("cg_viewmodelPitchUpStart"), 0.35f,
+	TEXT("Fracción de 90° de pitch hacia arriba desde la que empieza la pose de mirar arriba."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarViewmodelPitchDownStart(TEXT("cg_viewmodelPitchDownStart"), 0.f,
+	TEXT("Fracción de 90° de pitch hacia abajo desde la que empieza la pose de mirar abajo."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarViewmodelPitchUpOffset(TEXT("cg_viewmodelPitchUpOffset"), TEXT("6 -3 -5"),
+	TEXT("Corrimiento del arma mirando arriba del todo, cm \"adelante derecha arriba\" (cadera)."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarViewmodelPitchUpRot(TEXT("cg_viewmodelPitchUpRot"), TEXT("0 0 0"),
+	TEXT("Rotación del arma mirando arriba del todo, grados \"pitch yaw roll\" (cadera)."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarViewmodelPitchDownOffset(TEXT("cg_viewmodelPitchDownOffset"), TEXT("1.5 1 -1"),
+	TEXT("Corrimiento del arma mirando abajo del todo, cm \"adelante derecha arriba\" (cadera)."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarViewmodelPitchDownRot(TEXT("cg_viewmodelPitchDownRot"), TEXT("0 0 -10"),
+	TEXT("Rotación del arma mirando abajo del todo, grados \"pitch yaw roll\" (cadera)."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarViewmodelWalkLean(
+	TEXT("cg_viewmodelWalkLean"), TEXT("0 0 0"),
+	TEXT("Inclinación del arma al moverse a velocidad máxima, grados \"pitch yaw roll\" (cadera)."), ECVF_Default);
+
+// ---------------- Bob del arma ----------------
+static TAutoConsoleVariable<int32> CVarWeaponBobEnable(
+	TEXT("cg_weaponBob"), 1,
+	TEXT("Bob procedural del viewmodel (nuestro). 0 = apagado."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponBobScale(
+	TEXT("cg_weaponBobScale"), 0.25f,
+	TEXT("Multiplicador global del bob del viewmodel (nuestro). 0.25 = calibrado contra keeper_video (MW)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponBobCycleLength(
+	TEXT("cg_weaponBobCycleLength"), 180.f,
+	TEXT("Pulgadas recorridas por ciclo completo de bob (nuestro). 180 = ~1 ciclo/s caminando."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponBobForwardScale(
+	TEXT("cg_weaponBobForwardScale"), 0.5f,
+	TEXT("Translación adelante/atrás del bob, como fracción de la amplitud vertical (nuestro)."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarBobAmplitudeBase(
+	TEXT("bg_weaponBobAmplitudeBase"), 0.16f,
+	TEXT("Amplitud base del bob del arma. MW: 0.16."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarBobAmplitudeStanding(
+	TEXT("bg_weaponBobAmplitudeStanding"), TEXT("0.055 0.025"),
+	TEXT("Multiplicador de velocidad -> amplitud (horizontal vertical) de pie. MW: 0.055 0.025."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarBobAmplitudeDucked(
+	TEXT("bg_weaponBobAmplitudeDucked"), TEXT("0.045 0.025"),
+	TEXT("Igual, agachado. MW: 0.045 0.025."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarBobAmplitudeProne(
+	TEXT("bg_weaponBobAmplitudeProne"), TEXT("0.02 0.005"),
+	TEXT("Igual, cuerpo a tierra. MW: 0.02 0.005."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarBobAmplitudeSprinting(
+	TEXT("bg_weaponBobAmplitudeSprinting"), TEXT("0.02 0.014"),
+	TEXT("Igual, en sprint (la animación de sprint ya mueve el arma). MW: 0.02 0.014."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBobAmplitudeRoll(
+	TEXT("bg_weaponBobAmplitudeRoll"), 1.5f,
+	TEXT("Roll (grados) del bob del arma. MW: 1.5."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarBobLag(
+	TEXT("bg_weaponmotion_bob_lag"), 0.25f,
+	TEXT("Segundos que tarda el bob en seguir los cambios de velocidad/postura. MW: 0.25."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBobHorizontalCycleOffset(
+	TEXT("bg_weaponmotion_bob_client_horizontal_cycle_offset"), -0.471239f,
+	TEXT("Desfase (rad) del ciclo horizontal. MW: -0.471239."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBobVerticalCycleOffset(
+	TEXT("bg_weaponmotion_bob_client_vertical_cycle_offset"), -0.471239f,
+	TEXT("Desfase (rad) del ciclo vertical. MW: -0.471239."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBobForwardCycleOffset(
+	TEXT("bg_weaponmotion_bob_forward_translation_cycle_offset"), 2.38f,
+	TEXT("Desfase (rad) de la translación adelante/atrás. MW: 2.38."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBobProneADSRateScale(
+	TEXT("bg_weaponmotion_bob_prone_ads_bob_rate_scale"), 0.69f,
+	TEXT("Escala del ritmo del bob en prone + ADS. MW: 0.69."), ECVF_Default);
+
+#define MW19_BOB_RATE_CVARS(Name, RateDefault, MappedDefault) \
+	static TAutoConsoleVariable<float> CVarBobRateMin_##Name( \
+		TEXT("bg_weaponmotion_bob_rate_min_" #Name), RateDefault, \
+		TEXT("Ritmo mínimo del bob (pulgadas/s equivalentes). MW: " #RateDefault "."), ECVF_Default); \
+	static TAutoConsoleVariable<float> CVarBobRateMinMapped_##Name( \
+		TEXT("bg_weaponmotion_bob_rate_min_" #Name "_mapped_speed"), MappedDefault, \
+		TEXT("Velocidad (pulgadas/s) desde la que se aplica el ritmo mínimo. MW: " #MappedDefault "."), ECVF_Default);
+
+MW19_BOB_RATE_CVARS(stand, 29.f, 20.f)
+MW19_BOB_RATE_CVARS(stand_ads, 21.f, 10.f)
+MW19_BOB_RATE_CVARS(crouch, 29.f, 10.f)
+MW19_BOB_RATE_CVARS(crouch_ads, 22.f, 10.f)
+MW19_BOB_RATE_CVARS(prone, 10.f, 2.f)
+MW19_BOB_RATE_CVARS(prone_ads, 9.f, 2.f)
+#undef MW19_BOB_RATE_CVARS
+
+namespace
+{
+	// "0.055 0.025" -> (0.055, 0.025). Con un solo número se usa para los dos ejes.
+	FVector2D ParseVec2(const FString& S)
+	{
+		TArray<FString> Parts;
+		S.ParseIntoArrayWS(Parts);
+		const float X = Parts.Num() > 0 ? FCString::Atof(*Parts[0]) : 0.f;
+		const float Y = Parts.Num() > 1 ? FCString::Atof(*Parts[1]) : X;
+		return FVector2D(X, Y);
+	}
+
+	constexpr float CmPerInch = 2.54f;
+
+	// "1 2 3" -> (1, 2, 3); faltantes = 0.
+	FVector ParseVec3(const FString& S)
+	{
+		TArray<FString> Parts;
+		S.Replace(TEXT("_"), TEXT(" ")).Replace(TEXT(","), TEXT(" ")).ParseIntoArrayWS(Parts);
+		return FVector(Parts.Num() > 0 ? FCString::Atof(*Parts[0]) : 0.f, Parts.Num() > 1 ? FCString::Atof(*Parts[1]) : 0.f, Parts.Num() > 2 ? FCString::Atof(*Parts[2]) : 0.f);
+	}
+}
+
+namespace MW19WeaponMotion
+{
+	float GetViewKickScale() { return FMath::Max(CVarViewKickScale.GetValueOnGameThread(), 0.f); }
+
+	float GetGunKickScale(bool bAnyThread)
+	{
+		return FMath::Max(bAnyThread ? CVarGunKickScale.GetValueOnAnyThread() : CVarGunKickScale.GetValueOnGameThread(), 0.f);
+	}
+
+	float GetRecoilResetCooldownSec() { return FMath::Max(CVarRecoilResetCooldown.GetValueOnGameThread(), 0.f) / 1000.f; }
+
+	float GetSpringADSWeight() { return FMath::Max(CVarSpringADSWeight.GetValueOnGameThread(), 0.f); }
+
+	float ComputeIdleMotionTargetFactor(float MoveSpeedInchesPerSec, float TurnDegPerSec)
+	{
+		const float MoveSpeedMax = FMath::Max(CVarIdleMaxMoveSpeed.GetValueOnGameThread(), 0.01f);
+		const float TurnSpeedMax = FMath::Max(CVarIdleMaxTurnSpeed.GetValueOnGameThread(), 0.01f);
+		const float MoveFactor = FMath::Lerp(1.f, CVarIdleMaxMoveFactor.GetValueOnGameThread(),
+			FMath::Clamp(MoveSpeedInchesPerSec / MoveSpeedMax, 0.f, 1.f));
+		const float TurnFactor = FMath::Lerp(1.f, CVarIdleMaxTurnFactor.GetValueOnGameThread(),
+			FMath::Clamp(FMath::Abs(TurnDegPerSec) / TurnSpeedMax, 0.f, 1.f));
+		return FMath::Max(MoveFactor * TurnFactor, 0.f);
+	}
+
+	float GetIdleSmoothInSec() { return FMath::Max(CVarIdleSmoothIn.GetValueOnGameThread(), 0.f) / 1000.f; }
+	float GetIdleSmoothOutSec() { return FMath::Max(CVarIdleSmoothOut.GetValueOnGameThread(), 0.f) / 1000.f; }
+
+	FVector2D GetIdleSwayFrequencyScale()
+	{
+		return FVector2D(FMath::Max(CVarIdleSwayFreqX.GetValueOnGameThread(), 0.f), FMath::Max(CVarIdleSwayFreqY.GetValueOnGameThread(), 0.f));
+	}
+}
+
+void AMW19Character::UpdateWeaponBob(float DeltaTime)
+{
+	if (!FirstPersonArmsMesh || DeltaTime <= 0.f)
+	{
+		return;
+	}
+
+	const UMW19MovementComponent* Move = GetMW19Movement();
+	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+
+	// ---- Objetivo de amplitud (pulgadas) y ritmo según velocidad y postura ----
+	// Amplitud = velocidad (pulgadas/s) × multiplicador de la postura × base. Así el bob crece con la
+	// velocidad sin curvas aparte; en sprint el multiplicador es chico porque la animación ya mueve el arma.
+	FVector2D TargetAmplitude = FVector2D::ZeroVector;
+	float TargetRate = 0.f;
+
+	if (CVarWeaponBobEnable.GetValueOnGameThread() != 0 && Move && Move->IsMovingOnGround())
+	{
+		const float SpeedIps = Move->Velocity.Size2D() / CmPerInch;
+		const bool bProne = Move->IsProne();
+		const bool bCrouch = !bProne && bIsCrouched;
+		const bool bSprint = !bProne && !bCrouch && Move->GetMovementState() == EMW19MovementState::Sprinting;
+		const bool bADS = ADSAlpha >= 0.5f;
+
+		const FVector2D Mult = ParseVec2(bProne ? CVarBobAmplitudeProne.GetValueOnGameThread()
+			: bCrouch ? CVarBobAmplitudeDucked.GetValueOnGameThread()
+			: bSprint ? CVarBobAmplitudeSprinting.GetValueOnGameThread()
+			: CVarBobAmplitudeStanding.GetValueOnGameThread());
+
+		const float ADSScale = FMath::Lerp(1.f,
+			WeaponComponent ? WeaponComponent->GetWeaponSwayStats().GetADSBobScale() : 0.25f, ADSAlpha);
+
+		TargetAmplitude = Mult * SpeedIps * CVarBobAmplitudeBase.GetValueOnGameThread()
+			* CVarWeaponBobScale.GetValueOnGameThread() * ADSScale;
+
+		// Ritmo: la velocidad real, pero nunca por debajo de rate_min a partir de mapped_speed
+		// (caminando muy lento el arma sigue marcando el paso). Por debajo de mapped_speed se apaga.
+		float RateMin, Mapped;
+		if (bProne)       { RateMin = (bADS ? CVarBobRateMin_prone_ads : CVarBobRateMin_prone).GetValueOnGameThread();
+		                    Mapped = (bADS ? CVarBobRateMinMapped_prone_ads : CVarBobRateMinMapped_prone).GetValueOnGameThread(); }
+		else if (bCrouch) { RateMin = (bADS ? CVarBobRateMin_crouch_ads : CVarBobRateMin_crouch).GetValueOnGameThread();
+		                    Mapped = (bADS ? CVarBobRateMinMapped_crouch_ads : CVarBobRateMinMapped_crouch).GetValueOnGameThread(); }
+		else              { RateMin = (bADS ? CVarBobRateMin_stand_ads : CVarBobRateMin_stand).GetValueOnGameThread();
+		                    Mapped = (bADS ? CVarBobRateMinMapped_stand_ads : CVarBobRateMinMapped_stand).GetValueOnGameThread(); }
+
+		Mapped = FMath::Max(Mapped, 0.01f);
+		TargetRate = SpeedIps >= Mapped ? FMath::Max(SpeedIps, RateMin) : RateMin * (SpeedIps / Mapped);
+		if (bProne && bADS)
+		{
+			TargetRate *= CVarBobProneADSRateScale.GetValueOnGameThread();
+		}
+	}
+
+	// ---- Lag: amplitud y ritmo siguen al objetivo con una constante de tiempo (bob_lag) ----
+	const float Lag = CVarBobLag.GetValueOnGameThread();
+	const float LagAlpha = Lag > KINDA_SMALL_NUMBER ? 1.f - FMath::Exp(-DeltaTime / Lag) : 1.f;
+	WeaponBobAmplitude = FMath::Lerp(WeaponBobAmplitude, TargetAmplitude, LagAlpha);
+	WeaponBobRate = FMath::Lerp(WeaponBobRate, TargetRate, LagAlpha);
+
+	const float CycleLength = FMath::Max(CVarWeaponBobCycleLength.GetValueOnGameThread(), 1.f);
+	WeaponBobPhase = FMath::Fmod(WeaponBobPhase + DeltaTime * 2.f * PI * WeaponBobRate / CycleLength, 2.f * PI);
+
+	// ---- Salto / caída: el arma reacciona a la velocidad vertical, suavizada con z_vel_time_jump/fall ----
+	// Al subir el arma queda abajo (inercia) y al caer queda arriba. Se apaga solo al volver al piso.
+	const float RawZVelMs = (Move && Move->IsFalling()) ? Move->Velocity.Z / 100.f : 0.f;
+	const float ZTimeSec = FMath::Max((RawZVelMs >= SmoothedWeaponZVel
+		? CVarZVelTimeJump.GetValueOnGameThread() : CVarZVelTimeFall.GetValueOnGameThread()) / 1000.f, 0.f);
+	SmoothedWeaponZVel = ZTimeSec > KINDA_SMALL_NUMBER
+		? FMath::Lerp(SmoothedWeaponZVel, RawZVelMs, 1.f - FMath::Exp(-DeltaTime / ZTimeSec))
+		: RawZVelMs;
+
+	FVector OffsetCm = FVector::ZeroVector;
+	float RollDeg = 0.f;
+	float PitchDeg = 0.f;
+	float YawDeg = 0.f;
+
+	const float ZOffsetMax = FMath::Max(CVarZVelOffsetMax.GetValueOnGameThread(), 0.f);
+	const float ZPerMs = CVarZVelOffset.GetValueOnGameThread();
+	{
+		// El desfase objetivo pasa por un resorte amortiguado: al aterrizar el arma no se frena en
+		// seco, cae un poco por la inercia y vuelve (rebote natural en vez de corte).
+		const bool bFallingNow = Move && Move->IsFalling();
+		const float MaxUpCv = CVarZVelOffsetMaxUp.GetValueOnGameThread();
+		const float ZOffsetMaxUp = MaxUpCv >= 0.f ? MaxUpCv : ZOffsetMax;
+		const bool bInertial = CVarZInertial.GetValueOnGameThread() != 0;
+		// Modo inercial (MW19, video 2026-11-27 00-07-40, 46,9-48,2 s): el arma reacciona a la ACELERACIÓN del cuerpo.
+		// Al despegar el empujón la deja abajo (pico a los 0,1 s), en el aire flota arriba fijo (sin peso, todo el vuelo)
+		// y al aterrizar el golpe la baja y vuelve a cero. El modo de velocidad dejaba el arma abajo casi toda la subida.
+		const float ZTarget = bInertial
+			? (bFallingNow ? CVarZAirUp.GetValueOnGameThread() : 0.f)
+			: (ZPerMs > 0.f ? FMath::Clamp(-SmoothedWeaponZVel * ZPerMs, -ZOffsetMax, ZOffsetMaxUp) : 0.f);
+		if (bInertial && bFallingNow && !bWasFallingForMotion && Move->Velocity.Z > 100.f)
+		{
+			WeaponZSpringVel -= Move->Velocity.Z / 100.f * CVarJumpImpulse.GetValueOnGameThread();
+		}
+		if (bWasFallingForMotion && !bFallingNow)
+		{
+			// Impacto al tocar el piso, proporcional a la velocidad de caída (m/s).
+			const float ImpactMs = FMath::Max(-LastFallZVelMs, 0.f);
+			WeaponZSpringVel -= ImpactMs * CVarLandImpulse.GetValueOnGameThread();
+		}
+		bWasFallingForMotion = bFallingNow;
+		LastFallZVelMs = bFallingNow ? Move->Velocity.Z / 100.f : 0.f;
+
+		const float Freq = FMath::Max(CVarZSpringFreq.GetValueOnGameThread(), 0.1f) * 2.f * PI;
+		const float Damp = FMath::Max(CVarZSpringDamping.GetValueOnGameThread(), 0.f);
+		// Integración semi-implícita por sub-pasos (estable a cualquier framerate).
+		const int32 Steps = FMath::Clamp(FMath::CeilToInt(DeltaTime / 0.008f), 1, 8);
+		const float H = DeltaTime / Steps;
+		for (int32 i = 0; i < Steps; ++i)
+		{
+			const float Accel = Freq * Freq * (ZTarget - WeaponZSpringPos) - 2.f * Damp * Freq * WeaponZSpringVel;
+			WeaponZSpringVel += Accel * H;
+			WeaponZSpringPos += WeaponZSpringVel * H;
+		}
+		WeaponZSpringPos = FMath::Clamp(WeaponZSpringPos, -ZOffsetMax * 1.5f, ZOffsetMax * 1.5f);
+
+		if (!FMath::IsNearlyZero(WeaponZSpringPos, 0.001f) && (ZPerMs > 0.f || bInertial))
+		{
+			const float ZAdsW = bInertial ? FMath::Lerp(1.f, CVarZAdsScale.GetValueOnGameThread(), ADSAlpha) : 1.f;
+			OffsetCm.Z += WeaponZSpringPos * ZAdsW;
+			PitchDeg += WeaponZSpringPos * ZAdsW * (bInertial ? CVarZPitchPerCm.GetValueOnGameThread() : CVarZVelPitch.GetValueOnGameThread() / ZPerMs);
+		}
+	}
+
+	// ---- Stride: velocidad local (adelante/costado) con tope max_speed, mezclada hip/ADS ----
+	{
+		FVector2D LocalVelIps = FVector2D::ZeroVector;
+		if (Move && Move->IsMovingOnGround())
+		{
+			const FRotator YawRot(0.f, GetControlRotation().Yaw, 0.f);
+			const FVector Vel = Move->Velocity / CmPerInch;
+			LocalVelIps = FVector2D(FVector::DotProduct(Vel, YawRot.Vector()),
+				FVector::DotProduct(Vel, FRotationMatrix(YawRot).GetUnitAxis(EAxis::Y)));
+		}
+		const float MaxSpeed = FMath::Max(FMath::Lerp(CVarStride_max_speed_hip.GetValueOnGameThread(),
+			CVarStride_max_speed_ads.GetValueOnGameThread(), ADSAlpha), 0.f);
+		FVector2D Clamped(FMath::Clamp(LocalVelIps.X, -MaxSpeed, MaxSpeed), FMath::Clamp(LocalVelIps.Y, -MaxSpeed, MaxSpeed));
+
+		// Quieto: el mismo desfase que da el stride al caminar (en la dirección cg_weaponStrideIdleDir),
+		// fijo, al cg_weaponStrideIdleFraction (10%) del máximo. Se desvanece a medida que el movimiento
+		// real toma el control, y el track rate de abajo suaviza la entrada/salida.
+		const float IdleFraction = FMath::Max(CVarStrideIdleFraction.GetValueOnGameThread(), 0.f);
+		if (IdleFraction > 0.f && MaxSpeed > 0.f)
+		{
+			const float IdleWeight = 1.f - FMath::Clamp(Clamped.Size() / MaxSpeed, 0.f, 1.f);
+			const FVector2D IdleDir = ParseVec2(CVarStrideIdleDir.GetValueOnGameThread()).GetSafeNormal();
+			Clamped += IdleDir * MaxSpeed * IdleFraction * IdleWeight;
+		}
+
+		// Randomness: ruido suave (Perlin) que varía la intensidad de cada eje y agrega un desvío lateral,
+		// así el desfase no es idéntico paso a paso. Es continuo, sin saltos.
+		const float Randomness = FMath::Max(CVarStrideRandomness.GetValueOnGameThread(), 0.f);
+		if (Randomness > 0.f && !Clamped.IsNearlyZero())
+		{
+			const float T = (GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f) * FMath::Max(CVarStrideRandomRate.GetValueOnGameThread(), 0.f);
+			const float NX = FMath::PerlinNoise1D(T + 11.3f);
+			const float NY = FMath::PerlinNoise1D(T * 1.13f + 47.9f);
+			const float NW = FMath::PerlinNoise1D(T * 0.87f + 83.1f);
+			Clamped = FVector2D(Clamped.X * (1.f + Randomness * NX), Clamped.Y * (1.f + Randomness * NY))
+				+ FVector2D(0.f, NW * Randomness * 0.5f * Clamped.Size());
+		}
+
+		WeaponStrideVelocity = FMath::Vector2DInterpTo(WeaponStrideVelocity, Clamped, DeltaTime, CVarStrideTrackRate.GetValueOnGameThread());
+
+		// Caminando hacia atrás el stride usa su propia escala (cg_weaponStrideBackwardScale), mezclada
+		// según cuánto del movimiento es hacia atrás.
+		const float StrideSize = WeaponStrideVelocity.Size();
+		const float Backwardness = StrideSize > KINDA_SMALL_NUMBER ? FMath::Clamp(-WeaponStrideVelocity.X / StrideSize, 0.f, 1.f) : 0.f;
+		const float BaseScale = CVarStrideScale.GetValueOnGameThread();
+		// En ADS el stride corre la mira del centro; el usuario lo quiere más quieto: cg_weaponStrideADSScale.
+		// Agachado desde la cadera el stride es mucho menor (MW19, jump-crouch-prone-to-implement.mp4 47-61 s: de costado
+		// el arma se corre ~7 px a 1080p contra ~45 de keeper). Solo agachado y fuera de ADS; parado no cambia.
+		const float CrouchHipW = (bIsCrouched && Move && !Move->IsProne() && Move->GetMovementState() != EMW19MovementState::Sliding) ? (1.f - ADSAlpha) : 0.f;
+		const float Scale = FMath::Lerp(BaseScale, CVarStrideBackwardScale.GetValueOnGameThread(), Backwardness)
+			* FMath::Lerp(1.f, CVarStrideADSScale.GetValueOnGameThread(), ADSAlpha)
+			* FMath::Lerp(1.f, CVarCrouchStrideScale.GetValueOnGameThread(), CrouchHipW);
+		auto Mix = [ADSAlpha](const TAutoConsoleVariable<float>& Hip, const TAutoConsoleVariable<float>& ADS, float ADSScale = 1.f)
+		{
+			return FMath::Lerp(Hip.GetValueOnGameThread(), ADS.GetValueOnGameThread() * ADSScale, ADSAlpha);
+		};
+		// Por arma (FWeaponFeelStats, "Caminar ADS"): escalas del costado y de adelante/atrás en ADS.
+		auto FeelOrCVar = [](const TAutoConsoleVariable<float>& C, float Stat) { const float V = C.GetValueOnGameThread(); return V != 999.f ? V : Stat; };
+		const float SideK = FeelOrCVar(CVarADSStrideSide, CurrentFeel.ADSStrideSideScale);
+		const float FwdK = FeelOrCVar(CVarADSStrideForward, CurrentFeel.ADSStrideForwardScale);
+		const float Speed = WeaponStrideVelocity.Size();
+		// Arma: translación (pulgadas) en el espacio de la cámara.
+		OffsetCm += FVector(
+			WeaponStrideVelocity.X * Mix(CVarStride_gun_offset_hip_forward, CVarStride_gun_offset_ads_forward, FwdK),
+			WeaponStrideVelocity.Y * Mix(CVarStride_gun_offset_hip_side, CVarStride_gun_offset_ads_side, SideK),
+			Speed * Mix(CVarStride_gun_offset_hip_up, CVarStride_gun_offset_ads_up)) * CmPerInch * Scale;
+		// Vista: el arma gira un poco (grados), así la mira se desplaza al caminar (más en ADS, como en MW).
+		PitchDeg += WeaponStrideVelocity.X * Mix(CVarStride_view_offset_hip_forward, CVarStride_view_offset_ads_forward, FwdK) * Scale * -1.f
+			+ Speed * Mix(CVarStride_view_offset_hip_up, CVarStride_view_offset_ads_up) * Scale;
+		YawDeg += WeaponStrideVelocity.Y * Mix(CVarStride_view_offset_hip_side, CVarStride_view_offset_ads_side, SideK) * Scale * -1.f;
+		// En ADS la mira sube un poco al caminar en cualquier dirección (MW19: M4 ~2,5 px, Kastov ~1,3 px a 1080p).
+		PitchDeg += FMath::Clamp(Speed / FMath::Max(MaxSpeed, 1.f), 0.f, 1.f) * FeelOrCVar(CVarADSStrideUp, CurrentFeel.ADSStrideUpDeg) * ADSAlpha;
+		// Caminando agachado desde la cadera el arma sube y se corre a la izquierda en cualquier dirección (MW19: ~-13, -18 px).
+		{
+			const float MoveFrac = FMath::Clamp(Speed / FMath::Max(MaxSpeed, 1.f), 0.f, 1.f);
+			PitchDeg += MoveFrac * CrouchHipW * CVarCrouchMovePitch.GetValueOnGameThread();
+			YawDeg += MoveFrac * CrouchHipW * CVarCrouchMoveYaw.GetValueOnGameThread();
+		}
+
+		// ---- Stride de giro: al girar la cámara el arma se desfasa como si caminaras hacia ese lado ----
+		// Giro horizontal = strafe (mismo offset lateral del stride); giro vertical = mismo coeficiente
+		// pero hacia arriba/abajo. La velocidad de giro se normaliza con idle_max_turn_speed (45 °/s) y
+		// se lleva a cg_weaponStrideTurnFactor del máximo del stride. Con el track rate tiene lag y vuelve solo.
+		{
+			const float TurnFactor = FMath::Max(CVarStrideTurnFactor.GetValueOnGameThread(), 0.f);
+			const float TurnSpeedMax = FMath::Max(CVarIdleMaxTurnSpeed.GetValueOnGameThread(), 0.01f);
+			const FVector2D TurnTarget = FVector2D(
+				FMath::Clamp(LastTurnRateDegPerSec.X / TurnSpeedMax, -1.f, 1.f),
+				FMath::Clamp(LastTurnRateDegPerSec.Y / TurnSpeedMax, -1.f, 1.f)) * MaxSpeed * TurnFactor;
+			WeaponTurnStride = FMath::Vector2DInterpTo(WeaponTurnStride, TurnTarget, DeltaTime, CVarStrideTrackRate.GetValueOnGameThread());
+
+			const float GunSide = Mix(CVarStride_gun_offset_hip_side, CVarStride_gun_offset_ads_side);
+			const float ViewSide = Mix(CVarStride_view_offset_hip_side, CVarStride_view_offset_ads_side);
+			OffsetCm.Y += WeaponTurnStride.X * GunSide * CmPerInch * BaseScale;
+			OffsetCm.Z += WeaponTurnStride.Y * GunSide * CmPerInch * BaseScale;
+			YawDeg += WeaponTurnStride.X * ViewSide * BaseScale * -1.f;
+			PitchDeg += WeaponTurnStride.Y * ViewSide * BaseScale * -1.f;
+		}
+
+		if (CVarWeaponMotionDebug.GetValueOnGameThread() != 0)
+		{
+			const FString Msg = FString::Printf(TEXT("[MOTION] stride vel %.1f,%.1f ips | offset %.2f,%.2f,%.2f cm | pitch %.2f yaw %.2f | bob amp %.2f,%.2f in"),
+				WeaponStrideVelocity.X, WeaponStrideVelocity.Y, OffsetCm.X, OffsetCm.Y, OffsetCm.Z, PitchDeg, YawDeg,
+				WeaponBobAmplitude.X, WeaponBobAmplitude.Y);
+			if (GEngine) { GEngine->AddOnScreenDebugMessage(9200, 0.f, FColor::Cyan, Msg); }
+			if (CVarWeaponMotionDebug.GetValueOnGameThread() > 1) { UE_LOG(LogTemp, Display, TEXT("%s"), *Msg); }
+		}
+	}
+
+	if (!WeaponBobAmplitude.IsNearlyZero(0.001f))
+	{
+	// ---- Forma del ciclo: horizontal a 1×, vertical y adelante/atrás a 2× (un "8" por par de pasos) ----
+	const float HWave = FMath::Sin(WeaponBobPhase + CVarBobHorizontalCycleOffset.GetValueOnGameThread());
+	const float VWave = FMath::Sin(2.f * WeaponBobPhase + CVarBobVerticalCycleOffset.GetValueOnGameThread());
+	const float FWave = FMath::Sin(2.f * WeaponBobPhase + CVarBobForwardCycleOffset.GetValueOnGameThread());
+
+	// Espacio del padre de los brazos (la cámara): X adelante, Y derecha, Z arriba.
+	OffsetCm += FVector(
+		FWave * WeaponBobAmplitude.Y * CVarWeaponBobForwardScale.GetValueOnGameThread(),
+		HWave * WeaponBobAmplitude.X,
+		VWave * WeaponBobAmplitude.Y) * CmPerInch;
+
+	// Roll de hasta bg_weaponBobAmplitudeRoll grados, que llega al máximo con 1" de amplitud horizontal.
+	RollDeg = HWave * CVarBobAmplitudeRoll.GetValueOnGameThread() * FMath::Min(WeaponBobAmplitude.X, 1.f);
+	}
+
+	// ---- Offsets de pose (calibrados contra keeper_video) ----
+	// Cadera: corrimiento fijo del arma que se apaga en ADS. Caminando: inclinación extra (en MW el
+	// arma se recuesta un poco hacia la izquierda al moverse), proporcional a la velocidad del stride.
+	{
+		const float HipW = 1.f - FMath::SmoothStep(0.f, 1.f, ADSAlpha);
+		const FVector HipLoc = ParseVec3(CVarViewmodelHipOffset.GetValueOnGameThread());
+		const FVector HipRot = ParseVec3(CVarViewmodelHipRot.GetValueOnGameThread());
+		OffsetCm += HipLoc * HipW;
+		PitchDeg += HipRot.X * HipW;
+		YawDeg += HipRot.Y * HipW;
+		RollDeg += HipRot.Z * HipW;
+
+		// ADS: rotación fina para alinear el alza con el guión (la alineación de ADS centra el foco del
+		// arma después, así que esto solo corrige el ángulo entre las dos miras).
+		const FVector ADSRot = ParseVec3(CVarViewmodelADSRot.GetValueOnGameThread()) * (1.f - HipW);
+		PitchDeg += ADSRot.X;
+		YawDeg += ADSRot.Y;
+		RollDeg += ADSRot.Z;
+
+		// Sway idle de cadera (ruido tipo humano). Se desvanece al caminar.
+		{
+			const float MoveMaxIdle = FMath::Max(CVarStride_max_speed_hip.GetValueOnGameThread(), 1.f);
+			const float Still = 1.f - FMath::Clamp(WeaponStrideVelocity.Size() / (MoveMaxIdle * 0.5f), 0.f, 1.f);
+			const float A = FMath::Max(CVarHipIdleSway.GetValueOnGameThread(), 0.f) * CVarHipIdleSwayDeg.GetValueOnGameThread() * HipW * Still;
+			if (A > 0.f)
+			{
+				const float T = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+				// Deriva lenta (manos), periodo ~3-6 s, no periódica.
+				const float DriftX = FMath::PerlinNoise1D(T * 0.21f + 3.7f) * 0.8f + FMath::PerlinNoise1D(T * 0.47f + 17.2f) * 0.35f;
+				const float DriftY = FMath::PerlinNoise1D(T * 0.17f + 41.3f) * 0.6f + FMath::PerlinNoise1D(T * 0.39f + 7.9f) * 0.3f;
+				// Respiración: ~4.2 s por ciclo con periodo y fuerza que varían un poco.
+				const float BreathRate = 2.f * PI / (4.2f + 0.6f * FMath::PerlinNoise1D(T * 0.05f + 91.f));
+				// La fase se integra cuadro a cuadro: con Sin(T * BreathRate) y un ritmo que varía, la frecuencia real crecía
+				// con el tiempo de juego (a los 25 min respiraba ~5 veces por segundo: el "sway acelerado").
+				HipBreathPhase = FMath::Fmod(HipBreathPhase + DeltaTime * BreathRate, 2.f * PI);
+				const float Breath = FMath::Sin(HipBreathPhase) * (0.35f + 0.15f * FMath::PerlinNoise1D(T * 0.11f + 55.f));
+				// Micro-temblor de las manos.
+				const float TremX = FMath::PerlinNoise1D(T * 3.1f + 23.f) * 0.1f;
+				const float TremY = FMath::PerlinNoise1D(T * 2.7f + 61.f) * 0.1f;
+				YawDeg += A * (DriftX + TremX);
+				PitchDeg += A * (DriftY + Breath + TremY);
+				RollDeg += A * 0.5f * FMath::PerlinNoise1D(T * 0.23f + 12.5f);
+			}
+		}
+
+		// Pose según el pitch de la cámara (0 a nivel, completa a ±90°).
+		{
+			const float ViewPitch = FRotator::NormalizeAxis(GetControlRotation().Pitch);
+			const float StartFrac = ViewPitch > 0.f ? CVarViewmodelPitchUpStart.GetValueOnGameThread() : CVarViewmodelPitchDownStart.GetValueOnGameThread();
+			const float W = FMath::SmoothStep(StartFrac, 1.f, FMath::Clamp(FMath::Abs(ViewPitch) / 90.f, 0.f, 1.f)) * HipW; // arriba casi no cambia hasta ~30°; abajo arranca antes (a -30 ya se adelanta)
+			const bool bUp = ViewPitch > 0.f;
+			const FVector POff = ParseVec3((bUp ? CVarViewmodelPitchUpOffset : CVarViewmodelPitchDownOffset).GetValueOnGameThread());
+			const FVector PRot = ParseVec3((bUp ? CVarViewmodelPitchUpRot : CVarViewmodelPitchDownRot).GetValueOnGameThread());
+			OffsetCm += POff * W;
+			PitchDeg += PRot.X * W;
+			YawDeg += PRot.Y * W;
+			RollDeg += PRot.Z * W;
+		}
+
+		const float MoveMax = FMath::Max(CVarStride_max_speed_hip.GetValueOnGameThread(), 1.f);
+		const float MoveW = FMath::Clamp(WeaponStrideVelocity.Size() / MoveMax, 0.f, 1.f) * HipW;
+		const FVector Lean = ParseVec3(CVarViewmodelWalkLean.GetValueOnGameThread());
+		PitchDeg += Lean.X * MoveW;
+		YawDeg += Lean.Y * MoveW;
+		RollDeg += Lean.Z * MoveW;
+	}
+
+	if (OffsetCm.IsNearlyZero(0.001f) && FMath::IsNearlyZero(RollDeg) && FMath::IsNearlyZero(PitchDeg) && FMath::IsNearlyZero(YawDeg))
+	{
+		return;
+	}
+
+	FirstPersonArmsMesh->SetRelativeLocation(FirstPersonArmsMesh->GetRelativeLocation() + OffsetCm);
+	FirstPersonArmsMesh->SetRelativeRotation(FQuat(FRotator(PitchDeg, YawDeg, RollDeg)) * FirstPersonArmsMesh->GetRelativeRotation().Quaternion());
+}

@@ -1,0 +1,356 @@
+// MW19MovementComponent.h
+// Componente de movimiento estilo MW19: sprint con inercia, slide cancelable, mantle/vault automático.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/CharacterMovementComponent.h"
+#include "MW19MovementComponent.generated.h"
+
+UENUM(BlueprintType)
+enum class EMW19MovementState : uint8
+{
+	None,
+	Sprinting,
+	Sliding,
+	Mantling,
+	Prone
+};
+
+UCLASS()
+class UMW19MovementComponent : public UCharacterMovementComponent
+{
+	GENERATED_BODY()
+
+public:
+	UMW19MovementComponent();
+
+	// ---------------- SPRINT ----------------
+	// Valores base convertidos de CoD (1 metro = 100 unidades de Unreal):
+	// 6.0 m/s caminando/trotando, 8.0 m/s corriendo, 9.2 m/s super sprint, 3.0 m/s agachado.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint")
+	float WalkSpeed = 600.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint")
+	float SprintSpeed = 800.f;
+
+	// Velocidad agachado (mapea a MaxWalkSpeedCrouched del CharacterMovementComponent base)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint")
+	float CrouchSpeed = 300.f;
+
+	// Tiempo (segundos) para llegar de WalkSpeed a SprintSpeed. MW19 tiene una aceleración
+	// bien marcada al arrancar a correr, no es instantáneo.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint")
+	float SprintAccelTime = 0.25f;
+
+	// Tiempo para frenar de Sprint a Walk al soltar la tecla (deceleración con "peso").
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint")
+	float SprintDecelTime = 0.35f;
+
+	// Se llama en CADA apretada de la tecla de sprint (no en el release — el sprint ya no
+	// requiere mantenerla apretada). Primera apretada: toggle on/off. Doble apretada rápida
+	// (dentro de DoubleTapWindow): activa Super Sprint, si no está en cooldown.
+	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
+	void OnSprintPressed();
+	bool IsSuperSprintEnabled() const;
+
+	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
+	void StartSprint();
+
+	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
+	void StopSprint();
+
+	// ---------------- SUPER SPRINT ----------------
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint|SuperSprint")
+	float SuperSprintSpeed = 920.f;
+
+	// Cuánto dura el Super Sprint antes de volver a Sprint normal
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint|SuperSprint")
+	float SuperSprintDuration = 5.f;
+
+	// Cooldown antes de poder volver a activar Super Sprint (arranca cuando termina el actual)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint|SuperSprint")
+	float SuperSprintCooldown = 5.f;
+
+	// Ventana de tiempo entre dos apretadas de sprint para que cuenten como "doble tap"
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint|SuperSprint")
+	float DoubleTapWindow = 0.3f;
+
+	UFUNCTION(BlueprintPure, Category = "MW19|Sprint|SuperSprint")
+	bool IsSuperSprinting() const { return bIsSuperSprinting; }
+
+	UFUNCTION(BlueprintPure, Category = "MW19|Sprint|SuperSprint")
+	float GetSuperSprintCooldownRemaining() const { return FMath::Max(SuperSprintCooldownRemaining, 0.f); }
+
+	// Componente Y (adelante/atrás) del input de movimiento crudo, actualizado cada frame desde
+	// AMW19Character::Input_Move. Solo se puede correr con valores > 0 (W, W+A, W+D) — nunca de
+	// costado solo (A/D) ni hacia atrás (S, S+A, S+D).
+	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
+	void SetForwardInputValue(float NewValue) { ForwardInputValue = NewValue; }
+	float GetForwardInputValue() const { return ForwardInputValue; }
+
+	// Mientras esté en true, no se puede entrar (ni permanecer) en Sprint — se llama desde
+	// AMW19Character cuando se empieza/deja de apuntar.
+	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
+	void SetAimingBlocksSprint(bool bNewBlocks) { bAimingBlocksSprint = bNewBlocks; }
+
+	// ---------------- SLIDE ----------------
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
+	float SlideImpulse = 900.f;
+
+	// Cuánto dura el slide antes de forzar el paso a Crouch (MW19: ~0.6-0.8s dependiendo de terreno)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
+	float SlideDuration = 1.0f; // medido en el video de Ghost (00-10-11): ~1.0 s de pose de slide
+
+	// Fricción durante el slide (mucho más baja que la fricción normal, para que "deslice")
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
+	float SlideFriction = 0.15f;
+
+	// Frenado durante el slide (cm/s²). Con 0.15 de fricción y 250 el slide dura ~1 s como en MW (video de Ghost 00-10-11).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
+	float SlideBraking = 250.f;
+
+	// Cooldown antes de poder volver a hacer slide (evita spam de slide-cancel infinito)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
+	float SlideCooldown = 0.4f;
+
+	UFUNCTION(BlueprintCallable, Category = "MW19|Slide")
+	void TrySlide();
+
+	// Corta el slide en el acto (saltar o volver a esprintar durante el slide). Devuelve true si estaba deslizando.
+	UFUNCTION(BlueprintCallable, Category = "MW19|Slide")
+	bool CancelSlide();
+
+	UFUNCTION(BlueprintPure, Category = "MW19|Slide")
+	bool IsSliding() const { return CurrentState == EMW19MovementState::Sliding; }
+
+	// ---------------- MANTLE / VAULT ----------------
+	// Altura máxima de obstáculo que se puede mantlear
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle")
+	float MaxMantleHeight = 130.f;
+
+	// Altura mínima (por debajo de esto, el personaje simplemente lo pisa/lo salta, no mantlea)
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle")
+	float MinMantleHeight = 40.f;
+
+	// Distancia del trace hacia adelante para detectar el obstáculo
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle")
+	float MantleTraceDistance = 80.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle")
+	float MantleDuration = 0.45f;
+
+	// Intenta iniciar un mantle/vault; devuelve true si encontró un obstáculo mantleable
+	UFUNCTION(BlueprintCallable, Category = "MW19|Mantle")
+	bool TryMantle();
+
+	UFUNCTION(BlueprintPure, Category = "MW19|Mantle")
+	bool IsMantling() const { return CurrentState == EMW19MovementState::Mantling; }
+
+	UFUNCTION(BlueprintPure, Category = "MW19")
+	EMW19MovementState GetMovementState() const { return CurrentState; }
+
+	// ---------------- CROUCH / PRONE ----------------
+	// (Categoría renombrada — antes decía "MW19|Prone" igual que unas propiedades de cámara
+	// en el Character, y aparecían dos secciones "Prone" en Details sin quedar claro cuál
+	// era cuál. Esta es la del MOVIMIENTO/cápsula; la otra, en el Character, es de cámara.)
+
+	// Velocidad arrastrándote tumbado — bien lenta.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float ProneSpeed = 150.f;
+
+	// Media altura de la cápsula estando tumbado (bien baja, pegado al piso). Compará contra
+	// CrouchedHalfHeight (nativo del motor) y la altura de pie para que la proporción se sienta
+	// bien — normalmente Prone es bastante más bajo que Crouch.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float ProneCapsuleHalfHeight = 34.f;
+
+	// Togglea Prone: si ya estás tumbado, te levanta a AGACHADO (no de pie) — es lo que hace
+	// la tecla C/Crouch. Si no estás tumbado, te tumba desde donde estés (de pie o agachado).
+	// Llamar desde el mismo input de Crouch (C).
+	UFUNCTION(BlueprintCallable, Category = "MW19|Movement|CrouchProne")
+	void TryProne();
+
+	// Te levanta desde Prone hasta quedar DE PIE (no solo agachado) — es lo que hace la tecla
+	// de salto/espacio mientras estás tumbado. Si no hay lugar para pararte del todo, no hace
+	// nada (te quedás tumbado).
+	UFUNCTION(BlueprintCallable, Category = "MW19|Movement|CrouchProne")
+	void StandUpFromProne();
+
+	// Qué tan rápido interpola la cápsula entre DE PIE y AGACHADO (las dos direcciones).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float CapsuleHeightInterpSpeed = 8.f;
+
+	// Duración (s) de agacharse / pararse (de pie <-> agachado) con curva S (arranca y frena suave). En MW19 (video
+	// jump-crouch-prone-to-implement.mp4) tarda ~0,25 s, 10-90 % en ~0,16 s; Ghost lo pidió 10-15 % más corto: 0,22 s
+	// (12 % más corto, 10-90 % en ~0,13 s). 0 = la interpolación exponencial vieja (CapsuleHeightInterpSpeed). Cuerpo a tierra no la usa.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float CrouchTransitionTime = 0.22f;
+
+	// Qué tan rápido interpola la cápsula en cualquier transición que INVOLUCRE Prone (entrar
+	// o salir, en cualquiera de las dos direcciones — agachado↔tumbado o de pie↔tumbado).
+	// Separado del de arriba a propósito, para poder hacer Prone más lento sin afectar
+	// Crouch/Stand.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float ProneCapsuleInterpSpeed = 4.f;
+
+	// Mientras la cápsula está EN PLENO cambio de postura (subiendo/bajando), la velocidad
+	// máxima queda recortada a este porcentaje de la de caminar normal — le da la sensación
+	// de "peso"/inercia al personaje moviéndose durante la transición.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float TransitionSpeedMultiplier = 0.5f;
+
+	// Apenas termina una transición (parado, agachado o tumbado ya asentado), la velocidad
+	// se mantiene recortada un ratito más — el "acomodo"/fatiga de haberse movido.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float SettleDuration = 0.2f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|CrouchProne")
+	float SettleSpeedMultiplier = 0.75f;
+
+	UFUNCTION(BlueprintPure, Category = "MW19|Movement|CrouchProne")
+	bool IsProne() const { return CurrentState == EMW19MovementState::Prone; }
+
+	// Altura de la cápsula de pie (cacheada en BeginPlay); la usa la pose del arma agachado.
+	float GetStandingCapsuleHalfHeight() const { return StandingCapsuleHalfHeight; }
+
+	// ---------------- FRENADO AL ATERRIZAR ----------------
+	// Velocidad de caída (unidades/seg, valor absoluto) mínima para que el aterrizaje frene
+	// algo — saltitos chicos no deberían frenarte nada.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|LandingBrake")
+	float MinFallSpeedForLandingBrake = 500.f;
+
+	// Cuánto dura el frenado después de un aterrizaje "fuerte".
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|LandingBrake")
+	float LandingBrakeDuration = 0.3f;
+
+	// Tope de velocidad durante ese frenado, como fracción de la velocidad de caminar normal.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement|LandingBrake")
+	float LandingBrakeSpeedMultiplier = 0.35f;
+
+	// Llamar desde ACharacter::Landed() — FallSpeed es la velocidad vertical (valor absoluto)
+	// justo al tocar el suelo.
+	UFUNCTION(BlueprintCallable, Category = "MW19|Movement|LandingBrake")
+	void NotifyLanded(float FallSpeed);
+
+	// ---------------- DEBUG ----------------
+	// Panel en pantalla, actualizado en vivo, con la velocidad actual y todos los valores que
+	// la afectan (útil para calibrar Sprint/Crouch/Prone/Transition/Settle/LandingBrake sin
+	// tener que adivinar qué se está aplicando en cada momento).
+	UPROPERTY(EditAnywhere, Category = "MW19|Debug")
+	bool bShowSpeedDebug = false;
+
+	// Multiplicador de velocidad aportado por las piezas del arma actualmente equipada
+	// (culatas/cañones pesados = caminás más lento). 1.0 = sin efecto. También ajusta
+	// MaxWalkSpeedCrouched, no solo la velocidad de pie.
+	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
+	void SetWeaponSpeedMultiplier(float NewMultiplier);
+
+	// Velocidades propias del arma equipada, en m/s como en el panel (0 = velocidad por defecto
+	// de este componente). ADSMoveSpeed limita la velocidad mientras se apunta. El SuperSprint
+	// se escala en la misma proporción que el Sprint.
+	UFUNCTION(BlueprintCallable, Category = "MW19|Movement")
+	void SetWeaponMobility(float MoveSpeedMs, float CrouchSpeedMs, float SprintSpeedMs, float ADSMoveSpeedMs,
+		float SuperSprintSpeedMs = 0.f, float SuperSprintDurationSec = 0.f);
+
+	// Sprint actual / sprint por defecto (para escalar umbrales de animación).
+	UFUNCTION(BlueprintPure, Category = "MW19|Movement")
+	float GetSprintSpeedScale() const;
+
+	UFUNCTION(BlueprintPure, Category = "MW19|Sprint")
+	float GetWeaponSpeedMultiplier() const { return WeaponSpeedMultiplier; }
+
+protected:
+	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+	virtual void BeginPlay() override;
+
+	// Sobreescribimos estas dos (son virtual en la clase base) para que el resize de cápsula
+	// NUNCA sea instantáneo — dejamos que TickCapsuleHeight() lo haga suave, siempre. Sin
+	// esto, el motor tiene su propia lógica interna que resetea bIsCrouched cada frame si no
+	// pasás por estas funciones (por eso togglear el flag a mano directamente no funcionaba).
+	virtual void Crouch(bool bClientSimulation = false) override;
+	virtual void UnCrouch(bool bClientSimulation = false) override;
+
+	// Acá (no escribiendo directo sobre MaxWalkSpeed/MaxWalkSpeedCrouched) es donde tiene que
+	// vivir el override de Prone y los clamps de inercia/acomodo/aterrizaje — el motor llama
+	// esto FRESCO cada frame sin persistir nada, así que no hay riesgo de dejar una propiedad
+	// pisada para siempre después de que termine una transición.
+	virtual float GetMaxSpeed() const override;
+
+private:
+	EMW19MovementState CurrentState = EMW19MovementState::None;
+
+	bool bWantsToSprint = false;
+	float CurrentTargetSpeed = 0.f;
+	float WeaponSpeedMultiplier = 1.f;
+	float WeaponADSMoveSpeed = 0.f;
+	bool bCapturedDefaultSpeeds = false;
+	float DefaultWalkSpeed = 600.f;
+	float DefaultCrouchSpeed = 300.f;
+	float DefaultSprintSpeed = 800.f;
+	float DefaultSuperSprintSpeed = 920.f;
+	float DefaultSuperSprintDuration = 5.f;
+	float ForwardInputValue = 0.f;
+	bool bAimingBlocksSprint = false;
+
+	bool bIsSuperSprinting = false;
+	float SuperSprintTimeRemaining = 0.f;
+	float SuperSprintCooldownRemaining = 0.f;
+	float TimeSinceLastSprintPress = 999.f;
+
+	// True mientras el jugador esté "pidiendo" Super Sprint (double-tap) pero todavía en
+	// cooldown — apenas el cooldown llega a 0, se dispara solo, sin necesitar otro double-tap
+	// perfectamente cronometrado justo en ese frame.
+	bool bSuperSprintQueued = false;
+
+	// True solo si las condiciones para correr se cumplen AHORA MISMO (no apuntando + con
+	// input hacia adelante). Se re-evalúa cada frame, así que el sprint se frena/retoma solo
+	// sin necesidad de soltar y volver a apretar la tecla.
+	bool CanSprintNow() const;
+
+	// Slide
+	float SlideTimeRemaining = 0.f;
+	float SlideCooldownRemaining = 0.f;
+	bool bStandingFromSlideCancel = false; // parándose por cancelar el slide: sin el frenado de pararse
+	FVector SlideDirection = FVector::ZeroVector;
+	float OriginalGroundFriction = 8.f;
+	float OriginalBrakingDeceleration = 2048.f;
+
+	// Mantle
+	float MantleTimeElapsed = 0.f;
+	FVector MantleStartLocation = FVector::ZeroVector;
+	FVector MantleTargetLocation = FVector::ZeroVector;
+
+	void TickSprint(float DeltaTime);
+	void TickSlide(float DeltaTime);
+	void TickMantle(float DeltaTime);
+
+	void EndSlide();
+	void EndMantle();
+
+	// Prone
+	float StandingCapsuleHalfHeight = 88.f; // cacheado en BeginPlay, antes de tocar nada
+
+	// Chequea (con un sweep hacia arriba) si hay lugar para crecer la cápsula hasta
+	// TargetHalfHeight sin chocar contra nada — usado antes de levantarse de Prone.
+	bool CanStandUpTo(float TargetHalfHeight) const;
+
+	// Se llama TODOS los frames (sin importar el estado) — interpola la cápsula hacia la
+	// altura target según el estado actual (de pie/agachado/tumbado) y reposiciona al
+	// personaje para que los pies se mantengan plantados mientras la cápsula crece/achica.
+	// Esto reemplaza el resize instantáneo que hacían Crouch()/UnCrouch() nativos — por eso
+	// ya no los llamamos, solo togglear el flag bIsCrouched.
+	void TickCapsuleHeight(float DeltaTime);
+
+	// Estado de la transición/acomodo — ver comentarios en TickCapsuleHeight().
+	bool bIsCapsuleTransitioning = false;
+	// Transición de/a agachado con curva S: altura de partida, objetivo y tiempo transcurrido.
+	float CrouchFromHalfHeight = -1.f;
+	float CrouchToHalfHeight = -1.f;
+	float CrouchTransitionElapsed = 0.f;
+	float SettleTimeRemaining = 0.f;
+
+	// Frenado al aterrizar — ver NotifyLanded().
+	float LandingBrakeTimeRemaining = 0.f;
+
+	void DrawSpeedDebug() const;
+};

@@ -1,0 +1,15 @@
+# Cruz de cadera, Kastov y M4 (video kastov-hip-spread-in-movmnt.mp4; la M4 usa los mismos valores por ahora).
+# (px a 1080p, como el HUD). Video: quieto 46, caminando ~100, girando quieto 47-48.
+idle 5
+seed=1+name=k_quieto 2.5
+seed=1+name=k_camina+walk_forward 3.0
+seed=1+name=k_frena 2.5
+seed=1+name=k_gira+turn_right 2.0 120
+idle 1
+slot2 3
+idle 1.5
+seed=1+name=m_quieto 2.5
+seed=1+name=m_camina+walk_forward 3.0
+seed=1+name=m_frena 2.5
+seed=1+name=m_gira+turn_right 2.0 120
+idle 1

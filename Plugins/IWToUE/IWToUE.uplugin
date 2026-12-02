@@ -1,0 +1,23 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "2.0",
+	"FriendlyName": "IWToUE",
+	"Description": "",
+	"Category": "Other",
+	"CreatedBy": "girlgg",
+	"CreatedByURL": "",
+	"DocsURL": "",
+	"MarketplaceURL": "",
+	"SupportURL": "",
+	"EngineVersion": "5.5.0",
+	"CanContainContent": true,
+	"Installed": true,
+	"Modules": [
+		{
+			"Name": "IWToUE",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}

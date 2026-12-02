@@ -1,0 +1,4166 @@
+// MW19Character.cpp
+#include "MW19Character.h"
+#include "GameFramework/WorldSettings.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#include "WorldPartition/WorldPartition.h"
+#include "AssetRegistry/AssetData.h"
+#include "keeper.h"
+#include "MW19MovementComponent.h"
+#include "MW19CameraComponent.h"
+#include "MW19WeaponComponent.h"
+#include "MW19WeaponActor.h"
+#include "MW19WeaponAnimInstance.h"
+#include "MW19ArmsMeshComponent.h"
+#include "WeaponReceiverDataAsset.h"
+#include "WeaponAnimSet.h"
+#include "GameFramework/SpringArmComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "EnhancedInputComponent.h"
+#include "EnhancedInputSubsystems.h"
+#include "InputMappingContext.h"
+#include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "TimerManager.h"
+#include "Sound/SoundBase.h"
+#include "Kismet/KismetMathLibrary.h"
+#include "DrawDebugHelpers.h"
+#include "GameFramework/InputSettings.h"
+#include "RenderCore.h"
+#include "HAL/IConsoleManager.h"
+#include "MW19HUD.h"
+#include "MW19WeaponMotion.h"
+#include "GameFramework/HUD.h"
+#include "MW19WeaponPickup.h"
+#include "EngineUtils.h"
+#include "Net/UnrealNetwork.h"
+#include "InputAction.h"
+#include "Components/BoxComponent.h"
+#include "Components/CapsuleComponent.h"
+#include "Animation/AnimSequence.h"
+#include "Sound/SoundAttenuation.h"
+#include "Sound/SoundConcurrency.h"
+#include "MW19Tracer.h"
+#include "MW19Effects.h"
+#include "MW19Casing.h"
+#include "Components/AudioComponent.h"
+#include "Engine/DamageEvents.h"
+#include "Sound/SoundSubmix.h"
+#include "SubmixEffects/AudioMixerSubmixEffectDynamicsProcessor.h"
+#include "AudioDevice.h"
+
+// Variable de consola con prioridad sobre el stat del arma: -1 (por defecto) = usar FWeaponFeelStats del arma equipada.
+static TAutoConsoleVariable<float> CVarElbowCompressionChar(TEXT("cg_elbowCompression"), -1.f, TEXT("Cuánto se corre el objetivo del codo izquierdo por cada cm que el retroceso empuja el arma hacia el cuerpo. -1 = stats del arma."), ECVF_Default);
+static float FeelOv(const TAutoConsoleVariable<float>& C, float StatValue)
+{
+	const float V = C.GetValueOnGameThread();
+	return V >= 0.f ? V : StatValue;
+}
+
+// ---- Animaciones de postura de IW (tirarse y arrastrarse cuerpo a tierra) ----
+// En IW, para rifles, estas animaciones genéricas solo mueven tag_ads (el viewmodel entero) y tag_camera (la cámara);
+// los datos salen de los .seanim con Scripts/anim/seanim_to_inl.ps1. Video de referencia: jump-crouch-prone-to-implement.mp4.
+#include "MW19StanceAnimData.inl"
+static TAutoConsoleVariable<float> CVarStanceAnim(TEXT("cg_stanceAnim"), 1.f, TEXT("Escala de las animaciones de postura de IW (tirarse, arrastrarse). 0 = apagadas."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStanceAdsSign(TEXT("cg_stanceAdsSign"), 1.f, TEXT("Signo del desplazamiento de tag_ads sobre el arma: 1 = el arma sigue a tag_ads (coincide con el video), -1 = al revés."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarCrawlLoopMode(TEXT("cg_crawlLoopMode"), 1, TEXT("Arrastre: 1 = el loop se suma encima del final de crawl_in (coincide con el video), 0 = el loop reemplaza la pose (el arma se va de pantalla)."), ECVF_Default);
+// Pose del arma agachado, igual para todas las armas: calibrada contra jump-crouch-prone-to-implement.mp4 (40-47 s) con
+// Scripts/anim/crouch_pose_calib.ps1 (sin respiración, promedio Kastov y M4). Video: poste (-18, +21) y alza (-25, +42) px
+// a 1080p al agacharse; keeper: Kastov (-20, +23) / (-28, +44), M4 (-18, +21) / (-24, +36).
+static TAutoConsoleVariable<float> CVarCrouchGunX(TEXT("cg_crouchGunX"), 0.f, TEXT("Agachado: desplazamiento del viewmodel hacia adelante (cm), todas las armas."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrouchGunY(TEXT("cg_crouchGunY"), -0.41f, TEXT("Agachado: desplazamiento del viewmodel a la derecha (cm)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrouchGunZ(TEXT("cg_crouchGunZ"), -1.27f, TEXT("Agachado: desplazamiento del viewmodel hacia arriba (cm)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrouchGunPitch(TEXT("cg_crouchGunPitch"), 0.27f, TEXT("Agachado: giro del viewmodel alrededor del ojo, cabeceo (grados, + = arriba)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrouchGunYaw(TEXT("cg_crouchGunYaw"), -0.32f, TEXT("Agachado: giro del viewmodel alrededor del ojo, guiñada (grados, + = derecha)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrouchGunRoll(TEXT("cg_crouchGunRoll"), 0.f, TEXT("Agachado: canteo del viewmodel (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsCantDeg(TEXT("cg_adsCantDeg"), 1.65f, TEXT("ADS: canteo del arma sobre la línea de mira al apuntar (grados; MW19 ~1,65, sentido horario). Todas las armas."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsCantTime(TEXT("cg_adsCantTime"), 0.3f, TEXT("ADS: segundos en que el canteo llega al total después de apuntar (MW19 ~0,3)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrawlLoopScale(TEXT("cg_crawlLoopScale"), 1.f, TEXT("Escala del loop de arrastre (f/l/r)."), ECVF_Default);
+// Con las traslaciones del .inl tal cual (x2,54 desde el .seanim) el arma tapaba la pantalla al avanzar (tope en y=84 a
+// 1080p; MW19 380) y se salía de cuadro de costado: ya venían en cm. Ajuste contra jump-crouch-prone-to-implement.mp4
+// (17,6-20 s, guión, base del alza y tapa en 6 cuadros): traslación 1/2,54 y giro 0,75 (error 508 -> ~117 px).
+static TAutoConsoleVariable<float> CVarCrawlTransScale(TEXT("cg_crawlTransScale"), 0.3937f, TEXT("Arrastre: escala de las traslaciones de crawl_in y los loops (arma y cámara). 0,3937 = 1/2,54."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCrawlRotScale(TEXT("cg_crawlRotScale"), 0.75f, TEXT("Arrastre: escala del giro del viewmodel en crawl_in y los loops."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarJumpAnim(TEXT("cg_jumpAnim"), 1.f, TEXT("Escala de iw8_vm_default_jump (arma al despegar). 0 = apagada."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarLandAnim(TEXT("cg_landAnim"), 1.f, TEXT("Escala de iw8_vm_default_land (arma al aterrizar). 0 = apagada."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarLandAnimRefSpeed(TEXT("cg_landAnimRefSpeed"), 13.f, TEXT("Velocidad de caída (m/s) con la que el aterrizaje sale entero; menos, proporcional (tope 1,5x)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarJumpAnimAds(TEXT("cg_jumpAnimAds"), 0.f, TEXT("Fracción de las animaciones de salto/aterrizaje que queda en ADS."), ECVF_Default);
+namespace MW19Stance
+{
+	struct FClip { const float* D; int32 N; };
+	static const FClip Drop{ GStanceProneDrop, GStanceProneDropFrames };
+	static const FClip CrawlIn{ GStanceCrawlIn, GStanceCrawlInFrames };
+	static const FClip CrawlF{ GStanceCrawlF, GStanceCrawlFFrames };
+	static const FClip CrawlL{ GStanceCrawlL, GStanceCrawlLFrames };
+	static const FClip JumpC{ GStanceJump, GStanceJumpFrames };
+	static const FClip LandC{ GStanceLand, GStanceLandFrames };
+	static const FClip CrawlR{ GStanceCrawlR, GStanceCrawlRFrames };
+	static float Duration(const FClip& C) { return (C.N - 1) / 30.f; }
+	static FTransform Read(const float* P) { return FTransform(FQuat(P[3], P[4], P[5], P[6]).GetNormalized(), FVector(P[0], P[1], P[2])); }
+	static FTransform Blend(const FTransform& A, const FTransform& B, float W)
+	{
+		return FTransform(FQuat::Slerp(A.GetRotation(), B.GetRotation(), W), FMath::Lerp(A.GetLocation(), B.GetLocation(), W));
+	}
+	// Muestrea el clip a TimeSec (30 fps). bLoop: vuelve al principio. Ads = tag_ads, Cam = tag_camera.
+	static void Sample(const FClip& C, float TimeSec, bool bLoop, FTransform& Ads, FTransform& Cam)
+	{
+		float F = TimeSec * 30.f;
+		F = bLoop ? FMath::Fmod(FMath::Fmod(F, (float)C.N) + C.N, (float)C.N) : FMath::Clamp(F, 0.f, (float)(C.N - 1));
+		const int32 I0 = FMath::FloorToInt(F);
+		const int32 I1 = bLoop ? (I0 + 1) % C.N : FMath::Min(I0 + 1, C.N - 1);
+		const float A = F - I0;
+		Ads = Blend(Read(C.D + I0 * 14), Read(C.D + I1 * 14), A);
+		Cam = Blend(Read(C.D + I0 * 14 + 7), Read(C.D + I1 * 14 + 7), A);
+	}
+	static FTransform Compose(const FTransform& A, const FTransform& B) { return FTransform(A.GetRotation() * B.GetRotation(), A.GetLocation() + B.GetLocation()); }
+	static FTransform Scale(const FTransform& A, float S) { return Blend(FTransform::Identity, A, S); }
+}
+
+static TAutoConsoleVariable<int32> CVarADSFireFromSight(TEXT("cg_adsFireFromSight"), 1,
+	TEXT("Ghost (revisando el video M4 ADS 2026-11-28 cuadro a cuadro): la bala sale del poste delantero. 1 = en ADS el tiro sale de la mira delantera (tag_weapon_focus) con el eje del arma tal como se ve en pantalla. 0 = siempre desde la cámara al centro."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarReflScale(TEXT("snd_reflScale"), 0.35f, TEXT("Multiplica el volumen de las reflexiones del disparo. Video 2026-11-30 00-38-53: con 0,35 la cola temprana de la M4 queda como MW19 (-12 dB del golpe; con 0,7 era -9)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarReflWidth(TEXT("snd_reflWidth"), 0.05f, TEXT("Ancho estéreo de las reflexiones (1 = desde la pared real, 0 = todas al frente). MW19: el arma propia suena casi mono (corr L/R 0,99-1,00)."), ECVF_Default);
+// Valores del arma: FWeaponFeelStats::ADSSightSagPerShotDeg / ADSSightSagMaxDeg / ADSSightSagReturnSec (-1 = el arma).
+static TAutoConsoleVariable<float> CVarADSSightSagPerShot(TEXT("cg_adsSightSagPerShot"), -1.f, TEXT("ADS: grados que baja la mira con cada tiro (MW19 según Ghost: el poste delantero se despega ~10 px del centro; el alza trasera se mueve más porque el arma cabecea alrededor del poste). -1 = el del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarADSSightSagMax(TEXT("cg_adsSightSagMax"), -1.f, TEXT("ADS: máximo que baja la mira (grados). -1 = el del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarADSSightSagReturn(TEXT("cg_adsSightSagReturn"), -1.f, TEXT("ADS: constante de tiempo (s) con la que la mira vuelve al centro al dejar de disparar (en ráfaga: 1,5 s). -1 = la del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleSwayGunLag(TEXT("cg_idleSwayGunLag"), -1.f, TEXT("ADS quieto: constante de tiempo (s) con que el arma sigue al sway idle de la vista. -1 = la del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleSwayGunLagScale(TEXT("cg_idleSwayGunLagScale"), -1.f, TEXT("ADS quieto: fracción de la deriva (filtrada) que el arma gira en contra de la vista. -1 = la del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleSwayGunLagScaleY(TEXT("cg_idleSwayGunLagScaleY"), -1.f, TEXT("Igual que cg_idleSwayGunLagScale para el eje vertical. -1 = la del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTracers(TEXT("cg_tracers"), 1, TEXT("Trazadoras: 0 = no, 1 = en las balas de cg_tracerRounds."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerLength(TEXT("cg_tracerLength"), 300.f, TEXT("Largo visible de la trazadora (cm)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerSpeedScale(TEXT("cg_tracerSpeedScale"), 1.f, TEXT("Velocidad de la trazadora respecto de la bala (más lenta = se ve más)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerMinTime(TEXT("cg_tracerMinTime"), 0.07f, TEXT("Tiempo mínimo (s) que tarda la trazadora en llegar (a pocos metros la bala real llega en menos de un cuadro y no se vería)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerStartDepth(TEXT("cg_tracerStartDepth"), 100.f, TEXT("Distancia al ojo (cm) donde nace la trazadora, sobre la línea de la boca del cañón tal como se ve."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerSkip(TEXT("cg_tracerSkip"), 0.f, TEXT("cm desde el cañón donde empieza a verse la trazadora."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBulletGravityScale(TEXT("bg_bulletGravityScale"), 1.f, TEXT("Gravedad de las balas respecto de la del mundo (1 = caída real)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBulletDrag(TEXT("bg_bulletDrag"), 0.f, TEXT("Arrastre de las balas (1/s; 0 = sin resistencia del aire)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBulletLifetime(TEXT("bg_bulletLifetime"), 3.f, TEXT("Segundos máximos de vuelo de una bala."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBulletDefaultSpeed(TEXT("bg_bulletDefaultSpeed"), 600.f, TEXT("Velocidad (m/s) si el arma no tiene BulletVelocity."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarCasings(TEXT("cg_casings"), 1, TEXT("Casquillos eyectados (0 = no)."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarTracerRounds(TEXT("cg_tracerRounds"), TEXT("10,20,30"), TEXT("Balas del cargador (contando desde lleno) que son trazadoras, separadas por coma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAtmoScale(TEXT("snd_atmoScale"), 1.f, TEXT("Escala de la capa de aire del ambiente por tiro (FireSounds.AtmoExterior / AtmoInterior)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTailCutFade(TEXT("snd_tailCutFade"), 0.25f, TEXT("Fundido (s) con el que se apaga una cola abierta vieja cuando hay más de snd_tailVoices."), ECVF_Default);
+// Bus del arma del jugador con compresor (video 2026-11-30 00-38-53.mp4: el tiro de MW19 es un bloque plano de -1 a -3 dB
+// durante ~100 ms). Se aplica a las capas cercanas (estampido, LFE, mecánica, primer/último tiro, foley).
+static TAutoConsoleVariable<int32> CVarWeaponComp(TEXT("snd_weaponComp"), 0, TEXT("1 = capas cercanas del arma por un compresor, 0 = directo. Medido: en 100 ms el tiro de MW19 no es más plano que el de keeper, así que va apagado."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompThreshold(TEXT("snd_weaponCompThreshold"), -18.f, TEXT("Compresor del arma: umbral (dB)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompRatio(TEXT("snd_weaponCompRatio"), 6.f, TEXT("Compresor del arma: relación."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompAttack(TEXT("snd_weaponCompAttack"), 0.5f, TEXT("Compresor del arma: ataque (ms)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompRelease(TEXT("snd_weaponCompRelease"), 80.f, TEXT("Compresor del arma: liberación (ms)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompGain(TEXT("snd_weaponCompGain"), 8.f, TEXT("Compresor del arma: ganancia de salida (dB)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsAfterRaiseLead(TEXT("cg_adsAfterRaiseLead"), 0.5f, TEXT("Con el ADS apretado al cambiar de arma, el ADS entra cuando a la subida del arma le quedan estos segundos (0,5: entra a los ~1,1 s, cuando la subida visible terminó; con 0,1 esperaba al asentamiento, 1,55 s)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarSwayPlayerTurnOnly(TEXT("cg_swayPlayerTurnOnly"), 1, TEXT("1 = el sway (idle, arrastre al girar) solo reacciona al giro del jugador, no al retroceso. 0 = como antes."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarSndDebugLayers(TEXT("snd_debugLayers"), 0, TEXT("1 = escribe [SNDLAYER] con cada capa de sonido del arma que suena (tiempo de juego y real)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShotFade(TEXT("snd_shotFade"), -1.f, TEXT("Corte de la cola propia del estampido (s; 0 = entero). -1 = ShotFadeSec del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarShotVoices(TEXT("snd_shotVoices"), 6, TEXT("Estampidos (y LFE) del jugador sonando a la vez; los más viejos se apagan con fundido."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarReflVoices(TEXT("snd_reflVoices"), 12, TEXT("Reflexiones sonando a la vez."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTailVoices(TEXT("snd_tailVoices"), 3, TEXT("Colas abiertas (Distant) sonando a la vez en ráfaga."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarDistantScale(TEXT("snd_distantScale"), 0.5f, TEXT("Multiplica el volumen de la cola abierta (Distant). MW19: la cola cae -40 dB al 1,0 s (con 1 keeper tardaba 2,4 s)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMechScale(TEXT("snd_mechScale"), 1.f, TEXT("Multiplica mecánica, primer tiro, pocas balas y último tiro."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSustainDb(TEXT("snd_sustainDb"), -1.f, TEXT("dB que baja el estampido desde el 2º tiro de la ráfaga. -1 = el del Data Asset."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFlinchScale(TEXT("bg_viewKickScale"), 0.2f, TEXT("Flinch: kick base = daño * esto (motor IW, CoD4: 0,2)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFlinchMin(TEXT("bg_viewKickMin"), 5.f, TEXT("Flinch: kick base mínimo (grados, motor IW: 5)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFlinchMax(TEXT("bg_viewKickMax"), 90.f, TEXT("Flinch: kick base máximo (grados, motor IW: 90)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFlinchVm(TEXT("cg_flinchViewmodel"), -1.f, TEXT("Flinch: escala de la sacudida del arma (torso) al recibir daño. 0 = solo el giro de la mira."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFlinchWeaponScale(TEXT("cg_flinchWeaponScale"), -1.f, TEXT("Flinch: escala del tipo de arma (MW19 GSC: rifles/default 0,05, pistola 0,25, DMR 0,2, k98 0,08, sniper 0,85). -1 = FlinchWeaponScale del arma."), ECVF_Default);
+
+// cg_testFlinch <daño>: aplica el flinch al personaje local como si recibiera ese daño (para medir sin que nadie dispare).
+static FAutoConsoleCommandWithWorldAndArgs GTestFlinchCommand(
+	TEXT("cg_testFlinch"),
+	TEXT("Prueba: aplica el flinch de <daño> al personaje local (no quita vida)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) return;
+		const float Damage = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 34.f;
+		for (TActorIterator<AMW19Character> It(World); It; ++It)
+		{
+			if (It->IsLocallyControlled()) It->ApplyFlinch(Damage);
+		}
+	}));
+
+static void AddInventoryMappingContext(APawn* Pawn, UInputMappingContext* Context);
+
+// Registro por cuadro del disparo en el log (Saved/Logs/keeper.log), activo por defecto para analizar pruebas en el editor.
+// Los tres valores del kick (resorte, variación de ritmo, duración mínima) son del arma: FWeaponFeelStats::AimKickSpring /
+// AimKickSpringJitter / AimKickMinTimeSec. Las variables valen -1 (= el arma) y otro valor los pisa para probar.
+static TAutoConsoleVariable<float> CVarKickSpring(TEXT("cg_kickSpring"), -1.f, // M4: 0.8 (Ghost 2026-11-27: con 2.2 entre tiro y tiro se sentía robótico)
+	TEXT("Rigidez del resorte del kick de la mira (omega = valor / KickSmoothingMs). Más alto = sube más rápido. -1 = la del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarKickSpringJitter(TEXT("cg_kickSpringJitter"), -1.f,
+	TEXT("Variación al azar del ritmo de subida de cada tiro (0.12 = ±12%). -1 = la del arma."), ECVF_Default);
+// Ghost 2026-11-29: el resorte de 4 ms metía el 83% del kick en el cuadro del tiro (escalones, "a patadas").
+static TAutoConsoleVariable<float> CVarKickSpread(TEXT("cg_kickSpread"), -1.f,
+	TEXT("Kick de la mira repartido en esta fracción del intervalo entre tiros (1 = hasta el próximo tiro; >1 se solapan y la subida es continua). 0 = resorte viejo (KickSmoothingMs)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarKickPunch(TEXT("cg_kickPunch"), -1.f,
+	TEXT("Cuánto del kick se concentra al principio de su tramo (0 = parejo, 1 = golpe fuerte al inicio)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarKickMinTime(TEXT("cg_kickMinTime"), -1.f,
+	TEXT("Duración mínima (s) del tramo de kick de un tiro. -1 = la del arma."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarAdsDepthOverride(TEXT("cg_adsDepthOverride"), -999.f,
+	TEXT("Prueba: distancia extra de la mira al ojo en ADS (cm) en vez de la del Data Asset. -999 = usar el Data Asset."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsViewmodelFovOverride(TEXT("cg_adsViewmodelFovOverride"), 0.f,
+	TEXT("Prueba: FOV del arma en ADS en vez del del Data Asset (se aplica al equipar). 0 = usar el Data Asset."), ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarFireLog(TEXT("cg_fireLog"), 1,
+	TEXT("1 = escribe [FIRELOG] por cuadro mientras se dispara (y 1.2 s después): giro de mira, kick, sacudida de cámara y posición del arma en pantalla."), ECVF_Default);
+
+AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UMW19MovementComponent>(ACharacter::CharacterMovementComponentName))
+{
+	PrimaryActorTick.bCanEverTick = true;
+
+	// Boom en 0 (primera persona: no orbita, solo posiciona la cámara a la altura de los ojos)
+	CameraBoom = CreateDefaultSubobject<USpringArmComponent>(TEXT("CameraBoom"));
+	CameraBoom->SetupAttachment(RootComponent);
+	CameraBoom->TargetArmLength = 0.f;
+	CameraBoom->bUsePawnControlRotation = true;
+
+	FirstPersonCamera = CreateDefaultSubobject<UMW19CameraComponent>(TEXT("FirstPersonCamera"));
+	FirstPersonCamera->SetupAttachment(CameraBoom);
+	FirstPersonCamera->bUsePawnControlRotation = false;
+
+	// Los brazos cuelgan de la CÁMARA, no del cuerpo. Así giran 1:1 con hacia donde mires,
+	// sin las limitaciones de rotación que tiene el mesh de cuerpo completo (bUseControllerRotationPitch = false).
+	// Brazos: malla propia que al final de cada cuadro vuelve a pegar la mano izquierda al arma (MW19ArmsMeshComponent).
+	FirstPersonArmsMesh = CreateDefaultSubobject<UMW19ArmsMeshComponent>(TEXT("FirstPersonArmsMesh"));
+	FirstPersonArmsMesh->SetupAttachment(FirstPersonCamera);
+	// Solo el dueño ve sus brazos en 1P (el resto de jugadores ve el cuerpo completo).
+	FirstPersonArmsMesh->SetOnlyOwnerSee(true);
+	FirstPersonArmsMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	FirstPersonArmsMesh->CastShadow = false;
+
+	// CLAVE: los brazos se proyectan con el FOV de viewmodel (FirstPersonFieldOfView) igual
+	// que el arma. Antes SOLO las piezas del arma estaban marcadas FirstPerson y los brazos
+	// no — arma a 70° y brazos a 100° de FOV, por eso nunca calzaban entre sí. Ahora todo el
+	// viewmodel comparte la misma proyección, en la MISMA pasada que el mundo (misma luz,
+	// sombras, AA y motion blur), como el viewmodel de Call of Duty.
+	FirstPersonArmsMesh->FirstPersonPrimitiveType = EFirstPersonPrimitiveType::FirstPerson;
+
+	WeaponComponent = CreateDefaultSubobject<UMW19WeaponComponent>(TEXT("WeaponComponent"));
+
+	// Loadout de prueba: la primaria la da el Blueprint (EquipWeapon); la secundaria, esta (se puede cambiar en el BP).
+	DefaultSecondaryWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_M4.DA_Weapon_M4")));
+	bReplicates = true;
+
+	bUseControllerRotationYaw = true;
+	bUseControllerRotationPitch = false;
+	bUseControllerRotationRoll = false;
+
+	// El mesh de cuerpo completo (heredado de ACharacter) no debería verlo el jugador local en 1P;
+	// si tenés un mesh de cuerpo para que te vean OTROS jugadores en multiplayer, dejalo con
+	// SetOwnerNoSee(true) en vez de ocultarlo del todo. Si es un juego single-player sin necesidad
+	// de cuerpo visible para nadie, podés directamente ocultar GetMesh() en BeginPlay.
+}
+
+UMW19MovementComponent* AMW19Character::GetMW19Movement() const
+{
+	return Cast<UMW19MovementComponent>(GetCharacterMovement());
+}
+
+// Grabación de input (MW19InputRecorder.cpp): en cada Input_* se ignora el input real durante una repetición y, si se está
+// grabando, se guarda la llamada con su valor.
+#define MW19_REC(Type, Val) if (ShouldIgnoreRealInput()) return; RecordInputEvent(EMW19RecInput::Type, Val);
+
+static TAutoConsoleVariable<float> CVarMaxFrameTime(TEXT("cg_maxFrameTime"), 0.05f,
+	TEXT("Tope (s) del tiempo que avanza el mundo en un cuadro (WorldSettings MaxUndilatedFrameTime). Un cuadro lento (carga de una zona del mapa: 100-240 ms) ya no termina de golpe las mezclas de animación. 0 = el del motor (0,4 s)."), ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarLoadWholeMap(TEXT("cg_loadWholeMap"), 1,
+	TEXT("1 = en mapas con World Partition se cargan todas las zonas al empezar (sin tirones al llegar a una zona nueva). 0 = streaming normal."), ECVF_Default);
+
+static void PreloadGameplayAssets()
+{
+	// Una vez por proceso: carga en memoria todo lo que el juego pide por ruta o recién al usarlo (efectos, sonidos, gestos y
+	// animaciones de las armas). Antes se cargaba en el cuadro en que se usaba cada cosa por primera vez y el juego se
+	// congelaba: primer disparo 0,56 + 0,85 s, primera recarga, recarga en vacío, cambio a la M4 1,85 s (medido en la
+	// grabación de Ghost del 2026-11-29). Quedan en memoria todo el juego (~72 MB).
+	static bool bDone = false;
+	if (bDone) return;
+	bDone = true;
+	const double T0 = FPlatformTime::Seconds();
+	const TCHAR* Folders[] = { TEXT("/Game/_main/fx"), TEXT("/Game/_main/audio"), TEXT("/Game/_main/placeholder/anim/gesture"), TEXT("/Game/_main/placeholder/anim/wp") };
+	// Fuera de un juego empaquetado (modo juego desde el editor) el registro todavía se está escaneando al empezar la
+	// partida: sin esto encontraba 2 assets de unos 1500.
+	{
+		TArray<FString> Paths;
+		for (const TCHAR* Folder : Folders) Paths.Add(Folder);
+		IAssetRegistry::GetChecked().ScanPathsSynchronous(Paths, /*bForceRescan*/ false);
+	}
+	int32 N = 0;
+	for (const TCHAR* Folder : Folders)
+	{
+		TArray<FAssetData> Assets;
+		IAssetRegistry::GetChecked().GetAssetsByPath(FName(Folder), Assets, /*bRecursive*/ true);
+		for (const FAssetData& A : Assets)
+		{
+			if (UObject* O = A.GetAsset()) { O->AddToRoot(); ++N; }
+		}
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] %d assets de efectos, sonido y animaciones cargados en %.2f s"), N, FPlatformTime::Seconds() - T0);
+}
+
+void AMW19Character::BeginPlay()
+{
+	Super::BeginPlay();
+	PreloadGameplayAssets();
+	// Mapas con World Partition (proto): todas las zonas cargadas desde el principio. Si no, cada zona nueva frenaba el juego
+	// 120-550 ms esperando sus texturas (grabación de Ghost 2026-11-29). cg_loadWholeMap 0 = streaming normal (mapas grandes).
+	if (CVarLoadWholeMap.GetValueOnGameThread() != 0 && GetWorld() && GetWorld()->GetWorldPartition() && GEngine)
+	{
+		GEngine->Exec(GetWorld(), TEXT("wp.Runtime.OverrideRuntimeSpatialHashLoadingRange -grid=0 -range=200000"));
+	}
+
+	// Tope del tiempo de cuadro: con un cuadro de 190 ms la transición sprint -> slide de los brazos se hacía entera de golpe
+	// (mano y arma saltaban 15-22 cm). Con 50 ms el juego va un poco lento en ese cuadro en vez de saltar.
+	if (IsLocallyControlled())
+	{
+		if (AWorldSettings* WS = GetWorldSettings())
+		{
+			const float Max = CVarMaxFrameTime.GetValueOnGameThread();
+			if (Max > 0.f) WS->MaxUndilatedFrameTime = Max;
+		}
+	}
+
+	// Inventario: el Blueprint ya equipó la primaria en Super::BeginPlay (EquipWeapon). La secundaria va al slot 1.
+	if (HasAuthority())
+	{
+		EnsureWeaponSlots();
+		if (!WeaponSlots[1].HasWeapon())
+		{
+			if (UWeaponReceiverDataAsset* Secondary = DefaultSecondaryWeapon.LoadSynchronous())
+			{
+				GiveWeapon(Secondary, 1, -1, -1);
+			}
+		}
+	}
+	EnsureInventoryInput();
+	AddInventoryMappingContext(this, InventoryMappingContext);
+
+	// Consola de desarrollo estilo CoD en la tecla "¿" (teclado latinoamericano; en el de España
+	// esa misma tecla es "¡"). Windows nombra esas teclas por su carácter, así que agregamos los dos.
+	// La tecla por defecto (Tilde / º) sigue funcionando. No existe en builds Shipping.
+	if (UInputSettings* InputSettings = GetMutableDefault<UInputSettings>())
+	{
+		InputSettings->ConsoleKeys.AddUnique(FKey(TEXT("\u00BF"))); // ¿
+		InputSettings->ConsoleKeys.AddUnique(FKey(TEXT("\u00A1"))); // ¡
+	}
+
+	// HUD provisorio (retícula + munición). Solo si el GameMode no define un HUD propio, para no
+	// pisar uno que se arme más adelante.
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (IsLocallyControlled() && (!PC->GetHUD() || PC->GetHUD()->GetClass() == AHUD::StaticClass()))
+		{
+			PC->ClientSetHUD(AMW19HUD::StaticClass());
+		}
+	}
+
+	// Guardamos el offset Z que ya tenías ajustado a mano en el Camera Boom (tu altura de ojo
+	// de pie) — es a donde vuelve la cámara al salir de Prone.
+	if (CameraBoom)
+	{
+		StandingCameraBoomZOffset = CameraBoom->GetRelativeLocation().Z;
+	}
+
+	// Bajamos el near clip plane global para que el arma no se "corte" en ADS (ver comentario
+	// en el header, junto a la propiedad NearClipPlane).
+	if (UWorld* World = GetWorld())
+	{
+		// Directo a las globales del render: el comando de consola (r.SetNearClipPlane) no acepta
+		// menos de 1 cm, y el nombre que se usaba antes (r.SetNearClippingPlane) no existía, así que
+		// el plano quedaba en el default (10 cm) y el viewmodel comprimido desaparecía.
+		SetNearClipPlaneGlobals(FMath::Max(NearClipPlane, 0.01f));
+	}
+
+	ApplyViewmodelDepthScale();
+
+	if (APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+		{
+			if (DefaultMappingContext)
+			{
+				// Selector de fuego en la B (como en MW) si el contexto todavía no lo tiene.
+				if (FireModeAction)
+				{
+					bool bMapped = false;
+					for (const FEnhancedActionKeyMapping& M : DefaultMappingContext->GetMappings()) { bMapped |= (M.Action == FireModeAction); }
+					if (!bMapped) DefaultMappingContext->MapKey(FireModeAction, EKeys::B);
+				}
+				Subsystem->AddMappingContext(DefaultMappingContext, 0);
+			}
+		}
+	}
+
+	if (FirstPersonArmsMesh)
+	{
+		if (ArmsAnimInstanceClass)
+		{
+			FirstPersonArmsMesh->SetAnimInstanceClass(ArmsAnimInstanceClass);
+		}
+
+		// Posición fija manual: ajustá el Location/Rotation de "First Person Arms Mesh" en el
+		// editor (Details panel del componente en BP_MW19Character) hasta que el hueso
+		// j_spine4 quede visualmente en el origen de la cámara. Ya NO se calcula por código —
+		// después de varios problemas con cálculos automáticos de offset de huesos en esta
+		// sesión, preferimos lo 100% seguro: sin código, sin posibilidad de un resultado raro.
+		ArmsBaseRelativeTransform = FirstPersonArmsMesh->GetRelativeTransform();
+		ArmsPreAlignRelativeTransform = ArmsBaseRelativeTransform;
+	}
+
+	// Tick post-animación de los brazos (alineación de ADS + foco fijo al disparar).
+	PostArmsAnimTick.bCanEverTick = true;
+	PostArmsAnimTick.bStartWithTickEnabled = true;
+	PostArmsAnimTick.TickGroup = TG_PrePhysics;
+	PostArmsAnimTick.Target = this;
+	PostArmsAnimTick.RegisterTickFunction(GetLevel());
+	PostArmsAnimTick.AddPrerequisite(this, PrimaryActorTick);
+	if (FirstPersonArmsMesh)
+	{
+		PostArmsAnimTick.AddPrerequisite(FirstPersonArmsMesh, FirstPersonArmsMesh->PrimaryComponentTick);
+	}
+}
+
+void AMW19Character::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	ShutdownInputRecorder();
+	PostArmsAnimTick.UnRegisterTickFunction();
+	PostArmsAnimTick.Target = nullptr;
+	Super::EndPlay(EndPlayReason);
+}
+
+void FMW19PostArmsAnimTickFunction::ExecuteTick(float DeltaTime, ELevelTick TickType, ENamedThreads::Type CurrentThread, const FGraphEventRef& MyCompletionGraphEvent)
+{
+	if (TickType != LEVELTICK_ViewportsOnly && IsValid(Target))
+	{
+		Target->PostArmsAnimationUpdate(DeltaTime * Target->CustomTimeDilation);
+	}
+}
+
+void AMW19Character::PostArmsAnimationUpdate(float DeltaTime)
+{
+	UpdateArmsADSAlignment(DeltaTime);
+	ApplySlideWeaponDelta();
+	ApplyGunKick(DeltaTime);
+	ApplyViewmodelInertia(DeltaTime);
+	ClampADSFrontPost();
+	LogFireFrame(DeltaTime);
+
+	// La referencia de la compresión de profundidad depende de dónde quedó el arma.
+	if (CurrentWeapon)
+	{
+		CurrentWeapon->UpdateDepthCompressionReferencePoint();
+		// El arma (cargador, cerrojo...) sigue la acción de los brazos con su propio clip.
+		if (const UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+		{
+			if (WeaponComponent) CurrentWeapon->SetDisplayedAmmo(WeaponComponent->GetAmmoInMagazine());
+			CurrentWeapon->SyncWeaponAnimation(AnimInst, AnimInst->GetAnimSet());
+			UpdateActionSoundCues(AnimInst);
+		}
+	}
+}
+
+UMW19WeaponAnimInstance* AMW19Character::GetArmsAnimInstance() const
+{
+	return FirstPersonArmsMesh ? Cast<UMW19WeaponAnimInstance>(FirstPersonArmsMesh->GetAnimInstance()) : nullptr;
+}
+
+static TAutoConsoleVariable<float> CVarSlideFireTime(TEXT("cg_slideFireTime"), 1.f,
+	TEXT("Segundos de slide a partir de los cuales se puede disparar desde la cadera (pedido de Ghost). Antes, el gatillo no responde."), ECVF_Default);
+
+void AMW19Character::Tick(float DeltaTime)
+{
+	if (!RecPreTickHandle.IsValid() && IsLocallyControlled()) SetupInputRecorder();
+	Super::Tick(DeltaTime);
+	StepBullets(DeltaTime);
+	UpdateWeaponFeel(DeltaTime);
+	// Balas del cargador visibles = munición del HUD.
+	if (CurrentWeapon && WeaponComponent)
+	{
+		CurrentWeapon->SetVisibleRounds(WeaponComponent->GetAmmoInMagazine());
+	}
+
+	TickAutoTest(DeltaTime);
+	TickWeaponSwitch(DeltaTime);
+	UpdateSlideAnimation();
+	if (bSlideCancelJump && GetCharacterMovement() && GetCharacterMovement()->IsFalling()) bSlideCancelJump = false;
+	UpdatePickupFocus(DeltaTime);
+
+	// Los brazos arrancan cada frame en su transform base; el sway y la pared se suman abajo y la
+	// alineación de ADS se aplica DESPUÉS de la animación (PostArmsAnimTick → UpdateArmsADSAlignment).
+	if (FirstPersonArmsMesh)
+	{
+		FirstPersonArmsMesh->SetRelativeTransform(ArmsBaseRelativeTransform);
+	}
+	DrawAimAlignmentDebug();
+
+	if (WeaponComponent)
+	{
+		// Postura para el spread de cadera / sway, y detección de fin de slide (slide-to-fire).
+		if (UMW19MovementComponent* Move = GetMW19Movement())
+		{
+			const EMW19MovementState State = Move->GetMovementState();
+			const bool bSliding = State == EMW19MovementState::Sliding;
+			const bool bWasSliding = PreviousMovementStateRaw == static_cast<uint8>(EMW19MovementState::Sliding);
+			if (bSliding)
+			{
+				SlideElapsed = (bWasSliding ? SlideElapsed : 0.f) + DeltaTime;
+			}
+			else if (!bWasSliding)
+			{
+				SlideElapsed = 0.f; // fuera del slide queda en cero: si no, el primer cuadro del siguiente dejaba disparar
+			}
+			// Slide-to-fire solo si se corta antes de que se pueda disparar: pasado cg_slideFireTime el arma ya está lista.
+			if (bWasSliding && !bSliding && SlideElapsed < CVarSlideFireTime.GetValueOnGameThread() - 0.05f)
+			{
+				WeaponComponent->NotifyActionEnded(EWeaponActionToFire::Slide);
+			}
+			PreviousMovementStateRaw = static_cast<uint8>(State);
+
+			const float WalkRef = FMath::Max(Move->WalkSpeed * Move->GetWeaponSpeedMultiplier(), 1.f);
+			const float MoveAlpha = Move->Velocity.Size2D() / WalkRef;
+			WeaponComponent->SetStanceState(
+				FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f,
+				MoveAlpha, bIsCrouched, Move->IsProne(), Move->IsFalling(), bSliding);
+			// Sprint y super sprint comparten EMW19MovementState::Sprinting.
+			WeaponComponent->SetStanceSprinting(State == EMW19MovementState::Sprinting);
+
+			// Velocidad y giro para atenuar el sway idle (bg_weaponmotion_idle_*).
+			float TurnDegPerSec = 0.f;
+			const FRotator ControlRot = GetControlRotation();
+			// Solo el giro del jugador: se mide contra la rotación que dejamos al final del cuadro pasado DESPUÉS de aplicar
+			// retroceso, recuperación y sway (LastAimRotation). Antes se medía contra la rotación cruda y el retroceso contaba
+			// como si movieras el mouse: al disparar el sway idle bajaba a la mitad y el arma "arrastraba" por el retroceso.
+			const bool bPlayerOnly = CVarSwayPlayerTurnOnly.GetValueOnGameThread() != 0 && bHasLastAimRotation;
+			const FRotator TurnRef = bPlayerOnly ? LastAimRotation : PreviousControlRotationForMotion;
+			if ((bPlayerOnly || bHasPreviousControlRotationForMotion) && DeltaTime > KINDA_SMALL_NUMBER)
+			{
+				const FRotator Delta = (ControlRot - TurnRef).GetNormalized();
+				TurnDegPerSec = FMath::Sqrt(FMath::Square(Delta.Yaw) + FMath::Square(Delta.Pitch)) / DeltaTime;
+				LastTurnRateDegPerSec = FVector2D(Delta.Yaw, Delta.Pitch) / DeltaTime;
+			}
+			PreviousControlRotationForMotion = ControlRot;
+			bHasPreviousControlRotationForMotion = true;
+			WeaponComponent->SetIdleMotionInputs(Move->Velocity.Size2D() / 2.54f, TurnDegPerSec);
+
+			if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+			{
+				// Umbrales a mitad de camino entre caminar/sprint y sprint/super sprint, con las
+				// velocidades reales de ESTA arma (así funcionan con cualquier valor del BP o del arma).
+				const float M = Move->GetWeaponSpeedMultiplier();
+				const float Walk = Move->WalkSpeed * M;
+				const float Sprint = Move->SprintSpeed * M;
+				const float SuperSprint = FMath::Max(Move->SuperSprintSpeed * M, Sprint + 1.f);
+				AnimInst->SetLiveLocomotionThresholds((Walk + Sprint) * 0.5f, (Sprint + SuperSprint) * 0.5f);
+			}
+		}
+
+		// Recuperación automática de recoil (la parte que vuelve sola al dejar de disparar)
+		// + sway idle en ADS, los dos como deltas sobre la Control Rotation.
+		// Kick del disparo suavizado: cada frame se aplica una fracción de lo pendiente
+		// (1 - e^(-dt/tau)), así la mira sube rápido pero sin saltos secos entre tiro y tiro.
+		// Resorte críticamente amortiguado (integración exacta): la mira arranca a subir suave, llega rápido y
+		// frena sin pasarse. Antes era una exponencial simple (velocidad máxima en el cuadro del tiro = robótico).
+		// Giro hecho por el jugador desde el cuadro anterior = rotación actual - la que dejamos nosotros al final del
+		// cuadro pasado (recoil, recuperación y sway ya estaban incluidos ahí).
+		if (IsLocallyControlled() && GetController())
+		{
+			const FRotator Now = GetController()->GetControlRotation();
+			if (bHasLastAimRotation)
+			{
+				WeaponComponent->ApplyPlayerAimCompensation(FVector2D(
+					FRotator::NormalizeAxis(Now.Yaw - LastAimRotation.Yaw), FRotator::NormalizeAxis(Now.Pitch - LastAimRotation.Pitch)));
+			}
+		}
+		FVector2D KickStep = PendingAimKick;
+		const float SmoothingSec = WeaponComponent->GetWeaponRecoilStats().KickSmoothingMs / 1000.f;
+		if (SmoothingSec > KINDA_SMALL_NUMBER && DeltaTime > 0.f)
+		{
+			const float Omega = FeelOv(CVarKickSpring, CurrentFeel.AimKickSpring) * KickOmegaScale / SmoothingSec;
+			const float E = FMath::Exp(-Omega * DeltaTime);
+			const FVector2D X0 = PendingAimKick;
+			const FVector2D V0 = AimKickVelocity;
+			const FVector2D X1 = (X0 + (V0 + X0 * Omega) * DeltaTime) * E;
+			AimKickVelocity = (V0 - (V0 + X0 * Omega) * (Omega * DeltaTime)) * E;
+			KickStep = X0 - X1;
+		}
+		PendingAimKick -= KickStep;
+		KickStep += StepShotKicks(DeltaTime);
+
+		const FVector2D RecoveryStep = WeaponComponent->ConsumeRecoilRecoveryDelta();
+		FireLogKick = KickStep;
+		FireLogAimDelta = KickStep + RecoveryStep;
+		FireLogTime += DeltaTime;
+		ApplyAimRecoil(KickStep + RecoveryStep + WeaponComponent->ConsumeIdleSwayDelta());
+		if (IsLocallyControlled() && GetController())
+		{
+			LastAimRotation = GetController()->GetControlRotation();
+			bHasLastAimRotation = true;
+		}
+
+		// Terminada la recarga, si el jugador sigue manteniendo apuntar, volvemos a ADS.
+		// Saliendo de la pared (RetractedOut) se espera a que termine: si no, el ADS cortaba el clip y el arma saltaba 62 cm en un cuadro.
+		const UMW19WeaponAnimInstance* AimAnim = GetArmsAnimInstance();
+		const bool bRetractOutPlaying = AimAnim && AimAnim->CurrentAction == EMW19WeaponAction::RetractedOut && AimAnim->IsActionRunningPublic();
+		// Cambiando de arma con el ADS apretado, el ADS entraba con el arma nueva todavía a mitad de la subida (Raise): el
+		// poste estaba a ~1100 px del centro y el ADS lo arrastraba saltando 150-220 px por cuadro (un ADS normal, 15). Se
+		// espera a que a la subida le queden menos de cg_adsAfterRaiseLead segundos (medido: Scripts/anim/switch_ads_check.ps1).
+		bool bRaiseBlocksADS = false;
+		if (AimAnim && AimAnim->IsActionRunningPublic() && (AimAnim->CurrentAction == EMW19WeaponAction::Raise
+			|| AimAnim->CurrentAction == EMW19WeaponAction::RaiseFirst || AimAnim->CurrentAction == EMW19WeaponAction::RaiseQuick))
+		{
+			const float Left = (AimAnim->GetActionDuration() - AimAnim->ActionTimeElapsed) / FMath::Max(AimAnim->ActionPlayRate, 0.01f);
+			bRaiseBlocksADS = bAimHeld && !bCommittedAimState && Left > CVarAdsAfterRaiseLead.GetValueOnGameThread();
+		}
+		if ((!WeaponComponent->IsReloading() || IsReloadADSEnabled()) && !bWeaponRetracted && !bSwitchingWeapon && !bRetractOutPlaying && !bRaiseBlocksADS && bAimHeld != bCommittedAimState)
+		{
+			CommitAimState(bAimHeld);
+		}
+	}
+	UpdateWeaponSway(DeltaTime);
+	UpdateWeaponBob(DeltaTime);
+	UpdateWallObstruction(DeltaTime);
+	if (FirstPersonArmsMesh)
+	{
+		ArmsPreAlignRelativeTransform = FirstPersonArmsMesh->GetRelativeTransform();
+		bHasArmsPreAlignTransform = true;
+	}
+
+	if (CurrentWeapon)
+	{
+		CurrentWeapon->UpdateDepthCompressionReferencePoint();
+	}
+
+	// Bajamos (o subimos de vuelta) el Camera Boom según si estamos tumbados — SIN esto, la
+	// cámara se queda a la altura de "de pie" aunque el cuerpo esté acostado en el piso, que
+	// es justo el "prone muy alto" que se veía.
+	if (CameraBoom)
+	{
+		if (UMW19MovementComponent* Move = GetMW19Movement())
+		{
+			const float TargetZ = Move->IsProne() ? ProneCameraBoomZOffset : StandingCameraBoomZOffset;
+			FVector BoomRelLoc = CameraBoom->GetRelativeLocation();
+			BoomRelLoc.Z = FMath::FInterpTo(BoomRelLoc.Z, TargetZ, DeltaTime, ProneCameraInterpSpeed);
+			CameraBoom->SetRelativeLocation(BoomRelLoc);
+		}
+	}
+
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		if (FirstPersonCamera)
+		{
+			AnimInst->SetADSAlphaValue(FirstPersonCamera->GetADSAlpha());
+		}
+		if (UMW19MovementComponent* Move = GetMW19Movement())
+		{
+			AnimInst->SetWeaponSpeedMultiplierValue(Move->GetWeaponSpeedMultiplier());
+		}
+	}
+}
+
+// ---------------- Selector de hueso de alineación de ADS (para probar, por consola) ----------------
+// Cuánto se cancela el movimiento de la mira que trae la animación de disparo en ADS (1 = mira fija, 0 = la
+// animación mueve el arma como en MW, donde el guión se corre un poco abajo/izquierda en fuego sostenido).
+static TAutoConsoleVariable<float> CVarAdsFireLockScale(TEXT("cg_adsFireLockScale"), -1.f,
+	TEXT("Fracción del bloqueo de la mira durante el disparo en ADS (1 = fija, 0 = libre como la animación)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsFireDepthLock(TEXT("cg_adsFireDepthLock"), -1.f,
+	TEXT("Fracción del movimiento en profundidad (hacia el ojo) de la animación de disparo en ADS que se cancela. -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarAdsAlignMode(
+	TEXT("cg_adsAlignMode"), 1,
+	TEXT("Alineación de la mira en ADS (prueba). 0 = apagado (solo la animación), ")
+	TEXT("1 = centra el hueso cg_adsAlignBone en el medio de la pantalla (mueve los brazos de costado y en altura), ")
+	TEXT("2 = pone el hueso cg_adsAlignBone exactamente en la cámara (también en profundidad; para huesos de cámara del rig como tag_view o tag_camera)."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<FString> CVarAdsAlignBone(
+	TEXT("cg_adsAlignBone"), TEXT("tag_weapon_focus"),
+	TEXT("Hueso para cg_adsAlignMode. Se busca primero en el arma (receiver y piezas) y después en los brazos. ")
+	TEXT("Ej: tag_weapon_focus, tag_align_gun, tag_ads, tag_view, tag_camera, tag_sync, tag_reflex, tag_holo."),
+	ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarAdsAlignDebug(
+	TEXT("cg_adsAlignDebug"), 0,
+	TEXT("1 = muestra en pantalla el hueso usado, dónde se encontró y cuánto se corrige."),
+	ECVF_Default);
+
+USkeletalMeshComponent* AMW19Character::FindViewmodelBoneComponent(FName BoneName) const
+{
+	if (BoneName.IsNone())
+	{
+		return nullptr;
+	}
+	if (CurrentWeapon)
+	{
+		for (USkeletalMeshComponent* Comp : CurrentWeapon->GetAllMeshComponents())
+		{
+			if (Comp && Comp->GetSkeletalMeshAsset() && Comp->DoesSocketExist(BoneName))
+			{
+				return Comp;
+			}
+		}
+	}
+	if (FirstPersonArmsMesh && FirstPersonArmsMesh->DoesSocketExist(BoneName))
+	{
+		return FirstPersonArmsMesh;
+	}
+	return nullptr;
+}
+
+FVector AMW19Character::GetViewmodelBoneInCameraAtBase(const USkeletalMeshComponent* Comp, FName BoneName) const
+{
+	// Hueso en el espacio del mesh de brazos (no depende de dónde estén los brazos) → espacio de
+	// la cámara con los brazos en su transform base. Los brazos son hijos directos de la cámara,
+	// así que su transform relativa ES el espacio de la cámara (X adelante, Y derecha, Z arriba).
+	const FVector BoneInArms = FirstPersonArmsMesh->GetComponentTransform().InverseTransformPosition(Comp->GetSocketLocation(BoneName));
+	return ArmsBaseRelativeTransform.TransformPosition(BoneInArms);
+}
+
+void AMW19Character::UpdateArmsADSAlignment(float DeltaTime)
+{
+	// Corre después de la animación de los brazos de este frame. Parte de la transform que dejó el
+	// Tick (base + sway + pared) y le suma una traslación en espacio de cámara:
+	//   1) cg_adsAlignMode: centra cg_adsAlignBone en la pantalla (o en la cámara, modo 2).
+	//   2) bLockADSFocusDuringFire: cancela el desplazamiento que la animación de disparo le da a
+	//      ADSFireLockBoneName (tag_weapon_focus), para que la mira no se mueva al disparar en ADS.
+	// Las dos se calculan "como si los brazos estuvieran en la base", así el sway sigue viéndose
+	// encima (antes UpdateWeaponSway pisaba la corrección de alineación y no se aplicaba nunca).
+	if (!FirstPersonArmsMesh || !FirstPersonCamera || !bHasArmsPreAlignTransform)
+	{
+		return;
+	}
+
+	const int32 Mode = CVarAdsAlignMode.GetValueOnGameThread();
+	const bool bDebug = CVarAdsAlignDebug.GetValueOnGameThread() != 0;
+	const float ADSAlpha = FirstPersonCamera->GetADSAlpha();
+
+	FVector Offset = FVector::ZeroVector;
+
+	// ---- 1) Alineación de ADS ----
+	if (Mode == 0)
+	{
+		if (bDebug && GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(9200, 0.f, FColor::Yellow, TEXT("[ADS ALIGN] apagado (cg_adsAlignMode 0)"));
+		}
+	}
+	else
+	{
+		const FName BoneName(*CVarAdsAlignBone.GetValueOnGameThread());
+		if (const USkeletalMeshComponent* FoundIn = FindViewmodelBoneComponent(BoneName))
+		{
+			const FVector BoneInCamera = GetViewmodelBoneInCameraAtBase(FoundIn, BoneName);
+			// Recarga en ADS: el alineado sigue al clip como siempre (MW19, video 2026-12-02 03-11-31: la mira queda centrada y
+			// se ve el fondo del cajón en el medio mientras la mano izquierda cambia el cargador).
+			const FVector Correction = (Mode == 2)
+				? -BoneInCamera
+				: FVector(0.f, -BoneInCamera.Y, -BoneInCamera.Z);
+			Offset = Correction * ADSAlpha;
+
+			if (bDebug && GEngine)
+			{
+				GEngine->AddOnScreenDebugMessage(9200, 0.f, FColor::Green,
+					FString::Printf(TEXT("[ADS ALIGN] modo %d | hueso %s en %s | en cámara X=%.2f Y=%.2f Z=%.2f | corrección x ADS %.2f"),
+						Mode, *BoneName.ToString(), *FoundIn->GetName(), BoneInCamera.X, BoneInCamera.Y, BoneInCamera.Z, ADSAlpha));
+			}
+		}
+		else if (bDebug && GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(9200, 0.f, FColor::Red,
+				FString::Printf(TEXT("[ADS ALIGN] no se encontró el hueso '%s' ni en el arma ni en los brazos"), *BoneName.ToString()));
+		}
+	}
+
+	// ---- 1b) Distancia de la mira al ojo en ADS, por arma (cm; + = más lejos). Junto con ADSViewmodelFOV fija el tamaño
+	// de alza y guión en pantalla: el FOV escala los dos igual, la distancia cambia más el alza (cercana) que el guión.
+	if (const UWeaponReceiverDataAsset* DepthData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr)
+	{
+		const float DepthOverride = CVarAdsDepthOverride.GetValueOnGameThread();
+		Offset.X += (DepthOverride > -900.f ? DepthOverride : DepthData->ADSViewmodelDepthCm) * FMath::SmoothStep(0.f, 1.f, ADSAlpha);
+	}
+
+	// ---- 2) Foco fijo durante la animación de disparo en ADS ----
+	if (bLockADSFocusDuringFire)
+	{
+		const USkeletalMeshComponent* LockComp = FindViewmodelBoneComponent(ADSFireLockBoneName);
+		const UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+		if (LockComp)
+		{
+			// Dónde queda el hueso con la alineación de este frame ya aplicada (sin sway).
+			const FVector Current = GetViewmodelBoneInCameraAtBase(LockComp, ADSFireLockBoneName) + Offset;
+			const bool bFireActive = ADSAlpha > KINDA_SMALL_NUMBER && AnimInst && AnimInst->IsFireAnimationActive();
+
+			if (bFireActive)
+			{
+				// La referencia es la posición del último frame sin disparo (no se toca mientras dura).
+				if (!bADSFireLockReferenceValid)
+				{
+					ADSFireLockReference = Current;
+					bADSFireLockReferenceValid = true;
+				}
+				ADSFireLockWeight = 1.f;
+			}
+			else if (ADSFireLockWeight > 0.f)
+			{
+				ADSFireLockWeight = ADSFireLockReleaseTime > KINDA_SMALL_NUMBER
+					? FMath::Max(ADSFireLockWeight - DeltaTime / ADSFireLockReleaseTime, 0.f)
+					: 0.f;
+			}
+
+			if (ADSFireLockWeight > 0.f)
+			{
+				FVector Delta = Current - ADSFireLockReference;
+				const float LockYZ = FMath::Clamp(FeelOv(CVarAdsFireLockScale, CurrentFeel.FireAnimADSLock), 0.f, 1.f);
+				const float LockX = FMath::Max(bADSFireLockDepth ? LockYZ : 0.f, FMath::Clamp(FeelOv(CVarAdsFireDepthLock, CurrentFeel.FireAnimADSDepthLock), 0.f, 1.f));
+				Offset -= FVector(Delta.X * LockX, Delta.Y * LockYZ, Delta.Z * LockYZ) * (ADSFireLockWeight * ADSAlpha);
+
+				if (bDebug && GEngine)
+				{
+					GEngine->AddOnScreenDebugMessage(9201, 0.f, FColor::Cyan,
+						FString::Printf(TEXT("[ADS FIRE LOCK] %s fijo | desplazamiento cancelado X=%.2f Y=%.2f Z=%.2f | peso %.2f"),
+							*ADSFireLockBoneName.ToString(), Delta.X, Delta.Y, Delta.Z, ADSFireLockWeight * ADSAlpha));
+				}
+			}
+			else
+			{
+				ADSFireLockReference = Current;
+				bADSFireLockReferenceValid = true;
+			}
+		}
+		else if (bDebug && GEngine)
+		{
+			GEngine->AddOnScreenDebugMessage(9201, 0.f, FColor::Red,
+				FString::Printf(TEXT("[ADS FIRE LOCK] no se encontró el hueso '%s'"), *ADSFireLockBoneName.ToString()));
+		}
+	}
+
+	FTransform Final = ArmsPreAlignRelativeTransform;
+	Final.AddToTranslation(Offset);
+	ApplyPitchAim(Final, ADSAlpha);
+	ApplyADSSightLock(Final, ADSAlpha, DeltaTime);
+	FirstPersonArmsMesh->SetRelativeTransform(Final);
+}
+
+// Mantiene alineadas el alza y el guión en ADS mientras te movés: el bob, el stride y la animación de
+// caminar en ADS mueven/giran el arma y la mira trasera se separaba de la delantera (lo vio el
+// usuario caminando hacia adelante y hacia atrás). Se guarda la dirección "alza -> guión" con el
+// arma quieta en ADS y, al moverse, se gira el arma alrededor del guión para volver a esa dirección.
+// cg_adsSightLock 0..1 = intensidad (0 = apagado).
+static TAutoConsoleVariable<float> CVarAdsSightLock(
+	TEXT("cg_adsSightLock"), 1.f,
+	TEXT("Mantiene alineadas alza y guión en ADS al moverse (0 = apagado, 1 = completo)."), ECVF_Default);
+
+void AMW19Character::ApplyADSSightLock(FTransform& InOutArmsRel, float ADSAlpha, float DeltaTime)
+{
+	const float Strength = FMath::Clamp(CVarAdsSightLock.GetValueOnGameThread(), 0.f, 1.f) * FMath::SmoothStep(0.5f, 1.f, ADSAlpha);
+	static const FName FrontBone(TEXT("tag_weapon_focus"));
+	const UWeaponReceiverDataAsset* SightData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	const FName RearBone = (SightData && !SightData->ADSRearSightBone.IsNone()) ? SightData->ADSRearSightBone : FName(TEXT("tag_reflex"));
+	// Miras de hierro: el alza se alinea exacto con el guión (referencia fija 0,0), no con la relación de la animación.
+	const bool bAlignRearToFront = SightData && SightData->bADSAlignRearToFront;
+	const USkeletalMeshComponent* FrontComp = FindViewmodelBoneComponent(FrontBone);
+	const USkeletalMeshComponent* RearComp = FindViewmodelBoneComponent(RearBone);
+	// La referencia se conserva entre un ADS y otro (es del arma, no del momento): si se tomara al
+	// entrar a ADS caminando de costado quedaría la del arma desfasada y la mira no se alinearía hasta
+	// quedarse quieto (bug reportado). Solo se descarta al cambiar de arma.
+	if (ADSSightRefWeapon.Get() != CurrentWeapon)
+	{
+		bADSSightRefValid = false;
+		ADSSightRefWeapon = CurrentWeapon;
+		ADSSightRefKey = (CurrentWeapon && CurrentWeapon->GetReceiverData()) ? CurrentWeapon->GetReceiverData()->GetName() : FString();
+		FString Saved;
+		if (!ADSSightRefKey.IsEmpty() && GConfig->GetString(TEXT("Keeper.ADSSightRef"), *ADSSightRefKey, Saved, GGameIni))
+		{
+			FString A, B;
+			if (Saved.Split(TEXT(" "), &A, &B))
+			{
+				ADSSightRefDir = ADSSightRefSaved = FVector2D(FCString::Atof(*A), FCString::Atof(*B));
+				bADSSightRefValid = true;
+			}
+		}
+	}
+	if (!FrontComp || !RearComp || ADSAlpha < 0.5f)
+	{
+		return;
+	}
+
+	// Huesos en espacio de los brazos -> espacio de la cámara con la transform que se va a aplicar.
+	const FTransform& ArmsWorld = FirstPersonArmsMesh->GetComponentTransform();
+	const FVector FrontCam = InOutArmsRel.TransformPosition(ArmsWorld.InverseTransformPosition(FrontComp->GetSocketLocation(FrontBone)));
+	const FVector RearCam = InOutArmsRel.TransformPosition(ArmsWorld.InverseTransformPosition(RearComp->GetSocketLocation(RearBone)));
+	if (FrontCam.X < 1.f || RearCam.X < 0.5f)
+	{
+		return;
+	}
+	// Lo que importa es cómo se ven desde el ojo: ángulo de cada mira en pantalla (yaw, pitch).
+	auto ScreenAngles = [](const FVector& P) { return FVector2D(FMath::Atan2(P.Y, P.X), FMath::Atan2(P.Z, P.X)); };
+	const FVector2D Dir = ScreenAngles(FrontCam) - ScreenAngles(RearCam);
+
+	// Referencia: la dirección con el arma en ADS completo, quieto y sin disparar.
+	const UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+	const bool bSteady = !bAlignRearToFront && ADSAlpha > 0.98f && GetVelocity().Size2D() < 10.f && !(AnimInst && AnimInst->IsFireAnimationActive());
+	// Sin referencia todavía (primer ADS en movimiento): se toma con el ADS completo, nunca a mitad de la transición.
+	if (bSteady)
+	{
+		ADSSightRefDir = bADSSightRefValid ? FMath::Lerp(ADSSightRefDir, Dir, FMath::Min(DeltaTime * 10.f, 1.f)) : Dir;
+		bADSSightRefValid = true;
+		// Se guarda por arma en Game.ini para que el primer ADS de la próxima partida ya la tenga.
+		if (!ADSSightRefKey.IsEmpty() && FVector2D::Distance(ADSSightRefDir, ADSSightRefSaved) > 0.0002f)
+		{
+			ADSSightRefSaved = ADSSightRefDir;
+			GConfig->SetString(TEXT("Keeper.ADSSightRef"), *ADSSightRefKey, *FString::Printf(TEXT("%.6f %.6f"), ADSSightRefDir.X, ADSSightRefDir.Y), GGameIni);
+			GConfig->Flush(false, GGameIni);
+		}
+	}
+	else if (!bADSSightRefValid && ADSAlpha > 0.98f)
+	{
+		// Primer ADS en movimiento y sin referencia guardada (ni en Game.ini): aproximada, hasta quedarse quieto.
+		ADSSightRefDir = Dir;
+		bADSSightRefValid = true;
+	}
+	if (bAlignRearToFront)
+	{
+		ADSSightRefDir = FVector2D::ZeroVector;
+		bADSSightRefValid = true;
+	}
+	if (Strength <= 0.f || !bADSSightRefValid)
+	{
+		return;
+	}
+
+	// Dónde tendría que estar el alza para verse en la misma relación con el guión que en reposo, y el
+	// giro (alrededor del guión) que la lleva ahí.
+	const FVector2D Err = Dir - ADSSightRefDir;
+	const FVector RearTarget = RearCam + FVector(0.f, Err.X * RearCam.X, Err.Y * RearCam.X);
+	const FQuat Full = FQuat::FindBetweenNormals((RearCam - FrontCam).GetSafeNormal(), (RearTarget - FrontCam).GetSafeNormal());
+	const FQuat Q = FQuat::Slerp(FQuat::Identity, Full, Strength);
+	// Giro alrededor del guión: la mira delantera queda donde estaba y la trasera vuelve a alinearse.
+	InOutArmsRel.SetLocation(FrontCam + Q.RotateVector(InOutArmsRel.GetLocation() - FrontCam));
+	InOutArmsRel.SetRotation(Q * InOutArmsRel.GetRotation());
+}
+
+void AMW19Character::DrawAimAlignmentDebug() const
+{
+	if (!bShowAimAlignmentDebug || !GetWorld()) return;
+	if (!CurrentWeapon || !FirstPersonArmsMesh) return;
+	if (!FirstPersonArmsMesh->DoesSocketExist(CameraSyncBoneName)) return;
+
+	// Punto A: tag_weapon_focus del arma (la mira) — mismo hueso que ya usás para el eje de
+	// puntería (GetAimFocusTransform).
+	const FVector WeaponFocusLocation = CurrentWeapon->GetAimFocusTransform().GetLocation();
+
+	// Punto B: tag_sync de los brazos — el punto de referencia donde tendría que caer la
+	// mira para que la puntería quede centrada en cámara.
+	const FVector SyncLocation = FirstPersonArmsMesh->GetSocketLocation(CameraSyncBoneName);
+
+	const float Distance = FVector::Dist(WeaponFocusLocation, SyncLocation);
+
+	// Esfera roja = mira del arma (tag_weapon_focus). Esfera verde = referencia de brazos
+	// (tag_sync). Línea amarilla entre ambas — cuando la pose de ADS Idle esté bien calibrada,
+	// las dos esferas se van a superponer casi por completo (distancia ~0).
+	DrawDebugSphere(GetWorld(), WeaponFocusLocation, 0.5f, 12, FColor::Red, false, -1.f, 0, 0.15f);
+	DrawDebugSphere(GetWorld(), SyncLocation, 0.5f, 12, FColor::Green, false, -1.f, 0, 0.15f);
+	DrawDebugLine(GetWorld(), WeaponFocusLocation, SyncLocation, FColor::Yellow, false, -1.f, 0, 0.1f);
+
+	if (GEngine)
+	{
+		GEngine->AddOnScreenDebugMessage(9100, 0.f, FColor::White,
+			FString::Printf(TEXT("[AIM ALIGN] tag_weapon_focus <-> tag_sync: %.2f uu (rojo=arma, verde=brazos)"), Distance));
+	}
+}
+
+static TAutoConsoleVariable<float> CVarSwaySpringFreq(TEXT("cg_swaySpringFreq"), -1.f, TEXT("Frecuencia (Hz) del resorte del atraso del arma al girar."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSwaySpringDamping(TEXT("cg_swaySpringDamping"), -1.f, TEXT("Amortiguación del atraso del arma al girar (1 = sin rebote; menos = más overshoot)."), ECVF_Default);
+
+void AMW19Character::UpdateWeaponSway(float DeltaTime)
+{
+	if (!FirstPersonArmsMesh) return;
+
+	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+
+	// Target proporcional al input crudo de ESTE frame — invertido (el arma "se queda atrás"
+	// al girar, en vez de seguir 1:1 a la cámara). Si no hubo input nuevo desde el último
+	// Tick, LastRawLookInput ya está en cero (lo resetea el propio Tick anterior), así que el
+	// target naturalmente es (0,0) y el InterpTo de abajo hace que vuelva sola a su lugar.
+	// En ADS el sway de giro baja a bg_weaponmotion_cinematicmotion_viewmodel_spring_ads_weight (0.1 en MW).
+	const float SpringWeight = FMath::Lerp(1.f, MW19WeaponMotion::GetSpringADSWeight(), ADSAlpha);
+	const FVector2D TargetSway = FVector2D(
+		FMath::Clamp(-LastRawLookInput.X * SwayYawStrength, -MaxSwayAngle, MaxSwayAngle),
+		FMath::Clamp(-LastRawLookInput.Y * SwayPitchStrength, -MaxSwayAngle, MaxSwayAngle)) * SpringWeight;
+	// Resorte con algo de rebote (no InterpTo): el arma se atrasa al girar y al frenar se pasa un poco y vuelve
+	// (overshoot), como una masa colgada del hombro. cg_swaySpringDamping 1 = sin rebote.
+	const float SwayW = 2.f * PI * FMath::Max(FeelOv(CVarSwaySpringFreq, CurrentFeel.SwayFreqHz), 0.1f);
+	const float SwayZ = FMath::Clamp(FeelOv(CVarSwaySpringDamping, CurrentFeel.SwayDamping), 0.05f, 2.f);
+	auto SwayStep = [&](auto& X, auto& V, const auto& Target)
+	{
+		const float Dts = FMath::Min(DeltaTime, 0.033f);
+		const int32 N = FMath::Clamp(FMath::CeilToInt(Dts / 0.004f), 1, 16);
+		const float Hs = Dts / N;
+		for (int32 i = 0; i < N; ++i) { V += ((Target - X) * (SwayW * SwayW) - V * (2.f * SwayZ * SwayW)) * Hs; X += V * Hs; }
+	};
+	SwayStep(CurrentSwayOffset, SwayVel, TargetSway);
+
+	// ---- Roll (inclinación) ----
+	// Solo Jog (intensidad completa) o Idle (reducida) — nunca ADS, Sprint ni Super Sprint.
+	// Sprint y Super Sprint comparten el mismo EMW19MovementState::Sprinting, así que un solo
+	// chequeo cubre los dos.
+	float RollMultiplier = 0.f;
+	const UMW19MovementComponent* Move = GetMW19Movement();
+	const bool bIsSprintingOrSuper = Move && Move->GetMovementState() == EMW19MovementState::Sprinting;
+
+	if (ADSAlpha <= 0.01f && !bIsSprintingOrSuper)
+	{
+		const float Speed = GetVelocity().Size2D();
+		const bool bIsWalkingOrJogging = Speed > 10.f; // umbral chico, solo para distinguir de "parado del todo"
+		RollMultiplier = bIsWalkingOrJogging ? 1.f : IdleRollMultiplier;
+	}
+
+	const float TargetRoll = FMath::Clamp(LastRawLookInput.X * SwayRollStrength, -MaxSwayRollAngle, MaxSwayRollAngle) * RollMultiplier;
+	SwayStep(CurrentSwayRoll, SwayRollVel, TargetRoll);
+
+	// Consumido — si Input_Look no vuelve a llamarse antes del próximo Tick (mouse quieto),
+	// el target del próximo frame ya va a ser cero.
+	LastRawLookInput = FVector2D::ZeroVector;
+
+	// ---- Yaw/Pitch: pivote externo (blendea hacia la boca del cañón en ADS) ----
+	const FRotator SwayRotation(CurrentSwayOffset.Y, CurrentSwayOffset.X, 0.f);
+	const FQuat SwayQuat(SwayRotation);
+
+	const FVector PivotLocalOffset = FMath::Lerp(FVector::ZeroVector, ADSSwayPivotOffset, ADSAlpha);
+	const FVector PivotLocation = ArmsBaseRelativeTransform.GetLocation()
+		+ ArmsBaseRelativeTransform.GetRotation().RotateVector(PivotLocalOffset);
+
+	const FVector NewLocation = PivotLocation
+		+ SwayQuat.RotateVector(ArmsBaseRelativeTransform.GetLocation() - PivotLocation);
+
+	// El Roll NO pasa por la matemática de pivote — se aplica directo como rotación propia
+	// del mesh, encima de todo lo demás (yaw/pitch del sway + rotación base).
+	const FQuat RollQuat(FRotator(0.f, 0.f, CurrentSwayRoll));
+	const FQuat NewRotation = RollQuat * SwayQuat * ArmsBaseRelativeTransform.GetRotation();
+
+	FirstPersonArmsMesh->SetRelativeLocation(NewLocation);
+	FirstPersonArmsMesh->SetRelativeRotation(NewRotation);
+
+	// Le pasamos la rotación de sway a la AnimInstance para que el AnimGraph pueda
+	// contra-rotar la muñeca (con su propio multiplicador de rigidez, ver
+	// GetWristCounterRotation en MW19WeaponAnimInstance) — así la muñeca queda más rígida
+	// mientras el resto del brazo sigue el sway completo.
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		AnimInst->SetSwayRotation(FRotator(CurrentSwayOffset.Y, CurrentSwayOffset.X, CurrentSwayRoll));
+	}
+}
+
+void AMW19Character::EquipWeapon(UWeaponReceiverDataAsset* ReceiverData)
+{
+	// En red el inventario lo decide el servidor: en un cliente el arma llega replicada (OnRep_WeaponInventory).
+	if (!ReceiverData || !HasAuthority())
+	{
+		return;
+	}
+	GiveWeapon(ReceiverData, -1, -1, -1);
+}
+
+void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData, bool bPlayRaise)
+{
+	if (!ReceiverData)
+	{
+		return;
+	}
+
+	if (CurrentWeapon)
+	{
+		CurrentWeapon->Destroy();
+		CurrentWeapon = nullptr;
+	}
+
+	// Owner/Instigator = este personaje: sin dueño, las flags de visibilidad por dueño
+	// (OnlyOwnerSee/OwnerNoSee) no aplican al arma, y queda desacoplada del jugador local.
+	FActorSpawnParameters WeaponSpawnParams;
+	WeaponSpawnParams.Owner = this;
+	WeaponSpawnParams.Instigator = this;
+	CurrentWeapon = GetWorld()->SpawnActor<AMW19WeaponActor>(AMW19WeaponActor::StaticClass(), FTransform::Identity, WeaponSpawnParams);
+	if (!CurrentWeapon)
+	{
+		return;
+	}
+
+	CurrentWeapon->InitializeWeapon(ReceiverData);
+	// Viewmodel: solo lo ve el dueño (en red los demás ven el arma en las manos del cuerpo).
+	CurrentWeapon->SetOwnerVisibility(true, false);
+
+	// El arma se attachea a los BRAZOS (no al cuerpo completo) — son los brazos los que
+	// siguen la cámara 1:1, así que el arma tiene que colgar de ahí.
+	CurrentWeapon->AttachToHandSocket(FirstPersonArmsMesh, WeaponHandSocketName);
+
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		AnimInst->SetAnimSet(ReceiverData->ArmsAnimSet);
+
+		// Si estamos cayendo (spawn en el aire, o mitad de un salto), no reproducimos el Raise
+		// todavía — se ve raro levantar el arma en el aire, y además así queda apuntar/disparar
+		// disponible de entrada. Queda pendiente hasta tocar el suelo (ver Landed()).
+		const bool bIsFalling = GetCharacterMovement() && GetCharacterMovement()->MovementMode == MOVE_Falling;
+		if (!bPlayRaise)
+		{
+			AnimInst->ForceReadyState();
+		}
+		else if (bIsFalling)
+		{
+			AnimInst->ForceReadyState();
+			bPendingRaiseOnLand = true;
+		}
+		else
+		{
+			AnimInst->PlayRaise(/*bFirstEquip=*/ !bHasEquippedWeaponBefore, /*bQuick=*/ false);
+			bHasEquippedWeaponBefore = true;
+		}
+	}
+
+	RefreshWeaponStats();
+
+	// Arma nueva = cargador lleno + reserva inicial (RefreshWeaponStats ya fijó la capacidad).
+	if (WeaponComponent)
+	{
+		WeaponComponent->ResetAmmoForNewWeapon();
+	}
+
+	ApplyViewmodelDepthScale();
+}
+
+void AMW19Character::Landed(const FHitResult& Hit)
+{
+	// Capturamos la velocidad de caída ANTES de Super::Landed() — una vez que el motor procesa
+	// el aterrizaje, la componente vertical de la velocidad ya puede estar modificada/en cero.
+	const float FallSpeed = FMath::Abs(GetVelocity().Z);
+
+	Super::Landed(Hit);
+
+	if (UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		Move->NotifyLanded(FallSpeed);
+	}
+
+	if (bPendingRaiseOnLand)
+	{
+		bPendingRaiseOnLand = false;
+		if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+		{
+			AnimInst->PlayRaise(/*bFirstEquip=*/ !bHasEquippedWeaponBefore, /*bQuick=*/ false);
+		}
+		bHasEquippedWeaponBefore = true;
+	}
+}
+
+void AMW19Character::RefreshWeaponStats()
+{
+	if (!CurrentWeapon)
+	{
+		return;
+	}
+
+	const FWeaponAggregatedStats& Stats = CurrentWeapon->GetAggregatedStats();
+
+	if (WeaponComponent)
+	{
+		WeaponComponent->ApplyStatModifiers(Stats);
+	}
+
+	const FWeaponBaseStats& Full = Stats.Full;
+
+	if (UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		Move->SetWeaponSpeedMultiplier(Stats.MovementSpeedMultiplier);
+		Move->SetWeaponMobility(Full.Mobility.MoveSpeed, Full.Mobility.CrouchSpeed,
+			Full.Mobility.SprintSpeed, Full.Mobility.ADSMoveSpeed,
+			Full.Mobility.SuperSprintSpeed, Full.Mobility.SuperSprintDurationSec);
+	}
+
+	// Tiempo de ADS del arma (ya multiplicado por las piezas en RecalculateStats).
+	const float ADSTime = Full.Handling.ADSTimeMs / 1000.f;
+	const float ADSInAirTime = Full.Handling.ADSInAirTimeMs / 1000.f;
+	const float ADSOutTime = Full.Handling.ADSOutTimeMs / 1000.f;
+	if (FirstPersonCamera)
+	{
+		FirstPersonCamera->SetWeaponADSTimes(ADSTime, ADSInAirTime, ADSOutTime);
+		const UWeaponReceiverDataAsset* Receiver = CurrentWeapon->GetReceiverData();
+		const float FovOverride = CVarAdsViewmodelFovOverride.GetValueOnGameThread();
+		FirstPersonCamera->SetWeaponADSViewmodelFOV(FovOverride > 0.f ? FovOverride : (Receiver ? Receiver->ADSViewmodelFOV : 0.f));
+		FirstPersonCamera->SetWeaponADSZoomFOV(Receiver ? Receiver->ADSZoomFOV : 0.f);
+	}
+	// Precarga de todas las variaciones de las capas de disparo y reflexiones: sin esto, la primera vez que sonaba cada
+	// variación el estampido llegaba >100 ms tarde (streaming de audio). Recorre las listas por reflexión, así cualquier
+	// capa nueva queda incluida. Medido con Scripts/video/audio_compare.ps1 (tiros sueltos en semiautomático).
+	if (const UWeaponReceiverDataAsset* SndReceiver = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr)
+	{
+		auto PrimeStruct = [this](const UScriptStruct* Struct, const void* Data)
+		{
+			for (TFieldIterator<FArrayProperty> It(Struct); It; ++It)
+			{
+				const FObjectPropertyBase* Inner = CastField<FObjectPropertyBase>(It->Inner);
+				if (!Inner || !Inner->PropertyClass->IsChildOf(USoundBase::StaticClass())) continue;
+				FScriptArrayHelper Arr(*It, It->ContainerPtrToValuePtr<void>(Data));
+				for (int32 i = 0; i < Arr.Num(); ++i)
+				{
+					if (USoundBase* Snd = Cast<USoundBase>(Inner->GetObjectPropertyValue(Arr.GetRawPtr(i))))
+					{
+						UGameplayStatics::PrimeSound(Snd);
+					}
+				}
+			}
+		};
+		PrimeStruct(FMW19WeaponFireSounds::StaticStruct(), &SndReceiver->FireSounds);
+		PrimeStruct(FMW19WeaponReflections::StaticStruct(), &SndReceiver->Reflections);
+	}
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		AnimInst->SetADSTargetDuration(ADSTime);
+	}
+}
+
+void AMW19Character::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+{
+	Super::SetupPlayerInputComponent(PlayerInputComponent);
+
+	if (UEnhancedInputComponent* EIC = Cast<UEnhancedInputComponent>(PlayerInputComponent))
+	{
+		if (MoveAction)
+		{
+			EIC->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AMW19Character::Input_Move);
+			// Al soltar todo no hay más Triggered: sin esto el "adelante" quedaba en 1 y el sprint seguía estando quieto.
+			EIC->BindAction(MoveAction, ETriggerEvent::Completed, this, &AMW19Character::Input_MoveReleased);
+			EIC->BindAction(MoveAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_MoveReleased);
+		}
+		if (LookAction) EIC->BindAction(LookAction, ETriggerEvent::Triggered, this, &AMW19Character::Input_Look);
+
+		if (SprintAction)
+		{
+			EIC->BindAction(SprintAction, ETriggerEvent::Started, this, &AMW19Character::Input_SprintPressed);
+		}
+
+		if (SlideAction) EIC->BindAction(SlideAction, ETriggerEvent::Started, this, &AMW19Character::Input_SlideOrCrouch);
+		if (ProneAction) EIC->BindAction(ProneAction, ETriggerEvent::Started, this, &AMW19Character::Input_Prone);
+		if (JumpMantleAction) EIC->BindAction(JumpMantleAction, ETriggerEvent::Started, this, &AMW19Character::Input_JumpOrMantle);
+
+		if (AimAction)
+		{
+			EIC->BindAction(AimAction, ETriggerEvent::Started, this, &AMW19Character::Input_AimStart);
+			EIC->BindAction(AimAction, ETriggerEvent::Completed, this, &AMW19Character::Input_AimStop);
+			EIC->BindAction(AimAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_AimStop);
+		}
+
+		if (FireAction)
+		{
+			EIC->BindAction(FireAction, ETriggerEvent::Started, this, &AMW19Character::Input_FireStarted);
+			EIC->BindAction(FireAction, ETriggerEvent::Triggered, this, &AMW19Character::Input_Fire);
+			EIC->BindAction(FireAction, ETriggerEvent::Completed, this, &AMW19Character::Input_FireReleased);
+		}
+
+		if (ReloadAction) EIC->BindAction(ReloadAction, ETriggerEvent::Started, this, &AMW19Character::Input_Reload);
+		if (InspectAction) EIC->BindAction(InspectAction, ETriggerEvent::Started, this, &AMW19Character::Input_Inspect);
+		if (!FireModeAction) FireModeAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/_main/inputs/IA_FireMode.IA_FireMode"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (FireModeAction) EIC->BindAction(FireModeAction, ETriggerEvent::Started, this, &AMW19Character::Input_ToggleFireMode);
+
+		// Inventario: F mantener = recoger arma del piso; rueda / Y = cambiar de arma; 1 y 2 = primaria / secundaria.
+		EnsureInventoryInput();
+		AddInventoryMappingContext(this, InventoryMappingContext);
+		EIC->BindAction(InteractAction, ETriggerEvent::Started, this, &AMW19Character::Input_InteractStarted);
+		EIC->BindAction(InteractAction, ETriggerEvent::Completed, this, &AMW19Character::Input_InteractReleased);
+		EIC->BindAction(InteractAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_InteractReleased);
+		EIC->BindAction(SwitchWeaponAction, ETriggerEvent::Started, this, &AMW19Character::Input_SwitchWeapon);
+		EIC->BindAction(WeaponSlot1Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot1);
+		EIC->BindAction(WeaponSlot2Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot2);
+	}
+}
+
+void AMW19Character::Input_Move(const FInputActionValue& Value)
+{
+	MW19_REC(Move, Value.Get<FVector2D>())
+	const FVector2D MoveInput = Value.Get<FVector2D>();
+
+	if (!Controller) return;
+
+	if (UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		// Y = componente adelante/atrás del input crudo — el MovementComponent lo usa para
+		// permitir sprint solo con W / W+A / W+D (nunca de costado solo o hacia atrás).
+		Move->SetForwardInputValue(MoveInput.Y);
+	}
+
+	const FRotator YawRotation(0, Controller->GetControlRotation().Yaw, 0);
+	const FVector ForwardDir = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::X);
+	const FVector RightDir = FRotationMatrix(YawRotation).GetUnitAxis(EAxis::Y);
+
+	AddMovementInput(ForwardDir, MoveInput.Y);
+	AddMovementInput(RightDir, MoveInput.X);
+}
+
+void AMW19Character::Input_MoveReleased()
+{
+	Input_Move(FInputActionValue(FVector2D::ZeroVector)); // pasa por Input_Move para que también quede grabado
+}
+
+void AMW19Character::Input_Look(const FInputActionValue& Value)
+{
+	MW19_REC(Look, Value.Get<FVector2D>())
+	const FVector2D RawLookInput = Value.Get<FVector2D>();
+
+	// Para el sway del arma, guardamos SIEMPRE el input crudo de este frame (sin importar si
+	// hay suavizado de cámara activo o no) — es intencional que el sway reaccione al
+	// movimiento real del mouse, no a la versión ya suavizada de la cámara.
+	LastRawLookInput = RawLookInput;
+
+	if (LookSmoothingSpeed <= 0.f)
+	{
+		AddControllerYawInput(RawLookInput.X * LookSensitivity);
+		AddControllerPitchInput(RawLookInput.Y * LookSensitivity);
+		return;
+	}
+
+	const float DeltaTime = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f;
+	SmoothedLookInput = FMath::Vector2DInterpTo(SmoothedLookInput, RawLookInput, DeltaTime, LookSmoothingSpeed);
+
+	AddControllerYawInput(SmoothedLookInput.X * LookSensitivity);
+	AddControllerPitchInput(SmoothedLookInput.Y * LookSensitivity);
+}
+
+void AMW19Character::Input_SprintPressed()
+{
+	MW19_REC(SprintPressed, FVector2D::ZeroVector)
+	UMW19MovementComponent* Move = GetMW19Movement();
+	if (!Move) return;
+
+	const bool bWasSprinting = Move->GetMovementState() == EMW19MovementState::Sprinting;
+
+	Move->OnSprintPressed();
+
+	// Si esta apretada apagó el sprint (toggle off), avisamos al WeaponComponent para el
+	// delay de sprint-to-fire, igual que antes hacía al soltar la tecla.
+	const bool bIsSprintingNow = Move->GetMovementState() == EMW19MovementState::Sprinting;
+	if (bWasSprinting && !bIsSprintingNow && WeaponComponent)
+	{
+		WeaponComponent->NotifySprintEnded();
+	}
+
+	// Sprint cancela la recarga (como en MW19). Si ya se habían pasado las balas al cargador
+	// (ReloadCommitFraction), se conservan.
+	if (!bWasSprinting && bIsSprintingNow && WeaponComponent && WeaponComponent->IsReloading())
+	{
+		WeaponComponent->CancelReload();
+		if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+		{
+			AnimInst->ForceReadyState();
+		}
+		if (CurrentWeapon)
+		{
+			CurrentWeapon->StopReloadMontage();
+		}
+	}
+}
+
+void AMW19Character::Input_SlideOrCrouch()
+{
+	MW19_REC(SlideOrCrouch, FVector2D::ZeroVector)
+	UMW19MovementComponent* Move = GetMW19Movement();
+	if (!Move) return;
+
+	if (Move->IsProne())
+	{
+		// Tumbado + C (Crouch) = levantarse a AGACHADO, no de pie.
+		Move->TryProne();
+		return;
+	}
+
+	// MW19: si venís esprintando, el botón de crouch dispara un slide; si no, agacha normal.
+	// Llamamos a Crouch()/UnCrouch() nativos — pero como los sobreescribimos en
+	// MW19MovementComponent para que NO resizeen la cápsula al instante, el resize real sigue
+	// pasando siempre por TickCapsuleHeight() de forma suave. Necesitamos llamarlos (no solo
+	// togglear el flag a mano) porque el motor tiene su propia lógica interna que sincroniza
+	// bIsCrouched con bWantsToCrouch cada frame — sin pasar por Crouch()/UnCrouch(), el motor
+	// revierte el flag solo, por eso agacharse dejó de funcionar cuando lo probamos a mano.
+	if (Move->GetMovementState() == EMW19MovementState::Sprinting)
+	{
+		Move->TrySlide();
+	}
+	else if (Move->GetMovementState() == EMW19MovementState::Sliding)
+	{
+		// MW19: apretar agacharse otra vez en el slide lo cancela y te para.
+		Move->CancelSlide();
+	}
+	else if (bIsCrouched)
+	{
+		UnCrouch();
+	}
+	else
+	{
+		Crouch();
+	}
+}
+
+void AMW19Character::Input_Prone()
+{
+	MW19_REC(Prone, FVector2D::ZeroVector)
+	UMW19MovementComponent* Move = GetMW19Movement();
+	if (!Move) return;
+
+	Move->TryProne();
+}
+
+void AMW19Character::Input_JumpOrMantle()
+{
+	MW19_REC(JumpOrMantle, FVector2D::ZeroVector)
+	UMW19MovementComponent* Move = GetMW19Movement();
+	if (!Move) return;
+
+	if (Move->IsProne())
+	{
+		// Tumbado + Espacio = levantarse DE PIE del todo (no salta en el mismo apretón).
+		Move->StandUpFromProne();
+		return;
+	}
+
+	// Cancel slide con salto (video de Ghost 00-10-29): corta el slide, se para y salta conservando el impulso.
+	if (Move->CancelSlide())
+	{
+		bSlideCancelJump = true; // CanJumpInternal deja saltar aunque la cápsula siga agachada
+		Jump();
+		return;
+	}
+
+	if (bIsCrouched)
+	{
+		// Agachado + Espacio = levantarse de pie (no salta en el mismo apretón, mismo
+		// criterio que con Prone — más predecible que combinar las dos acciones a la vez).
+		UnCrouch();
+		return;
+	}
+
+	// Intentamos mantle primero; si no hay obstáculo mantleable, salto normal
+	if (!Move->TryMantle())
+	{
+		Jump();
+	}
+}
+
+void AMW19Character::Input_AimStart()
+{
+	MW19_REC(AimStart, FVector2D::ZeroVector)
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-DEBUG] Input_AimStart en t=%.3f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
+	bAimHeld = true;
+
+	// Con el arma recogida contra la pared tampoco (el Tick entra a ADS apenas se despega).
+	if (bWeaponRetracted || bSwitchingWeapon)
+	{
+		return;
+	}
+	// Durante la recarga no se entra a ADS (salvo con recarga en ADS) — el Tick lo aplica apenas termina.
+	if (WeaponComponent && WeaponComponent->IsReloading() && !IsReloadADSEnabled())
+	{
+		return;
+	}
+	CommitAimState(true);
+}
+
+void AMW19Character::Input_AimStop()
+{
+	MW19_REC(AimStop, FVector2D::ZeroVector)
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-DEBUG] Input_AimStop en t=%.3f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
+	bAimHeld = false;
+	CommitAimState(false);
+}
+
+// Recarga en ADS (cg_reloadADS, en MW19WeaponAnimInstance.cpp).
+bool AMW19Character::IsReloadADSEnabled() const
+{
+	static IConsoleVariable* CV = IConsoleManager::Get().FindConsoleVariable(TEXT("cg_reloadADS"));
+	return CV && CV->GetInt() != 0;
+}
+
+void AMW19Character::CommitAimState(bool bNewIsAiming)
+{
+	if (bNewIsAiming == bCommittedAimState)
+	{
+		return; // ya está en ese estado, no hay nada que hacer
+	}
+	bCommittedAimState = bNewIsAiming;
+	if (const UWeaponReceiverDataAsset* SndData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr)
+	{
+		PlayWeaponSoundLayer(bNewIsAiming ? SndData->ADSUpSounds : SndData->ADSDownSounds, 1.f);
+	}
+
+	if (FirstPersonCamera) FirstPersonCamera->SetIsAiming(bNewIsAiming);
+	if (WeaponComponent) WeaponComponent->SetIsAiming(bNewIsAiming);
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		AnimInst->SetIsAiming(bNewIsAiming);
+	}
+	if (UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		if (bNewIsAiming)
+		{
+			const bool bWasSprinting = Move->GetMovementState() == EMW19MovementState::Sprinting;
+			Move->SetAimingBlocksSprint(true);
+			if (bWasSprinting && WeaponComponent)
+			{
+				WeaponComponent->NotifySprintEnded();
+			}
+		}
+		else
+		{
+			Move->SetAimingBlocksSprint(false);
+		}
+	}
+}
+
+void AMW19Character::Input_FireStarted()
+{
+	MW19_REC(FireStarted, FVector2D::ZeroVector)
+	// Nuevo apretón de gatillo: se permite otra vez reaccionar al cargador vacío.
+	bEmptyTriggerHandled = false;
+	ShotsThisTriggerPull = 0;
+}
+
+void AMW19Character::Input_Fire()
+{
+	MW19_REC(Fire, FVector2D::ZeroVector)
+	if (!WeaponComponent)
+	{
+		return;
+	}
+
+	UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+
+	// ---- Cargador vacío: auto-recarga (o "clic" si no queda reserva), UNA vez por apretón ----
+	if (WeaponComponent->IsMagazineEmpty() && !WeaponComponent->IsReloading())
+	{
+		if (bEmptyTriggerHandled)
+		{
+			return;
+		}
+
+		// Dejamos terminar la animación del último disparo antes de arrancar la recarga.
+		if (AnimInst && AnimInst->IsActionPlaying())
+		{
+			return;
+		}
+
+		bEmptyTriggerHandled = true;
+		if (ShotsThisTriggerPull == 0)
+		{
+			PlayDryFireSound(); // gatillo apretado de nuevo con el cargador vacío (el último tiro ya sonó con LastShot)
+		}
+		if (bAutoReloadOnEmptyTrigger && WeaponComponent->CanReload())
+		{
+			RequestReload();
+		}
+		else
+		{
+			OnDryFire();
+		}
+		return;
+	}
+
+	// Arma recogida contra la pared: no dispara. En el slide, recién a partir de cg_slideFireTime. Tiro a tiro: un
+	// disparo por apretón.
+	if (IsSlideFireBlocked() || bWeaponRetracted || bSwitchingWeapon || !CurrentWeapon || (WeaponComponent->IsSemiAuto() && ShotsThisTriggerPull > 0))
+	{
+		return;
+	}
+
+	if (!WeaponComponent->CanFire())
+	{
+		return;
+	}
+
+	const FVector2D ShotRecoil = WeaponComponent->FireShot();
+	if (UMW19WeaponAnimInstance* KickAnim = GetArmsAnimInstance()) KickAnim->SetFireKickDeg(FMath::Abs(ShotRecoil.Y));
+	if (SlidePhase != 0) bSlideFired = true; // disparar saca el arma del gesto de slide a la pose de cadera
+	const bool bLastRoundInMag = WeaponComponent->IsMagazineEmpty();
+	PlayFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine());
+	++ShotsThisTriggerPull;
+
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] Disparo. Recoil=(%.2f, %.2f) Balas=%d/%d"),
+		ShotRecoil.X, ShotRecoil.Y, WeaponComponent->GetAmmoInMagazine(), WeaponComponent->GetReserveAmmo());
+
+	// El recoil visual lo muestra la animación — del arma (gun) Y de los brazos.
+	if (CurrentWeapon)
+	{
+		CurrentWeapon->PlayFireMontage();
+	}
+
+	if (AnimInst)
+	{
+		AnimInst->PlayFire(bLastRoundInMag);
+		// PlayRecoil() dispara la pose ADITIVA de retroceso encima de lo que se esté reproduciendo.
+		AnimInst->PlayRecoil();
+	}
+
+	// El recoil REAL: la mira sube según el patrón de las curvas. El jugador lo compensa con el
+	// mouse, y una parte (RecoilRecoveryFraction) vuelve sola al dejar de disparar.
+	// No se aplica de golpe: se acumula y el Tick lo reparte en unos frames (kick suave).
+	// Cada tiro con un ritmo de subida apenas distinto (±cg_kickSpringJitter): imperceptible por separado, pero la
+	// ráfaga deja de verse mecánica.
+	{
+		const float J = FMath::Clamp(FeelOv(CVarKickSpringJitter, CurrentFeel.AimKickSpringJitter), 0.f, 0.5f);
+		KickOmegaScale = FMath::FRandRange(1.f - J, 1.f + J);
+	}
+	if (FeelOv(CVarKickSpread, CurrentFeel.AimKickSpread) > 0.f)
+	{
+		// Procedural: el kick se reparte en el intervalo hasta el próximo tiro (cg_kickSpread = fracción de ese
+		// intervalo), con un poco de golpe al principio (cg_kickPunch) para que se sienta el disparo.
+		const float Interval = 60.f / FMath::Max(WeaponComponent->RoundsPerMinute, 1.f);
+		FShotKick K;
+		K.Total = ShotRecoil; K.Applied = FVector2D::ZeroVector; K.Elapsed = 0.f;
+		K.Duration = FMath::Max(Interval * FeelOv(CVarKickSpread, CurrentFeel.AimKickSpread) * KickOmegaScale, FeelOv(CVarKickMinTime, CurrentFeel.AimKickMinTimeSec));
+		K.Punch = FMath::Clamp(FeelOv(CVarKickPunch, CurrentFeel.AimKickPunch), 0.f, 1.f);
+		ShotKicks.Add(K);
+	}
+	else
+	{
+		PendingAimKick += ShotRecoil;
+	}
+	FireLogTime = 0.f;
+	++FireLogShots;
+	AddGunKickImpulse();
+	if (CVarFireLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[FIRELOG] SHOT %d t=%.4f recoil p=%.3f y=%.3f ammo=%d"), FireLogShots, GetWorld()->GetTimeSeconds(), ShotRecoil.Y, ShotRecoil.X, WeaponComponent->GetAmmoInMagazine());
+	}
+
+	// Encima, un cosquilleo mínimo de cámara para dar "punch" (solo visual).
+	if (FirstPersonCamera)
+	{
+		// bg_recoil_gunkick_scale escala solo lo visual; ShotRecoil ya trae bg_recoil_viewkick_scale,
+		// así que se lo quitamos para que los dos sean independientes.
+		const float ViewKick = MW19WeaponMotion::GetViewKickScale();
+		const float VisualScale = WeaponComponent->GetWeaponRecoilStats().VisualKickScale
+			* MW19WeaponMotion::GetGunKickScale() / (ViewKick > KINDA_SMALL_NUMBER ? ViewKick : 1.f);
+		FirstPersonCamera->AddRecoilShake(ShotRecoil.Y * VisualScale, ShotRecoil.X * VisualScale, ShotRecoil.Y, ShotRecoil.X);
+	}
+
+	PerformFireTrace();
+}
+
+void AMW19Character::ApplyAimRecoil(const FVector2D& RecoilDegrees)
+{
+	if (RecoilDegrees.IsNearlyZero())
+	{
+		return;
+	}
+
+	AController* PC = GetController();
+	if (!PC || !IsLocallyControlled())
+	{
+		return;
+	}
+
+	// Directo sobre la Control Rotation (no AddControllerPitchInput, que depende de la escala
+	// de input legacy del proyecto). El límite de pitch lo sigue aplicando el CameraManager.
+	FRotator ControlRot = PC->GetControlRotation();
+	ControlRot.Pitch += RecoilDegrees.Y;
+	ControlRot.Yaw += RecoilDegrees.X;
+	PC->SetControlRotation(ControlRot);
+}
+
+void AMW19Character::RequestReload()
+{
+	if (!WeaponComponent || !WeaponComponent->CanReload() || bSwitchingWeapon)
+	{
+		return;
+	}
+
+	// Recargar corta el sprint (para volver a correr hay que apretar sprint, lo que cancela la recarga).
+	if (UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		if (Move->GetMovementState() == EMW19MovementState::Sprinting)
+		{
+			Move->StopSprint();
+			WeaponComponent->NotifySprintEnded();
+		}
+	}
+
+	// Recarga en ADS (cg_reloadADS 1): se queda apuntando y los brazos usan el clip _ads. Con 0, como antes: la recarga
+	// saca el ADS y el Tick vuelve a apuntar apenas termina.
+	const bool bReloadADS = IsReloadADSEnabled();
+	if (!bReloadADS)
+	{
+		CommitAimState(false);
+	}
+
+	// Tiempo de recarga del Data Asset del arma: manda sobre el largo del clip (que se acelera o
+	// frena para coincidir). Sin tiempo definido, la recarga dura lo que dure la animación.
+	const float WeaponReloadTime = WeaponComponent->GetWeaponReloadTime();
+	float Duration = WeaponReloadTime;
+	float ClipLength = 0.f;
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		const UWeaponAnimSet* AnimSet = AnimInst->GetAnimSet();
+		if (AnimSet && AnimSet->Reload.IsValid())
+		{
+			// En vacío: clip reload_empty. El tiempo del Data Asset es el de la recarga táctica; la de
+			// vacío se escala en la misma proporción que sus clips (dura más por la animación).
+			const FMW19AnimTriplet EmptyTriplet = AnimInst->GetReloadEmptyTriplet();
+			const bool bEmpty = WeaponComponent->IsMagazineEmpty() && EmptyTriplet.IsValid();
+			auto Len = [](const FMW19AnimTriplet& T) { float L = 0.f; for (const UAnimSequence* S : { T.Base.Get(), T.PoseL.Get(), T.PoseR.Get() }) { if (S) L = FMath::Max(L, S->GetPlayLength()); } return L; };
+			if (bEmpty && WeaponReloadTime > 0.f && Len(AnimSet->Reload) > KINDA_SMALL_NUMBER)
+			{
+				Duration = WeaponReloadTime * Len(EmptyTriplet) / Len(AnimSet->Reload);
+			}
+			AnimInst->PlayReload(Duration, bEmpty, bReloadADS && bCommittedAimState);
+			ClipLength = AnimInst->GetActionDuration();
+			if (Duration <= 0.f)
+			{
+				Duration = ClipLength;
+			}
+		}
+	}
+
+	if (WeaponComponent->StartReload(Duration) && CurrentWeapon)
+	{
+		const float MontageRate = (Duration > 0.f && ClipLength > 0.f) ? ClipLength / Duration : 1.f;
+		CurrentWeapon->PlayReloadMontage(MontageRate);
+	}
+}
+
+void AMW19Character::Input_Reload()
+{
+	MW19_REC(Reload, FVector2D::ZeroVector)
+	RequestReload();
+}
+
+void AMW19Character::Input_Inspect()
+{
+	MW19_REC(Inspect, FVector2D::ZeroVector)
+	if (bCommittedAimState || bSwitchingWeapon || (WeaponComponent && WeaponComponent->IsReloading()))
+	{
+		return;
+	}
+
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		AnimInst->PlayInspect();
+	}
+}
+
+float AMW19Character::GetDamageFalloffMultiplier(float Distance) const
+{
+	const float EffectiveRange = CurrentWeapon ? CurrentWeapon->GetAggregatedStats().EffectiveRange : 2000.f;
+	if (Distance <= EffectiveRange)
+	{
+		return 1.f;
+	}
+
+	const float FalloffEnd = EffectiveRange * FMath::Max(DamageFalloffEndRangeMultiplier, 1.01f);
+	const float Alpha = FMath::Clamp((Distance - EffectiveRange) / (FalloffEnd - EffectiveRange), 0.f, 1.f);
+	return FMath::Lerp(1.f, MinDamageMultiplier, Alpha);
+}
+
+EWeaponHitZone AMW19Character::ResolveHitZone(FName BoneName) const
+{
+	if (BoneName.IsNone())
+	{
+		return EWeaponHitZone::None;
+	}
+	if (const EWeaponHitZone* Mapped = BoneToHitZone.Find(BoneName))
+	{
+		return *Mapped;
+	}
+
+	// Heurística por nombre (Mannequin de UE: head, neck_01, spine_01..05, pelvis, upperarm_l,
+	// lowerarm_l, hand_l, thigh_l, calf_l, foot_l). El orden importa: "upperarm" antes que "arm".
+	const FString Name = BoneName.ToString().ToLower();
+	if (Name.Contains(TEXT("head")))										return EWeaponHitZone::Head;
+	if (Name.Contains(TEXT("neck")))										return EWeaponHitZone::Neck;
+	if (Name.Contains(TEXT("upperarm")) || Name.Contains(TEXT("clavicle")) || Name.Contains(TEXT("shoulder")))
+																			return EWeaponHitZone::UpperArms;
+	if (Name.Contains(TEXT("lowerarm")) || Name.Contains(TEXT("forearm")) || Name.Contains(TEXT("hand"))
+		|| Name.Contains(TEXT("finger")) || Name.Contains(TEXT("thumb")) || Name.Contains(TEXT("index"))
+		|| Name.Contains(TEXT("middle")) || Name.Contains(TEXT("ring")) || Name.Contains(TEXT("pinky")))
+																			return EWeaponHitZone::LowerArms;
+	if (Name.Contains(TEXT("thigh")))										return EWeaponHitZone::UpperLegs;
+	if (Name.Contains(TEXT("calf")) || Name.Contains(TEXT("foot")) || Name.Contains(TEXT("ball")) || Name.Contains(TEXT("toe")))
+																			return EWeaponHitZone::LowerLegs;
+	if (Name.Contains(TEXT("pelvis")) || Name.Contains(TEXT("hip")) || Name == TEXT("spine_01") || Name == TEXT("spine_02"))
+																			return EWeaponHitZone::LowerTorso;
+	if (Name.Contains(TEXT("spine")) || Name.Contains(TEXT("chest")))		return EWeaponHitZone::UpperTorso;
+	return EWeaponHitZone::None;
+}
+
+float AMW19Character::ComputeShotDamage(float DistanceCm, FName BoneName) const
+{
+	if (!CurrentWeapon)
+	{
+		return 25.f * GetDamageFalloffMultiplier(DistanceCm);
+	}
+
+	const FWeaponAggregatedStats& Stats = CurrentWeapon->GetAggregatedStats();
+	const float BracketDamage = Stats.GetBracketDamageAtDistance(DistanceCm);
+	const float BaseDamage = BracketDamage >= 0.f
+		? BracketDamage
+		: Stats.Damage * GetDamageFalloffMultiplier(DistanceCm); // arma sin tramos: modo antiguo
+
+	return BaseDamage * Stats.Full.HitZoneMultipliers.Get(ResolveHitZone(BoneName));
+}
+
+void AMW19Character::PerformFireTrace()
+{
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] PerformFireTrace() llamado. FirstPersonCamera=%s WeaponComponent=%s"),
+		FirstPersonCamera ? TEXT("válido") : TEXT("NULL"),
+		WeaponComponent ? TEXT("válido") : TEXT("NULL"));
+
+	if (!FirstPersonCamera || !WeaponComponent)
+	{
+		UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] PerformFireTrace cortado — falta cámara o WeaponComponent."));
+		return;
+	}
+
+	// Cadera: desde la cámara con la Control Rotation (incluye el view kick; la sacudida cosmética de la cámara no
+	// desvía la bala). ADS: desde la mira delantera con el eje del arma tal como se ve (pedido de Ghost: si no, la
+	// mira hace una cosa en pantalla y el tiro va por otro lado).
+	FVector TraceStart, CameraForward;
+	GetFireOriginAndDirection(TraceStart, CameraForward);
+	if (CVarFireLog.GetValueOnGameThread() != 0)
+	{
+		// Cuánto se aparta el tiro del centro de la pantalla (grados; + = derecha / arriba) y de dónde sale.
+		const FVector Local = FirstPersonCamera->GetComponentTransform().InverseTransformVectorNoScale(CameraForward);
+		const FVector Off = FirstPersonCamera->GetComponentTransform().InverseTransformPositionNoScale(TraceStart);
+		UE_LOG(LogKeeper, Display, TEXT("[FIREDIR] ads=%.2f desvio yaw=%.3f pitch=%.3f origen cam=(%.1f, %.1f, %.1f) cm"),
+			FirstPersonCamera->GetADSAlpha(), FMath::RadiansToDegrees(FMath::Atan2(Local.Y, Local.X)), FMath::RadiansToDegrees(FMath::Atan2(Local.Z, Local.X)), Off.X, Off.Y, Off.Z);
+		// Dónde se ve la mira delantera respecto del centro, en px de una pantalla de 1080 de alto (para comparar con MW19).
+		if (CurrentWeapon)
+		{
+			const FVector SC = FirstPersonCamera->GetComponentTransform().InverseTransformPositionNoScale(CurrentWeapon->GetAimFocusTransform().GetLocation());
+			const float VmFov = (FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f) ? FirstPersonCamera->FirstPersonFieldOfView : FirstPersonCamera->FieldOfView;
+			const float Focal = 960.f / FMath::Tan(FMath::DegreesToRadians(VmFov * 0.5f));
+			if (SC.X > 1.f) UE_LOG(LogKeeper, Display, TEXT("[SIGHTPX] mira x=%.1f y=%.1f px (1080p, + = derecha / abajo) sag=%.2f°"), SC.Y / SC.X * Focal, -SC.Z / SC.X * Focal, ADSSightSag);
+		}
+	}
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] TraceStart=%s CameraForward=%s"), *TraceStart.ToString(), *CameraForward.ToString());
+
+	// El spread ya viene calculado por el WeaponComponent (GetCurrentSpreadDeg, en grados —
+	// crece con disparos consecutivos, distinto en hip-fire vs ADS). Lo aplicamos como un
+	// desvío aleatorio DENTRO de un cono de ese ángulo alrededor de la dirección real de la
+	// cámara — esto es lo único que hace que el disparo no sea perfectamente preciso, no el
+	// recoil (que es un efecto visual/de cámara aparte).
+	const float SpreadRad = FMath::DegreesToRadians(WeaponComponent->GetCurrentSpreadDeg());
+	const FVector FireDirection = SpreadRad > KINDA_SMALL_NUMBER
+		? FMath::VRandCone(CameraForward, SpreadRad)
+		: CameraForward;
+
+	// Balística real (pedido de Ghost): la bala es un proyectil con la velocidad del arma (stats BulletVelocity, m/s),
+	// gravedad y tiempo de vuelo. Se simula por segmentos en StepBullets; el daño llega cuando el segmento choca.
+	const float SpeedCms = FMath::Max(CurrentWeapon ? CurrentWeapon->GetAggregatedStats().Full.BulletVelocity : 0.f, 0.f) > 0.f
+		? CurrentWeapon->GetAggregatedStats().Full.BulletVelocity * 100.f : CVarBulletDefaultSpeed.GetValueOnGameThread() * 100.f;
+	FMW19Bullet NewBullet;
+	NewBullet.Pos = TraceStart;
+	NewBullet.Vel = FireDirection * SpeedCms;
+	NewBullet.StartPos = TraceStart;
+	NewBullet.StartDir = FireDirection;
+	// Punto de impacto previsto (mismo vuelo sin blancos que se muevan): para la trazadora y OnWeaponFired.
+	FHitResult Hit;
+	FVector HitLocation;
+	const bool bPredictedHit = PredictBulletImpact(NewBullet, Hit, HitLocation);
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] Bala %.0f m/s, impacto previsto %s en %s"), SpeedCms / 100.f, bPredictedHit ? TEXT("si") : TEXT("no"), *HitLocation.ToString());
+	// Primer tramo en este mismo cuadro (sin un cuadro de demora a quemarropa).
+	if (!StepBullet(NewBullet, GetWorld()->GetDeltaSeconds()))
+	{
+		ActiveBullets.Add(NewBullet);
+	}
+
+	// Punto visual de origen del "cañón" — tag_weapon_focus, el mismo hueso que ya usás para
+	// la alineación de ADS. El disparo REAL salió de la cámara (arriba); esto es solo para
+	// que la trazadora/fogonazo que armes en Blueprint salgan visualmente del arma en vez de
+	// la cara del personaje, viajando hacia el mismo punto de impacto que ya calculamos.
+	const FVector MuzzleWorldLocation = CurrentWeapon
+		? CurrentWeapon->GetAimFocusTransform().GetLocation()
+		: TraceStart;
+
+	SpawnWeaponFireFX(FireDirection);
+
+	// Trazadora (solo visual): del cañón (tag_flash) al impacto, a la velocidad de la bala del arma.
+	if (CVarTracers.GetValueOnGameThread() > 0 && CurrentWeapon && GetWorld() && IsTracerRound())
+	{
+		// El arma se dibuja con su propio FOV: la trazadora arranca donde SE VE la boca del cañón (tag_flash pasado al FOV
+		// del mundo, a 1 m del ojo), si no nace escondida detrás del arma.
+		FVector Muzzle = CurrentWeapon->GetMuzzleTransform().GetLocation();
+		if (FirstPersonCamera)
+		{
+			const FTransform CamT = FirstPersonCamera->GetComponentTransform();
+			const FVector MC = CamT.InverseTransformPositionNoScale(Muzzle);
+			const float WFov = FirstPersonCamera->FieldOfView;
+			const float VFov = (FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f) ? FirstPersonCamera->FirstPersonFieldOfView : WFov;
+			const float Kf = FMath::Tan(FMath::DegreesToRadians(WFov * 0.5f)) / FMath::Max(FMath::Tan(FMath::DegreesToRadians(VFov * 0.5f)), 1e-3f);
+			if (MC.X > 1.f)
+			{
+				const FVector Ray = CamT.TransformVectorNoScale(FVector(1.f, MC.Y / MC.X * Kf, MC.Z / MC.X * Kf)).GetSafeNormal();
+				Muzzle = CamT.GetLocation() + Ray * CVarTracerStartDepth.GetValueOnGameThread();
+			}
+		}
+		const FVector ToHit = (HitLocation - Muzzle).GetSafeNormal();
+		const float SpeedMs = CurrentWeapon->GetAggregatedStats().Full.BulletVelocity;
+		FActorSpawnParameters SP; SP.Owner = this; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		if (AMW19Tracer* T = GetWorld()->SpawnActor<AMW19Tracer>(AMW19Tracer::StaticClass(), Muzzle, ToHit.Rotation(), SP))
+		{
+			// Arranca un poco adelante del cañón: el arma se dibuja con otro FOV y la punta real no coincide al cm.
+			T->Launch(Muzzle + ToHit * CVarTracerSkip.GetValueOnGameThread(), HitLocation, FMath::Min((SpeedMs > 0.f ? SpeedMs : 600.f) * 100.f * CVarTracerSpeedScale.GetValueOnGameThread(), FVector::Dist(Muzzle, HitLocation) / FMath::Max(CVarTracerMinTime.GetValueOnGameThread(), 0.001f)), CVarTracerLength.GetValueOnGameThread());
+			if (CVarFireLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[TRACER] de %s a %s (%.0f m/s)"), *Muzzle.ToCompactString(), *HitLocation.ToCompactString(), SpeedMs);
+		}
+	}
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] Llamando OnWeaponFired(). MuzzleWorldLocation=%s"), *MuzzleWorldLocation.ToString());
+	OnWeaponFired(MuzzleWorldLocation, HitLocation, Hit);
+}
+
+// ---------------- Balística ----------------
+bool AMW19Character::IsTracerRound() const
+{
+	// Trazadoras en balas fijas del cargador (Ghost: la 10, la 20 y la 30), contando desde el cargador lleno:
+	// bala N = capacidad - balas que quedan después del tiro. cg_tracers 0 las apaga; cg_tracerRounds las cambia.
+	if (!WeaponComponent) return false;
+	const int32 ShotNumber = WeaponComponent->GetMagazineCapacity() - WeaponComponent->GetAmmoInMagazine();
+	TArray<FString> Parts;
+	CVarTracerRounds.GetValueOnGameThread().ParseIntoArray(Parts, TEXT(","), true);
+	for (const FString& P : Parts)
+	{
+		if (FCString::Atoi(*P) == ShotNumber) return true;
+	}
+	return false;
+}
+
+void AMW19Character::OnBulletImpact(const FHitResult& Hit)
+{
+	MW19Effects::SpawnImpactFX(GetWorld(), Hit, (Hit.TraceEnd - Hit.TraceStart).GetSafeNormal());
+}
+
+FVector AMW19Character::ViewmodelToVisualWorld(const FVector& WorldPos) const
+{
+	// El viewmodel se dibuja con su propio FOV: el punto del mundo que se VE en el mismo lugar de la pantalla, a la
+	// misma profundidad (para que fogonazo, humo y casquillos salgan de donde se ve el arma).
+	if (!FirstPersonCamera)
+	{
+		return WorldPos;
+	}
+	const FTransform CamT = FirstPersonCamera->GetComponentTransform();
+	const FVector C = CamT.InverseTransformPositionNoScale(WorldPos);
+	if (C.X <= 1.f)
+	{
+		return WorldPos;
+	}
+	const float WFov = FirstPersonCamera->FieldOfView;
+	const float VFov = (FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f) ? FirstPersonCamera->FirstPersonFieldOfView : WFov;
+	const float K = FMath::Tan(FMath::DegreesToRadians(WFov * 0.5f)) / FMath::Max(FMath::Tan(FMath::DegreesToRadians(VFov * 0.5f)), 1e-3f);
+	return CamT.TransformPositionNoScale(FVector(C.X, C.Y * K, C.Z * K));
+}
+
+void AMW19Character::SpawnWeaponFireFX(const FVector& FireDirection)
+{
+	UWorld* World = GetWorld();
+	if (!World || !FirstPersonCamera)
+	{
+		return;
+	}
+	const bool bADS = FirstPersonCamera->GetADSAlpha() > 0.5f;
+	// Fogonazo + humo en la boca (tag_flash) tal como se ve.
+	if (const USkeletalMeshComponent* FlashComp = FindViewmodelBoneComponent(TEXT("tag_flash")))
+	{
+		const FVector Muzzle = ViewmodelToVisualWorld(FlashComp->GetSocketLocation(TEXT("tag_flash")));
+		MW19Effects::SpawnMuzzleFX(World, Muzzle, FireDirection, bADS, ShotsThisTriggerPull);
+	}
+	// Casquillo desde la ventana de expulsión (tag_brass): a la derecha, un poco arriba y atrás.
+	if (CVarCasings.GetValueOnGameThread() != 0)
+	{
+		if (const USkeletalMeshComponent* BrassComp = FindViewmodelBoneComponent(TEXT("tag_brass")))
+		{
+			const FVector Brass = ViewmodelToVisualWorld(BrassComp->GetSocketLocation(TEXT("tag_brass")));
+			const FRotator View = GetControlRotation();
+			const FVector R = FRotationMatrix(View).GetUnitAxis(EAxis::Y), U = FRotationMatrix(View).GetUnitAxis(EAxis::Z), Fw = View.Vector();
+			FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			if (AMW19Casing* C = World->SpawnActor<AMW19Casing>(AMW19Casing::StaticClass(), Brass, FRotator(FMath::FRandRange(0.f, 360.f), View.Yaw + 90.f, 0.f), SP))
+			{
+				if (const UWeaponReceiverDataAsset* WData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr)
+				{
+					C->SetCasing(WData->CasingMesh, WData->CasingSoundPrefix);
+				}
+				const FVector V = R * FMath::FRandRange(220.f, 320.f) + U * FMath::FRandRange(120.f, 200.f) - Fw * FMath::FRandRange(0.f, 60.f) + GetVelocity();
+				C->Launch(V, FVector(FMath::FRandRange(-900.f, 900.f), FMath::FRandRange(600.f, 1500.f), FMath::FRandRange(-300.f, 300.f)), this, CurrentWeapon);
+			}
+		}
+	}
+}
+
+bool AMW19Character::TraceBulletSegment(const FVector& A, const FVector& B, FHitResult& OutHit) const
+{
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19Bullet), true, this);
+	Params.AddIgnoredActor(this);
+	if (CurrentWeapon)
+	{
+		Params.AddIgnoredActor(CurrentWeapon);
+	}
+	Params.bReturnPhysicalMaterial = true;
+	return GetWorld()->LineTraceSingleByChannel(OutHit, A, B, FireTraceChannel, Params);
+}
+
+void AMW19Character::IntegrateBullet(FMW19Bullet& B, float Dt, FVector& OutNewPos) const
+{
+	// Gravedad del mundo (cm/s²) escalada + arrastre simple (1/s). Semi-implícito: estable con pasos de 1-5 ms.
+	const FVector G(0.f, 0.f, (GetWorld() ? GetWorld()->GetGravityZ() : -980.f) * CVarBulletGravityScale.GetValueOnGameThread());
+	B.Vel += G * Dt;
+	B.Vel *= FMath::Exp(-FMath::Max(CVarBulletDrag.GetValueOnGameThread(), 0.f) * Dt);
+	OutNewPos = B.Pos + B.Vel * Dt;
+}
+
+bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
+{
+	if (!GetWorld() || Dt <= 0.f)
+	{
+		return false;
+	}
+	// Tramos de como mucho 5 ms (a 900 m/s = 4,5 m): la curva de la caída queda bien seguida.
+	const int32 N = FMath::Clamp(FMath::CeilToInt(Dt / 0.005f), 1, 32);
+	const float H = Dt / N;
+	for (int32 i = 0; i < N; ++i)
+	{
+		FVector NewPos;
+		IntegrateBullet(B, H, NewPos);
+		FHitResult Hit;
+		if (TraceBulletSegment(B.Pos, NewPos, Hit))
+		{
+			B.Traveled += Hit.Distance;
+			if (CVarFireLog.GetValueOnGameThread() != 0)
+			{
+				// Caída respecto de la línea recta del disparo, en el punto de impacto.
+				const FVector Rel = Hit.ImpactPoint - B.StartPos;
+				const FVector OnLine = B.StartPos + B.StartDir * FVector::DotProduct(Rel, B.StartDir);
+				UE_LOG(LogKeeper, Display, TEXT("[BULLET] vuelo %.3f s, %.1f m, caida %.1f cm, %.0f m/s"), B.Age + H * 0.5f, B.Traveled / 100.f, (OnLine.Z - Hit.ImpactPoint.Z), B.Vel.Size() / 100.f);
+			}
+			ResolveBulletHit(Hit, B.Vel.GetSafeNormal(), B.Traveled);
+			return true;
+		}
+		B.Traveled += FVector::Dist(B.Pos, NewPos);
+		B.Pos = NewPos;
+		B.Age += H;
+		if (B.Traveled >= MaxFireRange || B.Age >= CVarBulletLifetime.GetValueOnGameThread())
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+void AMW19Character::StepBullets(float DeltaTime)
+{
+	for (int32 i = ActiveBullets.Num() - 1; i >= 0; --i)
+	{
+		if (StepBullet(ActiveBullets[i], DeltaTime))
+		{
+			ActiveBullets.RemoveAtSwap(i);
+		}
+	}
+}
+
+bool AMW19Character::PredictBulletImpact(const FMW19Bullet& Start, FHitResult& OutHit, FVector& OutLocation) const
+{
+	// El mismo vuelo pero de una vez (pasos de 10 ms): dónde pegaría si nada se mueve.
+	FMW19Bullet B = Start;
+	const float H = 0.01f;
+	const float Life = CVarBulletLifetime.GetValueOnGameThread();
+	while (B.Age < Life && B.Traveled < MaxFireRange)
+	{
+		FVector NewPos;
+		IntegrateBullet(B, H, NewPos);
+		if (TraceBulletSegment(B.Pos, NewPos, OutHit))
+		{
+			OutLocation = OutHit.Location;
+			return true;
+		}
+		B.Traveled += FVector::Dist(B.Pos, NewPos);
+		B.Pos = NewPos;
+		B.Age += H;
+	}
+	OutLocation = B.Pos;
+	return false;
+}
+
+void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir, float DistanceCm)
+{
+	if (CVarFireLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[BULLET] impacto en %s a %.1f m (%s)"), *Hit.ImpactPoint.ToCompactString(), DistanceCm / 100.f,
+			Hit.GetActor() ? *Hit.GetActor()->GetActorLabel() : TEXT("?"));
+	}
+	if (Hit.GetActor())
+	{
+		const float Damage = ComputeShotDamage(DistanceCm, Hit.BoneName);
+		UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage, Dir, Hit, GetController(), this, nullptr);
+	}
+	OnBulletImpact(Hit);
+}
+
+void AMW19Character::UpdateWallObstruction(float DeltaTime)
+{
+	if (!FirstPersonArmsMesh || !FirstPersonCamera || !GetWorld()) return;
+
+	float TargetAlpha = 0.f;
+
+	// Con clips retracted del arma la pared se detecta siempre (el empuje procedural sigue dependiendo de bEnableWallObstruction).
+	const UMW19WeaponAnimInstance* RetractAnim = GetArmsAnimInstance();
+	const bool bHasRetractAnim = RetractAnim && RetractAnim->HasActionClip(EMW19WeaponAction::RetractedIn);
+	if ((bEnableWallObstruction || bHasRetractAnim) && WallCheckDistance > 0.f)
+	{
+		const FVector Start = FirstPersonCamera->GetComponentLocation();
+		const FVector End = Start + FirstPersonCamera->GetForwardVector() * WallCheckDistance;
+
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19WallObstruction), false, this);
+		if (CurrentWeapon)
+		{
+			Params.AddIgnoredActor(CurrentWeapon);
+		}
+
+		FHitResult Hit;
+		const bool bHit = GetWorld()->SweepSingleByChannel(Hit, Start, End, FQuat::Identity,
+			ECC_Visibility, FCollisionShape::MakeSphere(WallCheckRadius), Params);
+
+		if (bHit)
+		{
+			// Más cerca de la pared = más retracción (lineal, 0 en el borde de la traza).
+			TargetAlpha = FMath::Clamp(1.f - (Hit.Distance / WallCheckDistance), 0.f, 1.f);
+		}
+
+		if (bShowWallObstructionDebug)
+		{
+			DrawDebugLine(GetWorld(), Start, bHit ? Hit.Location : End, bHit ? FColor::Red : FColor::Green, false, -1.f, 0, 0.3f);
+		}
+	}
+
+	WallObstructionAlpha = FMath::FInterpTo(WallObstructionAlpha, TargetAlpha, DeltaTime, WallObstructionInterpSpeed);
+
+	// Con los clips retracted_in/idle/out del arma, la pared se resuelve con animación (como en MW):
+	// entra, se queda en idle mientras siga la pared y sale al despegarse. Sin disparo ni ADS mientras tanto.
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		if (AnimInst->HasActionClip(EMW19WeaponAction::RetractedIn))
+		{
+			const bool bBusy = AnimInst->IsActionRunningPublic();
+			const EMW19WeaponAction Cur = AnimInst->GetCurrentAction();
+			const bool bInRetractAnim = Cur == EMW19WeaponAction::RetractedIn || Cur == EMW19WeaponAction::RetractedIdle || Cur == EMW19WeaponAction::RetractedOut;
+			const bool bReloading = WeaponComponent && WeaponComponent->IsReloading();
+			UE_LOG(LogKeeper, VeryVerbose, TEXT("[RETRACT] pared %.2f retraida %d ocupado %d accion %d"), TargetAlpha, bWeaponRetracted, bBusy, (int32)Cur);
+			if (!bWeaponRetracted && TargetAlpha > RetractEnterAlpha && !bReloading && (!bBusy || bInRetractAnim))
+			{
+				bWeaponRetracted = true;
+				UE_LOG(LogKeeper, Display, TEXT("[RETRACT] entra (pared %.2f)"), TargetAlpha);
+				CommitAimState(false);
+				AnimInst->PlayAction(EMW19WeaponAction::RetractedIn);
+			}
+			else if (bWeaponRetracted && TargetAlpha < RetractExitAlpha)
+			{
+				bWeaponRetracted = false;
+				UE_LOG(LogKeeper, Display, TEXT("[RETRACT] sale (pared %.2f)"), TargetAlpha);
+				AnimInst->PlayAction(EMW19WeaponAction::RetractedOut);
+			}
+			else if (bWeaponRetracted && !bBusy)
+			{
+				AnimInst->PlayAction(EMW19WeaponAction::RetractedIdle);
+			}
+			return;
+		}
+	}
+	if (WallObstructionAlpha <= KINDA_SMALL_NUMBER) return;
+
+	// Se suma encima de la transform que ya dejó el sway este frame (espacio de la cámara:
+	// X = adelante, Z = arriba). Retrae, baja e inclina el cañón hacia abajo.
+	const FVector Offset(-WallPullBackDistance * WallObstructionAlpha, 0.f, -WallDropDistance * WallObstructionAlpha);
+	const FQuat Tilt(FRotator(-WallPitchDown * WallObstructionAlpha, 0.f, 0.f));
+
+	FirstPersonArmsMesh->SetRelativeLocation(FirstPersonArmsMesh->GetRelativeLocation() + Offset);
+	FirstPersonArmsMesh->SetRelativeRotation(Tilt * FirstPersonArmsMesh->GetRelativeRotation().Quaternion());
+}
+
+void AMW19Character::ApplyViewmodelDepthScale()
+{
+	TArray<UMeshComponent*> ViewmodelComps;
+	if (FirstPersonArmsMesh)
+	{
+		ViewmodelComps.Add(FirstPersonArmsMesh);
+	}
+	if (CurrentWeapon)
+	{
+		for (USkeletalMeshComponent* MeshComp : CurrentWeapon->GetAllMeshComponents())
+		{
+			ViewmodelComps.Add(MeshComp);
+		}
+	}
+
+	for (UMeshComponent* Comp : ViewmodelComps)
+	{
+		if (!Comp) continue;
+		// Crea MIDs donde haga falta y setea el parámetro SOLO en el viewmodel; el resto del
+		// mundo que comparta el material maestro queda con el default 1.0 (sin efecto).
+		Comp->SetScalarParameterValueOnMaterials(ViewmodelDepthScaleParamName, ViewmodelDepthScale);
+		// La sombra de un mesh comprimido caería en el lugar equivocado.
+		Comp->SetCastShadow(false);
+	}
+}
+
+// ---------------- Sonidos de disparo ----------------
+USoundBase* AMW19Character::PickSoundVariation(const TArray<TObjectPtr<USoundBase>>& Variations)
+{
+	if (Variations.Num() == 0)
+	{
+		return nullptr;
+	}
+	// Variación al azar sin repetir la última de esta lista.
+	int32& Last = LastSoundVariation.FindOrAdd(&Variations, INDEX_NONE);
+	int32 Index = FMath::RandRange(0, Variations.Num() - 1);
+	if (Variations.Num() > 1 && Index == Last)
+	{
+		Index = (Index + FMath::RandRange(1, Variations.Num() - 1)) % Variations.Num();
+	}
+	Last = Index;
+	return Variations[Index];
+}
+
+USoundConcurrency* AMW19Character::GetWeaponConcurrency(TObjectPtr<USoundConcurrency>& Slot, int32 MaxCount, float FadeSec)
+{
+	if (MaxCount <= 0)
+	{
+		return nullptr;
+	}
+	if (!Slot)
+	{
+		Slot = NewObject<USoundConcurrency>(this);
+	}
+	Slot->Concurrency.MaxCount = MaxCount;
+	Slot->Concurrency.bLimitToOwner = true;
+	Slot->Concurrency.ResolutionRule = EMaxConcurrentResolutionRule::StopOldest;
+	Slot->Concurrency.VoiceStealReleaseTime = FMath::Max(FadeSec, 0.f);
+	return Slot;
+}
+
+void AMW19Character::PlayWeaponSoundLayer(const TArray<TObjectPtr<USoundBase>>& Variations, float Volume, USoundConcurrency* Concurrency, float FadeAfterSec)
+{
+	if (Volume <= 0.f)
+	{
+		return;
+	}
+	if (USoundBase* Sound = PickSoundVariation(Variations))
+	{
+		if (CVarSndDebugLayers.GetValueOnGameThread() != 0)
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[SNDLAYER] t=%.4f real=%.4f %s vol %.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
+				FPlatformTime::Seconds(), *Sound->GetName(), Volume);
+		}
+		// Capas cercanas del arma del jugador por el bus con compresor (o directo al master si snd_weaponComp 0).
+		// Apagado no se toca nada: los sonidos pueden traer su propia submezcla en el asset (pisarla con "ninguna" bajaba
+		// el golpe ~7 dB).
+		if (CVarWeaponComp.GetValueOnGameThread() != 0)
+		{
+			Sound->bEnableBaseSubmix = true;
+			Sound->SoundSubmixObject = GetWeaponFireSubmix();
+		}
+		if (FadeAfterSec > KINDA_SMALL_NUMBER && GetWorld())
+		{
+			// Con corte de cola: se guarda el componente y se desvanece a los FadeAfterSec.
+			if (UAudioComponent* AC = UGameplayStatics::SpawnSound2D(this, Sound, Volume, 1.f, 0.f, Concurrency, false, true))
+			{
+				TWeakObjectPtr<UAudioComponent> WeakAC(AC);
+				FTimerHandle H;
+				GetWorld()->GetTimerManager().SetTimer(H, FTimerDelegate::CreateLambda([WeakAC]() { if (WeakAC.IsValid()) WeakAC->FadeOut(0.1f, 0.f); }), FadeAfterSec, false);
+			}
+			return;
+		}
+		UGameplayStatics::PlaySound2D(this, Sound, Volume, 1.f, 0.f, Concurrency, this);
+	}
+}
+
+USoundSubmix* AMW19Character::GetWeaponFireSubmix()
+{
+	if (!WeaponFireSubmix)
+	{
+		WeaponFireSubmix = NewObject<USoundSubmix>(this, TEXT("WeaponFireSubmix"));
+		WeaponFireCompressor = NewObject<USubmixEffectDynamicsProcessorPreset>(this, TEXT("WeaponFireCompressor"));
+		WeaponFireSubmix->SubmixEffectChain.Add(WeaponFireCompressor);
+		if (UWorld* World = GetWorld())
+		{
+			if (FAudioDeviceHandle Device = World->GetAudioDevice())
+			{
+				Device->RegisterSoundSubmix(WeaponFireSubmix, true);
+			}
+		}
+	}
+	// Los valores se leen en cada tiro: así se calibran en vivo por consola.
+	FSubmixEffectDynamicsProcessorSettings S = WeaponFireCompressor->GetSettings();
+	S.DynamicsProcessorType = ESubmixEffectDynamicsProcessorType::Compressor;
+	S.PeakMode = ESubmixEffectDynamicsPeakMode::Peak;
+	S.ThresholdDb = CVarWeaponCompThreshold.GetValueOnGameThread();
+	S.Ratio = CVarWeaponCompRatio.GetValueOnGameThread();
+	S.KneeBandwidthDb = 4.f;
+	S.LookAheadMsec = 2.f;
+	S.AttackTimeMsec = CVarWeaponCompAttack.GetValueOnGameThread();
+	S.ReleaseTimeMsec = CVarWeaponCompRelease.GetValueOnGameThread();
+	S.OutputGainDb = CVarWeaponCompGain.GetValueOnGameThread();
+	WeaponFireCompressor->SetSettings(S);
+	return WeaponFireSubmix;
+}
+
+void AMW19Character::PlayReflectionAt(USoundBase* Sound, const FVector& Location, float Volume, float DelaySec, float HighPassHz)
+{
+	UWorld* World = GetWorld();
+	if (!Sound || !World || Volume <= 0.f)
+	{
+		return;
+	}
+	if (!ReflectionAttenuation)
+	{
+		// Solo espacializa (de qué lado viene); el nivel por distancia ya lo eligió el set close/med/far.
+		ReflectionAttenuation = NewObject<USoundAttenuation>(this);
+		ReflectionAttenuation->Attenuation.bAttenuate = false;
+		ReflectionAttenuation->Attenuation.bSpatialize = true;
+		ReflectionAttenuation->Attenuation.bAttenuateWithLPF = false;
+	}
+	TWeakObjectPtr<AMW19Character> WeakThis(this);
+	TWeakObjectPtr<USoundBase> WeakSound(Sound);
+	auto Play = [WeakThis, WeakSound, Location, Volume, HighPassHz]()
+	{
+		if (!WeakThis.IsValid() || !WeakSound.IsValid()) return;
+		if (UAudioComponent* AC = UGameplayStatics::SpawnSoundAtLocation(WeakThis.Get(), WeakSound.Get(), Location, FRotator::ZeroRotator,
+			Volume, 1.f, 0.f, WeakThis->ReflectionAttenuation, WeakThis->GetWeaponConcurrency(WeakThis->ReflConcurrency, CVarReflVoices.GetValueOnGameThread(), 0.1f)))
+		{
+			if (HighPassHz > 0.f)
+			{
+				AC->SetHighPassFilterEnabled(true);
+				AC->SetHighPassFilterFrequency(HighPassHz);
+			}
+		}
+	};
+	if (DelaySec <= 0.002f)
+	{
+		Play();
+		return;
+	}
+	FTimerHandle Handle;
+	World->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateLambda(Play), DelaySec, false);
+}
+
+void AMW19Character::GetFireOriginAndDirection(FVector& OutOrigin, FVector& OutDirection) const
+{
+	OutOrigin = FirstPersonCamera ? FirstPersonCamera->GetComponentLocation() : GetActorLocation();
+	OutDirection = GetControlRotation().Vector();
+	const float Alpha = FirstPersonCamera ? FMath::Clamp(FirstPersonCamera->GetADSAlpha(), 0.f, 1.f) : 0.f;
+	if (Alpha <= KINDA_SMALL_NUMBER || !CurrentWeapon || CVarADSFireFromSight.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	// Línea de mira: ojo -> mira delantera (tag_weapon_focus). Con el arma quieta en ADS la mira está en el centro (0°);
+	// cuando el gun kick, el sway o el bob la mueven en pantalla, la bala la sigue. (El eje trasera->delantera del hueso
+	// quedaba 0,17° arriba del centro con el arma quieta: la mira trasera real no coincide con tag_align_gun.)
+	const FTransform Sight = CurrentWeapon->GetAimFocusTransform();
+	const FTransform Cam = FirstPersonCamera->GetComponentTransform();
+	const FVector AxisCam = Cam.InverseTransformPositionNoScale(Sight.GetLocation());
+	if (AxisCam.X <= 1.f)
+	{
+		return;
+	}
+	// El viewmodel se dibuja con su propio FOV: el punto de pantalla donde se ve la mira se pasa al FOV del mundo, así la
+	// bala va justo adonde se ve la mira.
+	const float WorldFov = FirstPersonCamera->FieldOfView;
+	const float VmFov = (FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f)
+		? FirstPersonCamera->FirstPersonFieldOfView : WorldFov;
+	const float K = FMath::Tan(FMath::DegreesToRadians(WorldFov * 0.5f)) / FMath::Max(FMath::Tan(FMath::DegreesToRadians(VmFov * 0.5f)), 1e-3f);
+	const FVector ScreenDirCam(1.f, AxisCam.Y / AxisCam.X * K, AxisCam.Z / AxisCam.X * K);
+	const FVector SightDir = Cam.TransformVectorNoScale(ScreenDirCam).GetSafeNormal();
+
+	FVector SightOrigin = Sight.GetLocation();
+	// Si la mira atraviesa una pared (arma contra una superficie), sale de la cámara.
+	FHitResult Block;
+	FCollisionQueryParams P(SCENE_QUERY_STAT(MW19FireOrigin), false, this);
+	P.AddIgnoredActor(CurrentWeapon);
+	if (GetWorld() && GetWorld()->LineTraceSingleByChannel(Block, OutOrigin, SightOrigin, FireTraceChannel, P))
+	{
+		SightOrigin = OutOrigin;
+	}
+	OutOrigin = FMath::Lerp(OutOrigin, SightOrigin, Alpha);
+	OutDirection = FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(OutDirection, SightDir), Alpha).RotateVector(OutDirection).GetSafeNormal();
+}
+
+float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
+{
+	const float Applied = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
+	if (Applied > 0.f)
+	{
+		if (IsLocallyControlled())
+		{
+			ApplyFlinch(Applied);
+		}
+		else if (HasAuthority())
+		{
+			ClientFlinch(Applied);
+		}
+	}
+	return Applied;
+}
+
+void AMW19Character::ClientFlinch_Implementation(float Damage)
+{
+	ApplyFlinch(Damage);
+}
+
+void AMW19Character::ApplyFlinch(float Damage)
+{
+	// Flinch como el motor IW: kick = clamp(daño · bg_viewKickScale, bg_viewKickMin, bg_viewKickMax) multiplicado por
+	// la escala del tipo de arma de MW19 (GSC updatedefaultflinchreduction: rifles 0,05, pistola 0,25, DMR 0,2,
+	// sniper 0,85) y por (1 - FlinchResistance) del panel del arma. Con un AR sin resistencia y 34 de daño:
+	// 6,8 · 0,05 = 0,34°; la Kastov (0,7) recibe el 30 % y la M4 (0,77) el 23 %. Vuelve solo (recuperación del recoil).
+	const FWeaponRecoilStats* WR = WeaponComponent ? &WeaponComponent->GetWeaponRecoilStats() : nullptr;
+	const float TypeScale = FeelOv(CVarFlinchWeaponScale, WR ? WR->FlinchWeaponScale : 0.05f);
+	const float Resist = WR ? FMath::Clamp(WR->FlinchResistance, 0.f, 1.f) : 0.f;
+	const float Raw = FMath::Clamp(Damage * CVarFlinchScale.GetValueOnGameThread(), CVarFlinchMin.GetValueOnGameThread(), CVarFlinchMax.GetValueOnGameThread());
+	const float Deg = Raw * FMath::Max(TypeScale, 0.f) * (1.f - Resist);
+	if (Deg <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+	const float Ang = FMath::DegreesToRadians(FMath::FRandRange(-60.f, 60.f)); // 0 = arriba
+	const FVector2D Kick = FVector2D(FMath::Sin(Ang), FMath::Cos(Ang)) * Deg;
+	PendingAimKick += Kick;
+	if (WeaponComponent) WeaponComponent->AddRecoverableKick(Kick);
+	// El golpe también sacude el torso: impulso al viewmodel (sale del eje y vuelve por los resortes), proporcional al
+	// daño crudo (no al flinch reducido del arma) y con tope.
+	{
+		const float S = FMath::Clamp(Raw / 20.f, 0.15f, 1.f) * FeelOv(CVarFlinchVm, CurrentFeel.FlinchViewmodelScale);
+		AddViewmodelImpulse(FVector(-FMath::FRandRange(20.f, 40.f), FMath::FRandRange(-25.f, 25.f), FMath::FRandRange(-20.f, 5.f)) * S,
+			FVector(FMath::Cos(Ang) * 60.f, FMath::Sin(Ang) * 60.f, FMath::FRandRange(-90.f, 90.f)) * S);
+	}
+	UE_LOG(LogKeeper, Verbose, TEXT("[FLINCH] daño %.1f -> %.3f° (tipo %.3f, resistencia %.2f)"), Damage, Deg, TypeScale, Resist);
+}
+
+void AMW19Character::PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterShot)
+{
+	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	if (!Data)
+	{
+		return;
+	}
+	const FMW19WeaponFireSounds& S = Data->FireSounds;
+	const bool bADS = bCommittedAimState;
+	auto Pick = [bADS](const TArray<TObjectPtr<USoundBase>>& Hip, const TArray<TObjectPtr<USoundBase>>& ADS) -> const TArray<TObjectPtr<USoundBase>>&
+	{
+		return (bADS && ADS.Num() > 0) ? ADS : Hip;
+	};
+	// Énfasis del primer tiro: desde el 2º del apretón el estampido baja unos dB (CoD: +~5 dB en el 1º y luego estable).
+	const float SustainDb = CVarSustainDb.GetValueOnGameThread() >= 0.f ? CVarSustainDb.GetValueOnGameThread() : S.SustainedShotAttenuationDb;
+	const float ShotGain = bFirstShotOfPull ? 1.f : FMath::Pow(10.f, -SustainDb / 20.f);
+	const float Small = S.Volume * FMath::Max(CVarMechScale.GetValueOnGameThread(), 0.f);
+	// Último tiro: estampido y mecánica propios en lugar de los normales (cadena weap_*_fire_last_plr de MW19).
+	const bool bLast = AmmoLeftAfterShot == 0;
+	const TArray<TObjectPtr<USoundBase>>& ShotLayer = (bLast && S.LastShotFire.Num() > 0) ? S.LastShotFire : S.Shot;
+	++TestSndShots;
+	if (&ShotLayer == &S.LastShotFire) ++TestSndLastFire;
+	PlayWeaponSoundLayer(ShotLayer, S.Volume * S.ShotVolume * ShotGain, GetWeaponConcurrency(ShotConcurrency, CVarShotVoices.GetValueOnGameThread(), 0.08f),
+		CVarShotFade.GetValueOnGameThread() >= 0.f ? CVarShotFade.GetValueOnGameThread() : S.ShotFadeSec);
+	// El sub no baja en ráfaga: es el "retumbe" (en full auto sonaba sin potencia).
+	PlayWeaponSoundLayer(S.ShotLFE, S.Volume * S.LFEVolume, GetWeaponConcurrency(LFEConcurrency, CVarShotVoices.GetValueOnGameThread(), 0.08f));
+	// Ecos: con retardo (timer) para que se separen del estampido.
+	auto Delayed = [this](const TArray<TObjectPtr<USoundBase>>& Layer, float Delay, float Vol)
+	{
+		if (Layer.Num() == 0 || Vol <= 0.f) return;
+		if (Delay <= KINDA_SMALL_NUMBER || !GetWorld()) { PlayWeaponSoundLayer(Layer, Vol); return; }
+		FTimerHandle Handle;
+		const TArray<TObjectPtr<USoundBase>>* LayerPtr = &Layer;
+		TWeakObjectPtr<AMW19Character> WeakThis(this);
+		TWeakObjectPtr<const UWeaponReceiverDataAsset> WeakData(CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr);
+		GetWorld()->GetTimerManager().SetTimer(Handle, FTimerDelegate::CreateLambda([WeakThis, WeakData, LayerPtr, Vol]()
+		{
+			if (WeakThis.IsValid() && WeakData.IsValid()) WeakThis->PlayWeaponSoundLayer(*LayerPtr, Vol);
+		}), Delay, false);
+	};
+	// Con reflexiones reales del jugador (según las paredes), los ecos simples no se usan.
+	const FMW19WeaponReflections& Refl = Data->Reflections;
+	if (Refl.CloseFront.Num() + Refl.MedFront.Num() + Refl.FarFront.Num() + Refl.Distant.Num() > 0)
+	{
+		PlayReflections(Refl, S.Volume);
+	}
+	else
+	{
+		Delayed(S.EchoNear, S.EchoNearDelay, S.Volume * S.EchoNearVolume);
+		Delayed(S.EchoFar, S.EchoFarDelay, S.Volume * S.EchoFarVolume);
+	}
+	// Aire del ambiente (atmo de MW19): interior o exterior según el techo, cortado por el tiro siguiente.
+	{
+		bool bIndoor = false;
+		if (UWorld* World = GetWorld(); World && FirstPersonCamera)
+		{
+			FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19AtmoIndoor), false, this);
+			if (CurrentWeapon) Params.AddIgnoredActor(CurrentWeapon);
+			FHitResult Hit;
+			const FVector Start = FirstPersonCamera->GetComponentLocation();
+			bIndoor = World->LineTraceSingleByChannel(Hit, Start, Start + FVector::UpVector * Refl.IndoorCeilingDistance, ECC_Visibility, Params);
+		}
+		const float AV = S.Volume * S.AtmoVolume * FMath::Max(CVarAtmoScale.GetValueOnGameThread(), 0.f);
+		if (USoundBase* Atmo = AV > 0.f ? PickSoundVariation(bIndoor ? S.AtmoInterior : S.AtmoExterior) : nullptr)
+		{
+			++TestSndAtmo;
+			UGameplayStatics::SpawnSound2D(this, Atmo, AV, 1.f, 0.f, GetWeaponConcurrency(AtmoConcurrency, CVarTailVoices.GetValueOnGameThread(), CVarTailCutFade.GetValueOnGameThread()));
+		}
+	}
+	const bool bLastMech = bLast && (S.LastShotMech.Num() > 0 || S.LastShotMechADS.Num() > 0);
+	PlayWeaponSoundLayer(bLastMech ? Pick(S.LastShotMech, S.LastShotMechADS) : Pick(S.Mech, S.MechADS), Small * S.MechVolume);
+	if (bFirstShotOfPull)
+	{
+		if (S.FirstShot.Num() + S.FirstShotADS.Num() > 0) ++TestSndFirst;
+		PlayWeaponSoundLayer(Pick(S.FirstShot, S.FirstShotADS), Small * S.FirstShotVolume);
+	}
+	// AmmoLeftAfterShot < LowAmmoRounds: con 5, suenan las últimas 5 balas (quedan 4..0 después del tiro).
+	if (AmmoLeftAfterShot < S.LowAmmoRounds)
+	{
+		PlayWeaponSoundLayer(Pick(S.LowAmmo, S.LowAmmoADS), Small * S.LowAmmoVolume);
+	}
+	if (AmmoLeftAfterShot == 0)
+	{
+		if (S.LastShot.Num() + S.LastShotADS.Num() > 0) ++TestSndLastClick;
+		PlayWeaponSoundLayer(Pick(S.LastShot, S.LastShotADS), Small * S.LastShotVolume);
+	}
+	UE_LOG(LogKeeper, Verbose, TEXT("[SOUND] disparo %s%s quedan %d"), bADS ? TEXT("ADS") : TEXT("hip"), bFirstShotOfPull ? TEXT(" (primero)") : TEXT(""), AmmoLeftAfterShot);
+}
+
+void AMW19Character::PlayDryFireSound()
+{
+	if (const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr)
+	{
+		const FMW19WeaponFireSounds& S = Data->FireSounds;
+		++TestSndDry;
+		PlayWeaponSoundLayer((bCommittedAimState && S.DryFireADS.Num() > 0) ? S.DryFireADS : S.DryFire, S.Volume);
+	}
+}
+
+// ---------------- Soltar el gatillo / selector de fuego ----------------
+void AMW19Character::Input_FireReleased()
+{
+	MW19_REC(FireReleased, FVector2D::ZeroVector)
+	// fire_settle: el arma se acomoda al terminar la ráfaga (en cadera; en ADS no hay clip propio).
+	UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+	if (!AnimInst || !WeaponComponent || ShotsThisTriggerPull == 0 || bCommittedAimState || bWeaponRetracted)
+	{
+		return;
+	}
+	if (WeaponComponent->IsMagazineEmpty() || WeaponComponent->IsReloading())
+	{
+		return;
+	}
+	const EMW19WeaponAction Cur = AnimInst->GetCurrentAction();
+	const bool bAfterFire = Cur == EMW19WeaponAction::Fire || Cur == EMW19WeaponAction::Recoil || !AnimInst->IsActionRunningPublic();
+	if (bAfterFire && AnimInst->HasActionClip(EMW19WeaponAction::FireSettle))
+	{
+		AnimInst->PlayAction(EMW19WeaponAction::FireSettle);
+	}
+}
+
+void AMW19Character::Input_ToggleFireMode()
+{
+	MW19_REC(ToggleFireMode, FVector2D::ZeroVector)
+	if (!WeaponComponent || WeaponComponent->IsReloading() || bWeaponRetracted)
+	{
+		return;
+	}
+	UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+	// Solo si no hay otra acción (recarga, inspect...) en curso, como en MW.
+	if (AnimInst && AnimInst->IsActionRunningPublic())
+	{
+		const EMW19WeaponAction Cur = AnimInst->GetCurrentAction();
+		if (Cur != EMW19WeaponAction::Fire && Cur != EMW19WeaponAction::ADSFire && Cur != EMW19WeaponAction::Recoil && Cur != EMW19WeaponAction::FireSettle)
+		{
+			return;
+		}
+	}
+	const bool bSemi = !WeaponComponent->IsSemiAuto();
+	WeaponComponent->SetSemiAuto(bSemi);
+	if (AnimInst)
+	{
+		const EMW19WeaponAction A = bCommittedAimState
+			? (bSemi ? EMW19WeaponAction::SelectSemiOnADS : EMW19WeaponAction::SelectSemiOffADS)
+			: (bSemi ? EMW19WeaponAction::SelectSemiOn : EMW19WeaponAction::SelectSemiOff);
+		if (AnimInst->HasActionClip(A))
+		{
+			AnimInst->PlayAction(A);
+		}
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[FIREMODE] %s"), bSemi ? TEXT("tiro a tiro") : TEXT("automático"));
+}
+
+// ---------------- Cañón hacia la mira al mirar arriba/abajo ----------------
+static TAutoConsoleVariable<float> CVarViewmodelPitchAim(TEXT("cg_viewmodelPitchAim"), 1.f,
+	TEXT("Mirando arriba/abajo en cadera, cuánto gira el arma para que el cañón apunte al centro de la pantalla (1 = del todo a ±90°)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarViewmodelPitchAimUp(TEXT("cg_viewmodelPitchAimUp"), 0.8f,
+	TEXT("Mirando arriba, fracción del giro hacia el crosshair (en MW la mano derecha baja un poco el arma: casi, no del todo, vertical)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarViewmodelPitchAimDistance(TEXT("cg_viewmodelPitchAimDistance"), 2000.f,
+	TEXT("Distancia (cm) del punto al que apunta el cañón, sobre el eje de la cámara."), ECVF_Default);
+
+static bool FindGunAxisBones(const AMW19Character* C, const USkeletalMeshComponent*& FrontComp, FName& Front, const USkeletalMeshComponent*& RearComp, FName& Rear)
+{
+	static const FName Flash(TEXT("tag_flash")), Focus(TEXT("tag_weapon_focus")), Gun(TEXT("j_gun"));
+	FrontComp = C->FindViewmodelBoneComponent(Flash); Front = Flash;
+	if (!FrontComp) { FrontComp = C->FindViewmodelBoneComponent(Focus); Front = Focus; }
+	RearComp = C->FindViewmodelBoneComponent(Gun); Rear = Gun;
+	return FrontComp && RearComp;
+}
+
+void AMW19Character::ApplyPitchAim(FTransform& InOutArmsRel, float ADSAlpha)
+{
+	const float ViewPitch = FRotator::NormalizeAxis(GetControlRotation().Pitch);
+	const float Strength = FMath::Clamp(CVarViewmodelPitchAim.GetValueOnGameThread(), 0.f, 1.f)
+		* (ViewPitch > 0.f ? CVarViewmodelPitchAimUp.GetValueOnGameThread() : 1.f);
+	const float W = Strength * FMath::SmoothStep(0.35f, 1.f, FMath::Clamp(FMath::Abs(ViewPitch) / 90.f, 0.f, 1.f))
+		* (1.f - FMath::SmoothStep(0.f, 1.f, ADSAlpha));
+	if (W <= KINDA_SMALL_NUMBER || !FirstPersonArmsMesh)
+	{
+		return;
+	}
+	const USkeletalMeshComponent* FrontComp; const USkeletalMeshComponent* RearComp; FName Front, Rear;
+	if (!FindGunAxisBones(this, FrontComp, Front, RearComp, Rear))
+	{
+		return;
+	}
+	const FTransform& ArmsWorld = FirstPersonArmsMesh->GetComponentTransform();
+	const FVector F = InOutArmsRel.TransformPosition(ArmsWorld.InverseTransformPosition(FrontComp->GetSocketLocation(Front)));
+	const FVector R = InOutArmsRel.TransformPosition(ArmsWorld.InverseTransformPosition(RearComp->GetSocketLocation(Rear)));
+	const FVector Aim(CVarViewmodelPitchAimDistance.GetValueOnGameThread(), 0.f, 0.f);
+	const FQuat Full = FQuat::FindBetweenNormals((F - R).GetSafeNormal(), (Aim - R).GetSafeNormal());
+	const FQuat Q = FQuat::Slerp(FQuat::Identity, Full, W);
+	InOutArmsRel.SetLocation(R + Q.RotateVector(InOutArmsRel.GetLocation() - R));
+	InOutArmsRel.SetRotation(Q * InOutArmsRel.GetRotation());
+}
+
+bool AMW19Character::GetGunScreenLine(FVector2D& OutFront, float& OutAngleDeg, float& OutCenterMissPx) const
+{
+	const USkeletalMeshComponent* FrontComp; const USkeletalMeshComponent* RearComp; FName Front, Rear;
+	if (!FirstPersonCamera || !FindGunAxisBones(this, FrontComp, Front, RearComp, Rear))
+	{
+		return false;
+	}
+	const FTransform Cam = FirstPersonCamera->GetComponentTransform();
+	const float Fov = (FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f) ? FirstPersonCamera->FirstPersonFieldOfView : FirstPersonCamera->FieldOfView;
+	const float Focal = 320.f / FMath::Tan(FMath::DegreesToRadians(Fov * 0.5f));
+	auto Proj = [&](const FVector& W) { const FVector P = Cam.InverseTransformPosition(W); return FVector2D(320.f + P.Y / FMath::Max(P.X, 0.1f) * Focal, 180.f - P.Z / FMath::Max(P.X, 0.1f) * Focal); };
+	const FVector2D F = Proj(FrontComp->GetSocketLocation(Front));
+	const FVector2D R = Proj(RearComp->GetSocketLocation(Rear));
+	OutFront = F;
+	const FVector2D D = (F - R).GetSafeNormal();
+	// Ángulo del cañón en pantalla: 0 = vertical, + = la culata está a la derecha (abajo-derecha -> arriba-izquierda).
+	OutAngleDeg = FMath::RadiansToDegrees(FMath::Atan2(-D.X, -D.Y));
+	const FVector2D C(320.f, 180.f);
+	const FVector2D N(-D.Y, D.X);
+	OutCenterMissPx = FVector2D::DotProduct(C - F, N);
+	return true;
+}
+
+// ---------------- Reflexiones y foley ----------------
+void AMW19Character::PlayReflections(const FMW19WeaponReflections& R, float Volume)
+{
+	UWorld* World = GetWorld();
+	if (!World || !FirstPersonCamera)
+	{
+		return;
+	}
+	// Rayos a frente, izquierda, derecha y atrás (horizontales) y uno hacia arriba (techo = interior). Cada pared que
+	// devuelve el sonido suena EN ESE PUNTO, con el retardo de ida y vuelta: 8 m ~ 47 ms, 25 m ~ 146 ms.
+	const FVector Start = FirstPersonCamera->GetComponentLocation();
+	const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19Reflections), false, this);
+	if (CurrentWeapon) Params.AddIgnoredActor(CurrentWeapon);
+	auto Cast = [&](const FVector& Dir, float MaxDist, FVector& OutPoint)
+	{
+		FHitResult Hit;
+		if (World->LineTraceSingleByChannel(Hit, Start, Start + Dir * MaxDist, ECC_Visibility, Params))
+		{
+			OutPoint = Hit.ImpactPoint;
+			return Hit.Distance;
+		}
+		return TNumericLimits<float>::Max();
+	};
+	auto Pick = [&](float D, const TArray<TObjectPtr<USoundBase>>& C, const TArray<TObjectPtr<USoundBase>>& M, const TArray<TObjectPtr<USoundBase>>& F) -> const TArray<TObjectPtr<USoundBase>>*
+	{
+		if (D <= R.CloseDistance) return &C;
+		if (D <= R.MedDistance) return &M;
+		if (D <= R.FarDistance) return &F;
+		return nullptr;
+	};
+	const float V = Volume * R.Volume * FMath::Max(CVarReflScale.GetValueOnGameThread(), 0.f);
+	const float Speed = FMath::Max(R.SpeedOfSound, 1000.f);
+	struct FDirSet { FVector Dir; const TArray<TObjectPtr<USoundBase>>* C; const TArray<TObjectPtr<USoundBase>>* M; const TArray<TObjectPtr<USoundBase>>* F; };
+	const FDirSet Dirs[] = {
+		{ Yaw.Vector(), &R.CloseFront, &R.MedFront, &R.FarFront },
+		{ Yaw.RotateVector(FVector::RightVector), &R.CloseSide, &R.MedSide, &R.FarSide },
+		{ Yaw.RotateVector(-FVector::RightVector), &R.CloseSide, &R.MedSide, &R.FarSide },
+		{ -Yaw.Vector(), &R.CloseRear, &R.MedRear, &R.FarRear },
+	};
+	FString Log;
+	for (const FDirSet& D : Dirs)
+	{
+		FVector P;
+		const float Dist = Cast(D.Dir, R.FarDistance, P);
+		if (const auto* L = Pick(Dist, *D.C, *D.M, *D.F))
+		{
+			// Ancho estéreo: la cola de CoD es casi central (corr L/R ~0,9), así que el punto se acerca al eje de la
+			// vista sin cambiar su distancia (snd_reflWidth 1 = dirección real, 0 = todo al frente).
+			const FVector ToHit = (P - Start).GetSafeNormal();
+			const FVector Narrow = FMath::Lerp(Yaw.Vector(), ToHit, FMath::Clamp(CVarReflWidth.GetValueOnGameThread(), 0.f, 1.f)).GetSafeNormal();
+			// Dos costados con la misma lista: cada uno elige su propia variación (sin repetir).
+			PlayReflectionAt(PickSoundVariation(*L), Start + (Narrow.IsNearlyZero() ? ToHit : Narrow) * Dist, V, 2.f * Dist / Speed, R.HighPassHz);
+		}
+		Log += FString::Printf(TEXT(" %.0f"), Dist < TNumericLimits<float>::Max() ? Dist : -1.f);
+	}
+	FVector Up;
+	const bool bIndoor = Cast(FVector::UpVector, R.IndoorCeilingDistance, Up) < R.IndoorCeilingDistance;
+	if (!bIndoor)
+	{
+		// Cola del entorno abierto: 2D (viene "de todos lados"), sin sub.
+		// Cada tiro corta la cola del anterior (fundido corto): en ráfaga no se apilan diez colas de 1 s, y la cola
+		// entera solo se oye después del último tiro (como el "interrupt" de los alias de IW).
+		// En ráfaga conviven las últimas snd_tailVoices colas (las más viejas se apagan con un fundido): el retumbe se
+		// sostiene sin apilar diez colas de 1 s, y la cola entera queda sola después del último tiro.
+		const float DV = Volume * R.DistantVolume * FMath::Max(CVarDistantScale.GetValueOnGameThread(), 0.f);
+		if (USoundBase* Tail = DV > 0.f ? PickSoundVariation(R.Distant) : nullptr)
+		{
+			UGameplayStatics::SpawnSound2D(this, Tail, DV, 1.f, 0.f, GetWeaponConcurrency(TailConcurrency, CVarTailVoices.GetValueOnGameThread(), CVarTailCutFade.GetValueOnGameThread()));
+		}
+	}
+	if (CVarFireLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[REFL] frente/der/izq/atrás cm:%s %s"), *Log, bIndoor ? TEXT("interior") : TEXT("exterior"));
+}
+
+void AMW19Character::UpdateActionSoundCues(const UMW19WeaponAnimInstance* AnimInst)
+{
+	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	if (!AnimInst || !Data || Data->ActionSounds.Num() == 0)
+	{
+		return;
+	}
+	const FMW19AnimTriplet T = AnimInst->GetCurrentActionTriplet();
+	const bool bRunning = AnimInst->IsActionRunningPublic() && T.Base;
+	const FName Clip = bRunning ? T.Base->GetFName() : NAME_None;
+	const float Now = AnimInst->ActionTimeElapsed;
+	// Acción nueva (o la misma reiniciada): los cues desde 0 vuelven a sonar.
+	if (Clip != LastCueClip || Now < LastCueTime)
+	{
+		LastCueTime = -0.001f;
+		LastCueClip = Clip;
+	}
+	if (Clip.IsNone())
+	{
+		return;
+	}
+	for (const FMW19ActionSoundCue& Cue : Data->ActionSounds)
+	{
+		if (Cue.ClipName == Clip && Cue.Time > LastCueTime && Cue.Time <= Now)
+		{
+			PlayWeaponSoundLayer(Cue.Sounds, Cue.Volume);
+			UE_LOG(LogKeeper, Verbose, TEXT("[FOLEY] %s t=%.3f (clip %.3f)"), *Clip.ToString(), Cue.Time, Now);
+		}
+	}
+	LastCueTime = Now;
+}
+
+// =====================================================================================================================
+// INVENTARIO (primaria / secundaria), CAMBIO DE ARMA Y ARMAS EN EL PISO
+//
+// Cómo lo hace MW19 (y cómo quedó acá):
+// - Mirando un arma en el piso a poca distancia aparece su silueta y "Mantén [F] para cambiar por <arma>".
+// - Manteniendo F (~0.3 s) el arma del piso reemplaza a la que tenés EN LA MANO (no a la otra), y la tuya cae al
+//   piso con la munición que le quedaba (cargador + reserva). Si tenés un slot vacío, va ahí y no tirás nada.
+// - El arma nueva entra con su munición y se levanta con la animación de raise.
+// - Cambiar entre primaria y secundaria (rueda, 1/2, Y en mando): baja el arma actual (drop) y sube la otra (raise);
+//   cada arma conserva su munición.
+// - Red: el servidor decide (inventario replicado, armas del piso replicadas con su física). El jugador local
+//   predice el cambio de arma (anima en el acto) y le manda al servidor su munición actual, porque el disparo es
+//   local y la munición la lleva su máquina.
+// =====================================================================================================================
+
+TArray<TWeakObjectPtr<AMW19WeaponPickup>> AMW19Character::DroppedWeaponsQueue;
+
+static TAutoConsoleVariable<int32> CVarPickupDebug(TEXT("cg_pickupDebug"), 0,
+	TEXT("1 = loguea el arma enfocada y los cambios de inventario."), ECVF_Default);
+
+void AMW19Character::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
+{
+	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
+	DOREPLIFETIME(AMW19Character, WeaponSlots);
+	DOREPLIFETIME(AMW19Character, ActiveWeaponSlot);
+}
+
+void AMW19Character::EnsureWeaponSlots()
+{
+	if (WeaponSlots.Num() < 2)
+	{
+		WeaponSlots.SetNum(2);
+	}
+	ActiveWeaponSlot = FMath::Clamp(ActiveWeaponSlot, 0, WeaponSlots.Num() - 1);
+}
+
+bool AMW19Character::OwnsAmmoState() const
+{
+	// El jugador local, o un bot (controlado por IA) en el servidor.
+	return IsLocallyControlled() || (HasAuthority() && !IsPlayerControlled());
+}
+
+bool AMW19Character::HasEmptyWeaponSlot() const
+{
+	for (const FMW19WeaponSlot& S : WeaponSlots)
+	{
+		if (!S.HasWeapon()) return true;
+	}
+	return WeaponSlots.Num() < 2;
+}
+
+void AMW19Character::GiveWeapon(UWeaponReceiverDataAsset* Weapon, int32 SlotIndex, int32 InAmmoInMagazine, int32 InReserveAmmo)
+{
+	if (!HasAuthority())
+	{
+		return;
+	}
+	EnsureWeaponSlots();
+	const int32 Index = SlotIndex < 0 ? ActiveWeaponSlot : SlotIndex;
+	if (!WeaponSlots.IsValidIndex(Index))
+	{
+		return;
+	}
+	FMW19WeaponSlot& S = WeaponSlots[Index];
+	S.Weapon = Weapon;
+	S.AmmoInMagazine = InAmmoInMagazine;
+	S.ReserveAmmo = InReserveAmmo;
+	S.Serial = NextWeaponSerial++;
+	if (Index == ActiveWeaponSlot && !bSwitchingWeapon)
+	{
+		ApplyActiveWeapon(true);
+	}
+	ForceNetUpdate();
+}
+
+void AMW19Character::OnRep_WeaponInventory()
+{
+	// El jugador local que está bajando el arma la cambia él al terminar el drop (TickWeaponSwitch).
+	if (bSwitchingWeapon)
+	{
+		return;
+	}
+	ApplyActiveWeapon(true);
+}
+
+void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
+{
+	EnsureWeaponSlots();
+	const FMW19WeaponSlot& S = WeaponSlots[ActiveWeaponSlot];
+	if (!S.HasWeapon())
+	{
+		if (CurrentWeapon)
+		{
+			CurrentWeapon->Destroy();
+			CurrentWeapon = nullptr;
+		}
+		DisplayedWeaponSlot = ActiveWeaponSlot;
+		DisplayedWeaponSerial = S.Serial;
+		UpdateThirdPersonWeapon();
+		return;
+	}
+	if (CurrentWeapon && DisplayedWeaponSlot == ActiveWeaponSlot && DisplayedWeaponSerial == S.Serial)
+	{
+		UpdateThirdPersonWeapon();
+		return;
+	}
+
+	if (WeaponComponent)
+	{
+		WeaponComponent->CancelReload();
+	}
+	SpawnViewmodelWeapon(S.Weapon, bPlayRaise);
+	// La munición del arma (la que traía del piso o la que le quedó al guardarla). -1 = llena (ya lo hizo el spawn).
+	if (OwnsAmmoState() && WeaponComponent && S.AmmoInMagazine >= 0)
+	{
+		WeaponComponent->SetAmmoState(S.AmmoInMagazine, S.ReserveAmmo >= 0 ? S.ReserveAmmo : WeaponComponent->GetReserveAmmo());
+	}
+	DisplayedWeaponSlot = ActiveWeaponSlot;
+	DisplayedWeaponSerial = S.Serial;
+	UpdateThirdPersonWeapon();
+
+	if (CVarPickupDebug.GetValueOnGameThread() != 0)
+	{
+		const FMW19WeaponSlot& Other = WeaponSlots[1 - ActiveWeaponSlot];
+		UE_LOG(LogKeeper, Display, TEXT("[INVENTORY] %s: slot %d = %s (balas %d + %d) | slot %d = %s"), *GetName(), ActiveWeaponSlot,
+			*S.Weapon->WeaponName.ToString(), WeaponComponent ? WeaponComponent->GetAmmoInMagazine() : -1, WeaponComponent ? WeaponComponent->GetReserveAmmo() : -1,
+			1 - ActiveWeaponSlot, Other.Weapon ? *Other.Weapon->WeaponName.ToString() : TEXT("(vacio)"));
+	}
+}
+
+void AMW19Character::UpdateThirdPersonWeapon()
+{
+	USkeletalMeshComponent* Body = GetMesh();
+	UWeaponReceiverDataAsset* Weapon = WeaponSlots.IsValidIndex(ActiveWeaponSlot) ? WeaponSlots[ActiveWeaponSlot].Weapon.Get() : nullptr;
+	FName Socket = NAME_None;
+	if (Body && Body->GetSkeletalMeshAsset())
+	{
+		for (const TCHAR* Candidate : { TEXT("j_gun"), TEXT("tag_weapon_right"), TEXT("tag_weapon") })
+		{
+			if (Body->DoesSocketExist(Candidate)) { Socket = Candidate; break; }
+		}
+	}
+	if (!Weapon || Socket.IsNone())
+	{
+		if (ThirdPersonWeapon)
+		{
+			ThirdPersonWeapon->Destroy();
+			ThirdPersonWeapon = nullptr;
+		}
+		return;
+	}
+	if (ThirdPersonWeapon && ThirdPersonWeapon->GetReceiverData() == Weapon)
+	{
+		return;
+	}
+	if (ThirdPersonWeapon)
+	{
+		ThirdPersonWeapon->Destroy();
+	}
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	Params.Instigator = this;
+	ThirdPersonWeapon = GetWorld()->SpawnActor<AMW19WeaponActor>(AMW19WeaponActor::StaticClass(), FTransform::Identity, Params);
+	if (ThirdPersonWeapon)
+	{
+		ThirdPersonWeapon->InitializeWorldModel(Weapon);
+		ThirdPersonWeapon->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, Socket);
+		ThirdPersonWeapon->SetOwnerVisibility(false, true);
+	}
+}
+
+// ---------------- Cambio de arma ----------------
+
+void AMW19Character::RequestSwitchWeapon(int32 SlotIndex)
+{
+	if (!OwnsAmmoState() || bSwitchingWeapon || !WeaponComponent)
+	{
+		return;
+	}
+	EnsureWeaponSlots();
+	const int32 NewSlot = SlotIndex < 0 ? (ActiveWeaponSlot == 0 ? 1 : 0) : SlotIndex;
+	if (!WeaponSlots.IsValidIndex(NewSlot) || NewSlot == ActiveWeaponSlot || !WeaponSlots[NewSlot].HasWeapon())
+	{
+		return;
+	}
+	const int32 Mag = WeaponComponent->GetAmmoInMagazine();
+	const int32 Reserve = WeaponComponent->GetReserveAmmo();
+	WeaponComponent->CancelReload();
+	if (CurrentWeapon) CurrentWeapon->StopReloadMontage();
+	CommitAimState(false);
+
+	// Copia local (el servidor replica lo mismo): al volver a esta arma recupera su munición.
+	WeaponSlots[ActiveWeaponSlot].AmmoInMagazine = Mag;
+	WeaponSlots[ActiveWeaponSlot].ReserveAmmo = Reserve;
+
+	bSwitchingWeapon = true;
+	PendingSwitchSlot = NewSlot;
+	SwitchDropTimeLeft = 0.25f;
+	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
+	{
+		const UWeaponAnimSet* AnimSet = AnimInst->GetAnimSet();
+		if (AnimSet && AnimSet->Drop.Base)
+		{
+			AnimInst->PlayDrop(false);
+			SwitchDropTimeLeft = AnimSet->Drop.Base->GetPlayLength();
+		}
+	}
+
+	if (HasAuthority())
+	{
+		Auth_SwitchWeapon(NewSlot, Mag, Reserve);
+	}
+	else
+	{
+		Server_SwitchWeapon(NewSlot, Mag, Reserve);
+	}
+}
+
+void AMW19Character::Server_SwitchWeapon_Implementation(int32 NewSlot, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo)
+{
+	Auth_SwitchWeapon(NewSlot, CurrentAmmoInMagazine, CurrentReserveAmmo);
+}
+
+void AMW19Character::Auth_SwitchWeapon(int32 NewSlot, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo)
+{
+	EnsureWeaponSlots();
+	if (!WeaponSlots.IsValidIndex(NewSlot) || NewSlot == ActiveWeaponSlot || !WeaponSlots[NewSlot].HasWeapon())
+	{
+		return;
+	}
+	WeaponSlots[ActiveWeaponSlot].AmmoInMagazine = CurrentAmmoInMagazine;
+	WeaponSlots[ActiveWeaponSlot].ReserveAmmo = CurrentReserveAmmo;
+	ActiveWeaponSlot = NewSlot;
+	// Copia del servidor de un jugador remoto: se actualiza ya. El que está bajando el arma (local o bot) espera al drop.
+	if (!bSwitchingWeapon)
+	{
+		ApplyActiveWeapon(true);
+	}
+	ForceNetUpdate();
+}
+
+void AMW19Character::TickWeaponSwitch(float DeltaTime)
+{
+	if (!bSwitchingWeapon)
+	{
+		return;
+	}
+	SwitchDropTimeLeft -= DeltaTime;
+	if (SwitchDropTimeLeft > 0.f)
+	{
+		return;
+	}
+	bSwitchingWeapon = false;
+	if (WeaponSlots.IsValidIndex(PendingSwitchSlot) && WeaponSlots[PendingSwitchSlot].HasWeapon())
+	{
+		ActiveWeaponSlot = PendingSwitchSlot; // predicción del cliente (el servidor ya lo replica igual)
+	}
+	PendingSwitchSlot = -1;
+	ApplyActiveWeapon(true);
+}
+
+void AMW19Character::Input_SwitchWeapon() { MW19_REC(SwitchWeapon, FVector2D::ZeroVector) RequestSwitchWeapon(-1); }
+void AMW19Character::Input_WeaponSlot1() { MW19_REC(Slot1, FVector2D::ZeroVector) RequestSwitchWeapon(0); }
+void AMW19Character::Input_WeaponSlot2() { MW19_REC(Slot2, FVector2D::ZeroVector) RequestSwitchWeapon(1); }
+
+// ---------------- Recoger del piso ----------------
+
+void AMW19Character::SetInteractHeld(bool bHeld)
+{
+	if (bHeld) Input_InteractStarted(); else Input_InteractReleased();
+}
+
+void AMW19Character::Input_InteractStarted()
+{
+	MW19_REC(InteractStarted, FVector2D::ZeroVector)
+	bInteractHeld = true;
+	bInteractConsumed = false;
+	InteractHeldTime = 0.f;
+}
+
+void AMW19Character::Input_InteractReleased()
+{
+	MW19_REC(InteractReleased, FVector2D::ZeroVector)
+	bInteractHeld = false;
+	bInteractConsumed = false;
+	InteractHeldTime = 0.f;
+}
+
+void AMW19Character::UpdatePickupFocus(float DeltaTime)
+{
+	if (!IsLocallyControlled() || !GetWorld())
+	{
+		FocusedPickup = nullptr;
+		return;
+	}
+	FVector Eye;
+	FRotator ViewRot;
+	GetActorEyesViewPoint(Eye, ViewRot);
+	if (FirstPersonCamera)
+	{
+		Eye = FirstPersonCamera->GetComponentLocation();
+	}
+	const FVector ViewDir = GetControlRotation().Vector();
+
+	AMW19WeaponPickup* Best = nullptr;
+	float BestAngle = TNumericLimits<float>::Max();
+	for (TActorIterator<AMW19WeaponPickup> It(GetWorld()); It; ++It)
+	{
+		AMW19WeaponPickup* P = *It;
+		if (!P || !P->WeaponData || P->IsClaimed() || P->IsActorBeingDestroyed())
+		{
+			continue;
+		}
+		const FVector To = P->GetFocusLocation() - Eye;
+		const float Dist = To.Size();
+		if (Dist > WeaponPickupRange || Dist < KINDA_SMALL_NUMBER)
+		{
+			continue;
+		}
+		// Muy cerca (mirando para abajo, el arma a los pies) el arma ocupa más pantalla: se acepta un ángulo mayor.
+		const float MaxAngle = FMath::Max(WeaponPickupMaxAngle, FMath::RadiansToDegrees(FMath::Atan2(35.f, Dist)));
+		const float Angle = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(ViewDir, To / Dist), -1.f, 1.f)));
+		if (Angle > MaxAngle || Angle >= BestAngle)
+		{
+			continue;
+		}
+		// Que no haya una pared en el medio.
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19PickupLOS), false, this);
+		Q.AddIgnoredActor(P);
+		FHitResult Hit;
+		if (GetWorld()->LineTraceSingleByChannel(Hit, Eye, P->GetFocusLocation(), ECC_Visibility, Q))
+		{
+			continue;
+		}
+		Best = P;
+		BestAngle = Angle;
+	}
+
+	if (CVarPickupDebug.GetValueOnGameThread() != 0 && Best != FocusedPickup.Get())
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[PICKUP] enfocada: %s"), Best ? *Best->GetWeaponDisplayName().ToString() : TEXT("ninguna"));
+	}
+	FocusedPickup = Best;
+
+	if (bInteractHeld && !bInteractConsumed && Best && !bSwitchingWeapon)
+	{
+		InteractHeldTime += DeltaTime;
+		if (InteractHeldTime >= WeaponPickupHoldTime)
+		{
+			bInteractConsumed = true;
+			InteractHeldTime = 0.f;
+			RequestPickupWeapon(Best);
+		}
+	}
+	else
+	{
+		InteractHeldTime = 0.f;
+	}
+}
+
+void AMW19Character::RequestPickupWeapon(AMW19WeaponPickup* Pickup)
+{
+	if (!Pickup || !OwnsAmmoState() || bSwitchingWeapon || !WeaponComponent)
+	{
+		return;
+	}
+	const int32 Mag = WeaponComponent->GetAmmoInMagazine();
+	const int32 Reserve = WeaponComponent->GetReserveAmmo();
+	WeaponComponent->CancelReload();
+	if (CurrentWeapon) CurrentWeapon->StopReloadMontage();
+	CommitAimState(false);
+	if (HasAuthority())
+	{
+		Auth_PickupWeapon(Pickup, Mag, Reserve);
+	}
+	else
+	{
+		Server_PickupWeapon(Pickup, Mag, Reserve);
+	}
+}
+
+void AMW19Character::Server_PickupWeapon_Implementation(AMW19WeaponPickup* Pickup, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo)
+{
+	Auth_PickupWeapon(Pickup, CurrentAmmoInMagazine, CurrentReserveAmmo);
+}
+
+void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo)
+{
+	if (!Pickup || !Pickup->WeaponData || Pickup->IsClaimed())
+	{
+		return;
+	}
+	// Tolerancia de red: el cliente la vio cerca; el servidor acepta un poco más de distancia.
+	if (FVector::Dist(Pickup->GetFocusLocation(), GetActorLocation()) > WeaponPickupRange + 250.f)
+	{
+		return;
+	}
+	EnsureWeaponSlots();
+	int32 Target = INDEX_NONE;
+	for (int32 i = 0; i < WeaponSlots.Num(); ++i)
+	{
+		if (!WeaponSlots[i].HasWeapon()) { Target = i; break; }
+	}
+	const bool bReplacingHeld = Target == INDEX_NONE;
+	if (bReplacingHeld)
+	{
+		Target = ActiveWeaponSlot;
+	}
+	if (!Pickup->TryClaim())
+	{
+		return;
+	}
+
+	FMW19WeaponSlot& Held = WeaponSlots[ActiveWeaponSlot];
+	if (Held.HasWeapon())
+	{
+		if (bReplacingHeld)
+		{
+			// El arma de la mano cae al piso con la munición que le quedaba.
+			SpawnDroppedWeapon(Held.Weapon, CurrentAmmoInMagazine, CurrentReserveAmmo);
+		}
+		else
+		{
+			Held.AmmoInMagazine = CurrentAmmoInMagazine;
+			Held.ReserveAmmo = CurrentReserveAmmo;
+		}
+	}
+
+	FMW19WeaponSlot& New = WeaponSlots[Target];
+	New.Weapon = Pickup->WeaponData;
+	New.AmmoInMagazine = Pickup->AmmoInMagazine;
+	New.ReserveAmmo = Pickup->ReserveAmmo;
+	New.Serial = NextWeaponSerial++;
+	ActiveWeaponSlot = Target;
+	UE_LOG(LogKeeper, Display, TEXT("[INVENTORY] %s recoge %s (balas %d + %d) en el slot %d%s"), *GetName(), *New.Weapon->WeaponName.ToString(),
+		New.AmmoInMagazine, New.ReserveAmmo, Target, bReplacingHeld ? TEXT(" y suelta la que tenia") : TEXT(""));
+	Pickup->Destroy();
+
+	if (!bSwitchingWeapon)
+	{
+		ApplyActiveWeapon(true);
+	}
+	ForceNetUpdate();
+}
+
+AMW19WeaponPickup* AMW19Character::SpawnDroppedWeapon(UWeaponReceiverDataAsset* Weapon, int32 InAmmoInMagazine, int32 InReserveAmmo)
+{
+	if (!HasAuthority() || !Weapon || !GetWorld())
+	{
+		return nullptr;
+	}
+	const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
+	const FVector Fwd = Yaw.Vector();
+	const float HalfHeight = GetCapsuleComponent() ? GetCapsuleComponent()->GetScaledCapsuleHalfHeight() : 88.f;
+	// A la altura del pecho, un poco adelante: se cae de las manos hacia adelante.
+	const FVector Loc = GetActorLocation() + Fwd * 40.f + FVector(0.f, 0.f, HalfHeight * 0.35f);
+	const FTransform T(FRotator(0.f, Yaw.Yaw + 75.f, 0.f), Loc);
+
+	AMW19WeaponPickup* P = GetWorld()->SpawnActorDeferred<AMW19WeaponPickup>(AMW19WeaponPickup::StaticClass(), T, nullptr, nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+	if (!P)
+	{
+		return nullptr;
+	}
+	P->InitPickup(Weapon, InAmmoInMagazine, InReserveAmmo, true);
+	P->FinishSpawning(T);
+	if (P->CollisionBox && P->CollisionBox->IsSimulatingPhysics())
+	{
+		P->CollisionBox->SetPhysicsLinearVelocity(GetVelocity() * 0.5f + Fwd * 160.f + FVector(0.f, 0.f, 120.f));
+		P->CollisionBox->SetPhysicsAngularVelocityInDegrees(FVector(FMath::FRandRange(-200.f, 200.f), FMath::FRandRange(-120.f, 120.f), FMath::FRandRange(-90.f, 90.f)));
+	}
+
+	// Tope de armas tiradas: se borra la más vieja.
+	DroppedWeaponsQueue.RemoveAll([](const TWeakObjectPtr<AMW19WeaponPickup>& W) { return !W.IsValid(); });
+	DroppedWeaponsQueue.Add(P);
+	while (MaxDroppedWeapons > 0 && DroppedWeaponsQueue.Num() > MaxDroppedWeapons)
+	{
+		if (AMW19WeaponPickup* Old = DroppedWeaponsQueue[0].Get())
+		{
+			Old->Destroy();
+		}
+		DroppedWeaponsQueue.RemoveAt(0);
+	}
+	return P;
+}
+
+// ---------------- Input (creado por código) ----------------
+
+void AMW19Character::EnsureInventoryInput()
+{
+	if (InventoryMappingContext)
+	{
+		return;
+	}
+	auto MakeAction = [this](const TCHAR* Name)
+	{
+		UInputAction* A = NewObject<UInputAction>(this, Name);
+		A->ValueType = EInputActionValueType::Boolean;
+		return A;
+	};
+	InteractAction = MakeAction(TEXT("IA_Interact_Runtime"));
+	SwitchWeaponAction = MakeAction(TEXT("IA_SwitchWeapon_Runtime"));
+	WeaponSlot1Action = MakeAction(TEXT("IA_WeaponSlot1_Runtime"));
+	WeaponSlot2Action = MakeAction(TEXT("IA_WeaponSlot2_Runtime"));
+	InventoryMappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Inventory_Runtime"));
+	InventoryMappingContext->MapKey(InteractAction, EKeys::F);
+	InventoryMappingContext->MapKey(InteractAction, EKeys::Gamepad_FaceButton_Left);
+	InventoryMappingContext->MapKey(SwitchWeaponAction, EKeys::MouseScrollUp);
+	InventoryMappingContext->MapKey(SwitchWeaponAction, EKeys::MouseScrollDown);
+	InventoryMappingContext->MapKey(SwitchWeaponAction, EKeys::Gamepad_FaceButton_Top);
+	InventoryMappingContext->MapKey(WeaponSlot1Action, EKeys::One);
+	InventoryMappingContext->MapKey(WeaponSlot2Action, EKeys::Two);
+}
+
+static void AddInventoryMappingContext(APawn* Pawn, UInputMappingContext* Context)
+{
+	APlayerController* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+	if (!PC || !Context || !PC->GetLocalPlayer())
+	{
+		return;
+	}
+	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
+	{
+		if (!Subsystem->HasMappingContext(Context))
+		{
+			Subsystem->AddMappingContext(Context, 1);
+		}
+	}
+}
+
+// ---------------- Prueba sin jugador: arma en el piso delante ----------------
+
+static FAutoConsoleCommandWithWorldAndArgs GSpawnWeaponPickupCommand(
+	TEXT("cg_spawnWeapon"),
+	TEXT("Pone un arma en el piso delante del jugador: cg_spawnWeapon <M4|Kastov762|ruta /Game/...> [distancia cm] [balas cargador] [reserva]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() < 1) return;
+		APlayerController* PC = World->GetFirstPlayerController();
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Pawn || !Pawn->HasAuthority()) { UE_LOG(LogKeeper, Warning, TEXT("[PICKUP] cg_spawnWeapon solo en el servidor.")); return; }
+		const FString Path = Args[0].StartsWith(TEXT("/")) ? Args[0] : FString::Printf(TEXT("/Game/_main/DA_Weapon_%s.DA_Weapon_%s"), *Args[0], *Args[0]);
+		UWeaponReceiverDataAsset* Data = LoadObject<UWeaponReceiverDataAsset>(nullptr, *Path);
+		if (!Data) { UE_LOG(LogKeeper, Warning, TEXT("[PICKUP] No existe %s"), *Path); return; }
+		const float Dist = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 120.f;
+		// 5º argumento "all": una delante de cada personaje (para probar en red con clientes).
+		const bool bAll = Args.Num() > 4 && Args[4] == TEXT("all");
+		for (TActorIterator<AMW19Character> It(World); It; ++It)
+		{
+			APawn* Target = *It;
+			if (!bAll && Target != Pawn) continue;
+			const FRotator Yaw(0.f, Target->GetControlRotation().Yaw, 0.f);
+			const FTransform T(FRotator(0.f, Yaw.Yaw + 90.f, 0.f), Target->GetActorLocation() + Yaw.Vector() * Dist + FVector(0.f, 0.f, 30.f));
+			AMW19WeaponPickup* P = World->SpawnActorDeferred<AMW19WeaponPickup>(AMW19WeaponPickup::StaticClass(), T, nullptr, nullptr, ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+			if (!P) continue;
+			P->InitPickup(Data, Args.Num() > 2 ? FCString::Atoi(*Args[2]) : -1, Args.Num() > 3 ? FCString::Atoi(*Args[3]) : -1, false);
+			P->FinishSpawning(T);
+		}
+	}));
+
+void AMW19Character::LogFireFrame(float DeltaTime)
+{
+	if (CVarFireLog.GetValueOnGameThread() == 0 || !IsLocallyControlled() || FireLogTime > 1.2f || !FirstPersonCamera)
+	{
+		return;
+	}
+	FVector2D Tip(0.f, 0.f);
+	float Angle = 0.f, Miss = 0.f;
+	GetGunScreenLine(Tip, Angle, Miss);
+	const FRotator Ctrl = GetControlRotation();
+	const FRotator Shake = (FirstPersonCamera->GetComponentRotation() - Ctrl).GetNormalized();
+	const FTransform Arms = FirstPersonArmsMesh ? FirstPersonArmsMesh->GetRelativeTransform() : FTransform::Identity;
+	const UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+	UE_LOG(LogKeeper, Display, TEXT("[FIRELOG] F t=%.4f dt=%.4f since=%.3f shot=%d ads=%.2f pitch=%.3f yaw=%.3f aimd=(%.4f,%.4f) kick=(%.4f,%.4f) pend=(%.3f,%.3f) shake=(%.3f,%.3f,%.3f) tip=(%.2f,%.2f) ang=%.2f arms=(%.2f,%.2f,%.2f|%.2f,%.2f,%.2f) act=%d at=%.3f aw=%.2f"),
+		GetWorld()->GetTimeSeconds(), DeltaTime, FireLogTime, FireLogShots, FirstPersonCamera->GetADSAlpha(), Ctrl.Pitch, Ctrl.Yaw,
+		FireLogAimDelta.Y, FireLogAimDelta.X, FireLogKick.Y, FireLogKick.X, PendingAimKick.Y, PendingAimKick.X,
+		Shake.Pitch, Shake.Yaw, Shake.Roll, Tip.X, Tip.Y, Angle,
+		Arms.GetLocation().X, Arms.GetLocation().Y, Arms.GetLocation().Z, Arms.Rotator().Pitch, Arms.Rotator().Yaw, Arms.Rotator().Roll,
+		AnimInst ? (int32)AnimInst->CurrentAction : -1, AnimInst ? AnimInst->ActionTimeElapsed : 0.f, AnimInst ? AnimInst->GetActionWeight() : 0.f);
+}
+
+// ---------------- Kick visual del arma por tiro ----------------
+// Medido en el video de MW (M4 en ADS, 00-07-40 18.2-20.6 s): el aro del alza salta ±3 px (a 640 de ancho) en cada tiro,
+// al azar y volviendo enseguida; nuestro arma quedaba quieta (±0.5 px, igual en todos los tiros = robótico).
+// Es solo visual: gira el viewmodel alrededor del ojo, así alza y guión se mueven juntos (no desalinea la mira) y la
+// bala sigue saliendo por la mira.
+static TAutoConsoleVariable<float> CVarGunKickADS(TEXT("cg_gunKickADS"), -1.f,
+	TEXT("Grados del kick visual del arma por tiro en ADS (al azar, vuelve solo)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipWristKick(TEXT("cg_hipWristKick"), 3.f,
+	TEXT("Cadera: grados que el arma pega hacia arriba en la muñeca derecha por tiro (la mano sigue al arma por el IK; el codo y el brazo absorben). 0 = apagado."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarHipWristPivotLeft(TEXT("cg_hipWristPivotLeft"), 1,
+	TEXT("Cadera: 1 = el sacudón del arma gira alrededor de la muñeca IZQUIERDA (la que sostiene el guardamanos y aguanta el retroceso; la derecha queda suelta y oscila); 0 = muñeca derecha (antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipWristSide(TEXT("cg_hipWristSide"), 0.8f, TEXT("Cadera: cuánto del golpe de la muñeca va de costado (por la tabla de la ráfaga), respecto del de arriba."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipWristRoll(TEXT("cg_hipWristRoll"), 0.6f, TEXT("Cadera: torsión al azar del arma en la muñeca, respecto del golpe de arriba."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipWristFreq(TEXT("cg_hipWristFreq"), 12.f, TEXT("Cadera: frecuencia (Hz) del resorte de la muñeca (rápido: el sacudón es seco)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipWristDamping(TEXT("cg_hipWristDamping"), 0.45f, TEXT("Cadera: amortiguación del resorte de la muñeca."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipArmKickScale(TEXT("cg_hipArmKickScale"), 0.5f, TEXT("Cadera: fracción del giro del viewmodel entero desde el hombro que queda (el brazo absorbe; el golpe lo lleva la muñeca)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarGunKickHip(TEXT("cg_gunKickHip"), -1.f,
+	TEXT("Grados del kick visual del arma por tiro en cadera."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarGunKickFreq(TEXT("cg_gunKickFreq"), -1.f,
+	TEXT("Frecuencia (Hz) del resorte del kick visual."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarGunKickDamping(TEXT("cg_gunKickDamping"), -1.f,
+	TEXT("Amortiguación del kick visual (1 = sin rebote)."), ECVF_Default);
+
+// Retroceso del viewmodel como cadena de resortes (masa-amortiguador, ningún lerp): cada tiro inyecta VELOCIDAD a un
+// resorte de posición (atrás contra el hombro, un poco arriba) y a uno de rotación (pitch arriba, yaw de una tabla de
+// dispersión armada al empezar la ráfaga, algo de roll), y los resortes lo devuelven al centro solos.
+// Fulcro: en cadera el hombro derecho (j_shoulder_ri / j_clavicle_ri si están, si no cg_vmPivot); en ADS el poste de
+// la mira (tag_weapon_focus): MW19 cuadro a cuadro (Ghost) el poste se despega ~10 px y el alza se mueve más libre.
+// Lo de atrás en X en ADS es el "eye relief": ahí el tiro no inyecta velocidad sino que mueve la posición de una (golpe
+// seco medido en MW19) con un tope suave, y un resorte propio del ADS (ViewmodelPosFreqHzADS) la devuelve sin rebote.
+static TAutoConsoleVariable<float> CVarVmKickBack(TEXT("cg_vmKickBack"), -1.f, TEXT("Retroceso del arma hacia el cuerpo por tiro en cadera (cm de pico aprox.)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmKickBackADS(TEXT("cg_vmKickBackADS"), -1.f, TEXT("Retroceso del arma hacia el ojo por tiro en ADS (cm, eye relief)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmKickUp(TEXT("cg_vmKickUp"), -1.f, TEXT("Salto del arma hacia arriba por tiro (cm)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmKickRoll(TEXT("cg_vmKickRoll"), -1.f, TEXT("Roll al azar del arma por tiro en cadera (grados; en ADS x0,3)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmPosFreq(TEXT("cg_vmPosFreq"), -1.f, TEXT("Frecuencia (Hz) del resorte de posición del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmPosDamping(TEXT("cg_vmPosDamping"), -1.f, TEXT("Amortiguación del resorte de posición (1 = sin rebote)."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarVmPivot(TEXT("cg_vmPivot"), TEXT("-6,12,-16"), TEXT("Hombro (fulcro del retroceso en cadera) en espacio de cámara, cm X,Y,Z, si los brazos no tienen hueso de hombro."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmPivotADSFocus(TEXT("cg_vmPivotADSFocus"), 1.f, TEXT("En ADS el fulcro va al poste de la mira (1) o queda en el hombro (0)."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarVmPosFreqADS(TEXT("cg_vmPosFreqADS"), -1.f, TEXT("Frecuencia (Hz) del resorte de posición del arma en ADS (0 = la de cadera)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmPosDampingADS(TEXT("cg_vmPosDampingADS"), -1.f, TEXT("Amortiguación del resorte de posición en ADS (1 = sin rebote)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmKickBackADSMax(TEXT("cg_vmKickBackADSMax"), -1.f, TEXT("Tope suave (cm) de cuánto se acerca el arma al ojo en ADS (0 = sin tope)."), ECVF_Default);
+
+static FVector ParseVmVec(const FString& S)
+{
+	TArray<FString> P; S.ParseIntoArray(P, TEXT(","), true);
+	return P.Num() == 3 ? FVector(FCString::Atof(*P[0]), FCString::Atof(*P[1]), FCString::Atof(*P[2])) : FVector::ZeroVector;
+}
+
+// Resorte de posición del viewmodel: el de cadera mezclado con el propio del ADS según el alpha del ADS.
+static void GetVmPosSpring(const FWeaponFeelStats& F, float ADSAlpha, float StiffADS, float& OutOmega, float& OutZeta)
+{
+	const float HipHz = FMath::Max(FeelOv(CVarVmPosFreq, F.ViewmodelPosFreqHz), 0.1f);
+	const float HipZeta = FMath::Clamp(FeelOv(CVarVmPosDamping, F.ViewmodelPosDamping), 0.05f, 2.f);
+	const float AdsHz = FeelOv(CVarVmPosFreqADS, F.ViewmodelPosFreqHzADS);
+	if (AdsHz <= 0.f)
+	{
+		OutOmega = 2.f * PI * HipHz * StiffADS;
+		OutZeta = HipZeta;
+		return;
+	}
+	OutOmega = 2.f * PI * FMath::Lerp(HipHz, FMath::Max(AdsHz, 0.1f), ADSAlpha);
+	OutZeta = FMath::Lerp(HipZeta, FMath::Clamp(FeelOv(CVarVmPosDampingADS, F.ViewmodelPosDampingADS), 0.05f, 2.f), ADSAlpha);
+}
+
+// Tope suave: lineal hasta el 75 % de Max y de ahí se acerca a Max sin pasarlo (pendiente continua).
+static float SoftLimitCm(float D, float Max)
+{
+	if (Max <= 0.f || D <= 0.75f * Max)
+	{
+		return D;
+	}
+	const float Knee = 0.75f * Max, Room = Max - Knee;
+	return Knee + Room * (1.f - FMath::Exp(-(D - Knee) / Room));
+}
+
+void AMW19Character::AddGunKickImpulse()
+{
+	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+	const float Amp = FMath::Lerp(FeelOv(CVarGunKickHip, CurrentFeel.KickRotHip), FeelOv(CVarGunKickADS, CurrentFeel.KickRotADS), ADSAlpha);
+	const float StiffADS = FMath::Lerp(1.f, FMath::Max(CurrentFeel.ADSStiffnessMultiplier, 0.1f), FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f);
+	const float Omega = 2.f * PI * FMath::Max(FeelOv(CVarGunKickFreq, CurrentFeel.ViewmodelRotFreqHz), 0.1f) * StiffADS;
+	float OmegaP, ZetaP;
+	GetVmPosSpring(CurrentFeel, ADSAlpha, StiffADS, OmegaP, ZetaP);
+	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+	// Tabla de dispersión lateral de la ráfaga: un paseo al azar suave, nuevo en cada ráfaga.
+	if (Now - LastSagShotTime > 0.3f || VmKickBurstTable.Num() == 0)
+	{
+		VmKickBurstTable.SetNum(64);
+		float S = FMath::FRandRange(-0.5f, 0.5f);
+		for (float& V : VmKickBurstTable) { S = FMath::Clamp(S * 0.7f + FMath::FRandRange(-0.6f, 0.6f), -1.f, 1.f); V = S; }
+		VmKickBurstShot = 0;
+	}
+	const float Side = VmKickBurstTable[VmKickBurstShot++ % VmKickBurstTable.Num()];
+	// Rotación (yaw, pitch): pitch siempre arriba con algo de variación; yaw de la tabla. Roll al azar.
+	// Cadera: el golpe lo pega la muñeca (el arma gira en la mano derecha) y el brazo/codo lo absorben, así el viewmodel
+	// entero gira menos desde el hombro (cg_hipArmKickScale). En ADS sigue todo en el viewmodel, como antes.
+	const float ArmScale = FMath::Lerp(FMath::Clamp(CVarHipArmKickScale.GetValueOnGameThread(), 0.f, 1.f), 1.f, ADSAlpha);
+	GunKickVel += FVector2D(Side, FMath::FRandRange(0.55f, 1.f)) * Amp * Omega * ArmScale;
+	{
+		const float WK = CVarHipWristKick.GetValueOnGameThread() * (1.f - ADSAlpha);
+		const float WOmega = 2.f * PI * FMath::Max(CVarHipWristFreq.GetValueOnGameThread(), 0.1f);
+		// Arriba siempre; de costado y torcido al azar (MW19, M4 de cadera: el arma se va de costado y la muñeca izquierda rota).
+		if (WK > 0.f) HipWristVel += FVector(Side * CVarHipWristSide.GetValueOnGameThread(), FMath::FRandRange(0.8f, 1.15f), FMath::FRandRange(-1.f, 1.f) * CVarHipWristRoll.GetValueOnGameThread()) * WK * WOmega;
+	}
+	VmKickRollVel += FMath::FRandRange(-1.f, 1.f) * FeelOv(CVarVmKickRoll, CurrentFeel.KickRollHip) * FMath::Lerp(1.f, CurrentFeel.KickRollADSScale, ADSAlpha) * Omega;
+	// Posición (X adelante, Y derecha, Z arriba, espacio de cámara): atrás contra el hombro/ojo y un poco arriba.
+	// Cadera: impulso de velocidad (el resorte arma la curva). ADS: golpe seco, la posición salta de una hacia el ojo
+	// (MW19: el alza llega al máximo en <= 1 cuadro) y el resorte de ADS la devuelve; con tope suave en profundidad.
+	const float Jit = FMath::FRandRange(0.85f, 1.15f);
+	const float BackHip = FeelOv(CVarVmKickBack, CurrentFeel.KickBackHip) * (1.f - ADSAlpha);
+	const float BackADS = FeelOv(CVarVmKickBackADS, CurrentFeel.KickBackADS) * ADSAlpha;
+	VmKickPosVel += FVector(-BackHip * Jit, Side * 0.1f, FeelOv(CVarVmKickUp, CurrentFeel.KickUp)) * OmegaP;
+	if (BackADS > 0.f)
+	{
+		const float MaxADS = FeelOv(CVarVmKickBackADSMax, CurrentFeel.ADSKickBackMaxCm) * ADSAlpha;
+		VmKickPos.X = -SoftLimitCm(FMath::Max(-VmKickPos.X, 0.f) + BackADS * Jit, MaxADS);
+		VmKickPosVel.X = FMath::Max(VmKickPosVel.X, 0.f); // lo que venía yendo hacia el ojo ya lo absorbió el golpe
+	}
+	// MW19 (M4 ADS, video 2026-11-28): en ráfaga la vista sube y el arma se queda atrás, el poste de la mira queda
+	// 0-30 px (1080p) DEBAJO del centro. Cada tiro hunde la mira un poco; al soltar vuelve.
+	ADSSightSagTarget = FMath::Min(ADSSightSagTarget + FeelOv(CVarADSSightSagPerShot, CurrentFeel.ADSSightSagPerShotDeg) * ADSAlpha,
+		FeelOv(CVarADSSightSagMax, CurrentFeel.ADSSightSagMaxDeg));
+	LastSagShotTime = Now;
+}
+
+void AMW19Character::AddViewmodelImpulse(const FVector& PosVelCm, const FVector& RotVelDeg)
+{
+	VmKickPosVel += PosVelCm;
+	GunKickVel += FVector2D(RotVelDeg.Y, RotVelDeg.X);
+	VmKickRollVel += RotVelDeg.Z;
+}
+
+
+// Animaciones de postura de IW: tirarse (prone_drop) y arrastrarse (crawl_in + loop f/l/r). Solo mueven el viewmodel
+// entero (tag_ads -> VmStanceOffset, aplicado en ApplyGunKick) y la cámara (tag_camera -> StanceCamOffset).
+void AMW19Character::UpdateStanceAnims(float DeltaTime)
+{
+	using namespace MW19Stance;
+	const float AnimScale = CVarStanceAnim.GetValueOnGameThread();
+	const UMW19MovementComponent* Move = GetMW19Movement();
+	const bool bProne = AnimScale > 0.f && Move && Move->IsProne();
+	if (bProne && !bStanceWasProne) { StanceDropTime = 0.f; }
+	bStanceWasProne = bProne;
+	StanceDropTime += DeltaTime;
+
+	const FVector LocalVel = GetActorTransform().InverseTransformVectorNoScale(GetVelocity());
+	const float Speed = (float)LocalVel.Size2D();
+	const bool bCrawling = bProne && Speed > 15.f;
+	const float InDur = Duration(CrawlIn);
+	CrawlInTime = FMath::FInterpConstantTo(CrawlInTime, bCrawling ? InDur : 0.f, DeltaTime, 1.f);
+	CrawlLoopW = FMath::FInterpConstantTo(CrawlLoopW, (bCrawling && CrawlInTime >= InDur - KINDA_SMALL_NUMBER) ? 1.f : 0.f, DeltaTime, 4.f);
+	const float ProneSpeed = (Move && Move->ProneSpeed > 1.f) ? Move->ProneSpeed : 150.f;
+	// Hacia atrás el loop de adelante corre al revés.
+	CrawlPhase += DeltaTime * (Speed / ProneSpeed) * (LocalVel.X < -1.f ? -1.f : 1.f);
+
+	FTransform Ads = FTransform::Identity, Cam = FTransform::Identity, A, C;
+	if (StanceDropTime < Duration(Drop))
+	{
+		Sample(Drop, StanceDropTime, false, A, C);
+		Ads = A; Cam = C;
+	}
+	if (CrawlInTime > 0.f || CrawlLoopW > 0.f)
+	{
+		FTransform InA, InC;
+		Sample(CrawlIn, CrawlInTime, false, InA, InC);
+		FTransform Crawl = InA, CrawlCam = InC;
+		if (CrawlLoopW > 0.f)
+		{
+			// Mezcla de los tres loops por dirección (sin loop de atrás: adelante al revés).
+			// Los pesos se suavizan (~0,25 s) y sin velocidad se mantienen: si saltaran de golpe (al frenar o al cambiar de
+			// dirección) el arma saltaba 13-19 cm en un cuadro, porque los loops van a poses muy distintas.
+			if (Speed > 15.f)
+			{
+				const float TF = FMath::Abs((float)LocalVel.X), TL = FMath::Max(-(float)LocalVel.Y, 0.f), TR = FMath::Max((float)LocalVel.Y, 0.f);
+				const FVector Target = FVector(TF, TL, TR) / FMath::Max(TF + TL + TR, KINDA_SMALL_NUMBER);
+				CrawlDirW = FMath::VInterpConstantTo(CrawlDirW, Target, DeltaTime, 4.f);
+			}
+			const float WF = (float)CrawlDirW.X, WL = (float)CrawlDirW.Y, WR = (float)CrawlDirW.Z;
+			const float Sum = FMath::Max(WF + WL + WR, KINDA_SMALL_NUMBER);
+			FTransform FA, FC, LA, LC, RA, RC;
+			Sample(CrawlF, CrawlPhase, true, FA, FC);
+			Sample(CrawlL, CrawlPhase, true, LA, LC);
+			Sample(CrawlR, CrawlPhase, true, RA, RC);
+			FTransform LoopA = Blend(Blend(FA, LA, WL / FMath::Max(WF + WL, KINDA_SMALL_NUMBER)), RA, WR / Sum);
+			FTransform LoopC = Blend(Blend(FC, LC, WL / FMath::Max(WF + WL, KINDA_SMALL_NUMBER)), RC, WR / Sum);
+			const float LS = CVarCrawlLoopScale.GetValueOnGameThread();
+			LoopA = MW19Stance::Scale(LoopA, LS); LoopC = MW19Stance::Scale(LoopC, LS);
+			if (CVarCrawlLoopMode.GetValueOnGameThread() == 1)
+			{
+				Crawl = Compose(InA, MW19Stance::Scale(LoopA, CrawlLoopW));
+				CrawlCam = Compose(InC, MW19Stance::Scale(LoopC, CrawlLoopW));
+			}
+			else
+			{
+				Crawl = Blend(InA, LoopA, CrawlLoopW);
+				CrawlCam = Blend(InC, LoopC, CrawlLoopW);
+			}
+		}
+		// Ajuste del arrastre (crawl_in + loops) medido contra el video, ver cg_crawlTransScale / cg_crawlRotScale.
+		const float TransK = CVarCrawlTransScale.GetValueOnGameThread();
+		const float RotK = CVarCrawlRotScale.GetValueOnGameThread();
+		Crawl = FTransform(FQuat::Slerp(FQuat::Identity, Crawl.GetRotation(), RotK), Crawl.GetLocation() * TransK);
+		CrawlCam.SetLocation(CrawlCam.GetLocation() * TransK);
+		Ads = Compose(Ads, Crawl);
+		Cam = Compose(Cam, CrawlCam);
+	}
+	Ads = MW19Stance::Scale(Ads, FMath::Max(AnimScale, 0.f));
+	Cam = MW19Stance::Scale(Cam, FMath::Max(AnimScale, 0.f));
+
+	// Salto y aterrizaje: animaciones genéricas de MW19 (iw8_vm_default_jump / _land; solo mueven tag_ads).
+	{
+		const bool bFalling = Move && Move->IsFalling();
+		if (bFalling && !bStanceWasFalling && GetVelocity().Z > 100.f) { JumpAnimTime = 0.f; }
+		if (!bFalling && bStanceWasFalling)
+		{
+			LandAnimTime = 0.f;
+			const float FallMs = FMath::Max(-LastStanceFallZ, 0.f) / 100.f;
+			LandAnimScale = FMath::Clamp(FallMs / FMath::Max(CVarLandAnimRefSpeed.GetValueOnGameThread(), 0.1f), 0.f, 1.5f);
+		}
+		bStanceWasFalling = bFalling;
+		if (bFalling) { LastStanceFallZ = (float)GetVelocity().Z; }
+		JumpAnimTime += DeltaTime; LandAnimTime += DeltaTime;
+		const float ADSA = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+		const float AdsW = FMath::Lerp(1.f, FMath::Clamp(CVarJumpAnimAds.GetValueOnGameThread(), 0.f, 1.f), ADSA);
+		if (JumpAnimTime < Duration(JumpC))
+		{
+			Sample(JumpC, JumpAnimTime, false, A, C);
+			Ads = Compose(Ads, MW19Stance::Scale(A, CVarJumpAnim.GetValueOnGameThread() * AdsW));
+		}
+		if (LandAnimTime < Duration(LandC))
+		{
+			Sample(LandC, LandAnimTime, false, A, C);
+			Ads = Compose(Ads, MW19Stance::Scale(A, CVarLandAnim.GetValueOnGameThread() * LandAnimScale * AdsW));
+		}
+	}
+	const float Sign = CVarStanceAdsSign.GetValueOnGameThread() < 0.f ? -1.f : 1.f;
+	VmStanceOffset = Sign < 0.f ? Ads.Inverse() : Ads;
+
+	// Canteo del arma en ADS (video jump-crouch-prone-to-implement.mp4, 61,9-62,5 s): al llegar al ADS el arma gira de a
+	// poco sobre la línea de mira (~0,3° -> 1,65° en 0,3 s, sentido horario) y la cámara queda nivelada. Todas las armas.
+	{
+		const float ADSA = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+		AdsCantTime = ADSA > 0.95f ? AdsCantTime + DeltaTime : FMath::Max(FMath::Min(AdsCantTime, CVarAdsCantTime.GetValueOnGameThread()) - DeltaTime, 0.f);
+		const float CantDur = FMath::Max(CVarAdsCantTime.GetValueOnGameThread(), 0.01f);
+		const float CantW = ADSA * FMath::Lerp(0.2f, 1.f, FMath::SmoothStep(0.f, 1.f, AdsCantTime / CantDur));
+		const float CantDeg = CVarAdsCantDeg.GetValueOnGameThread() * CantW;
+		if (FMath::Abs(CantDeg) > 1e-4f)
+		{
+			VmStanceOffset = Compose(VmStanceOffset, FTransform(FRotator(0.f, 0.f, CantDeg).Quaternion(), FVector::ZeroVector));
+		}
+	}
+
+	// Pose del arma agachado (video jump-crouch-prone-to-implement.mp4, 40-47 s): igual para todas las armas. Sigue a la
+	// transición de la cápsula (0 de pie, 1 agachado) y se apaga en ADS y cuerpo a tierra. Parado no cambia nada.
+	{
+		float CrouchA = 0.f;
+		if (Move && GetCapsuleComponent())
+		{
+			const float Stand = Move->GetStandingCapsuleHalfHeight(), Crouch = Move->GetCrouchedHalfHeight();
+			if (Stand - Crouch > 1.f) CrouchA = FMath::Clamp((Stand - GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight()) / (Stand - Crouch), 0.f, 1.f);
+		}
+		CrouchPoseProneW = FMath::FInterpConstantTo(CrouchPoseProneW, (Move && Move->IsProne()) ? 1.f : 0.f, DeltaTime, 4.f);
+		const float ADSA = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+		const float W = CrouchA * (1.f - CrouchPoseProneW) * (1.f - ADSA);
+		if (W > 0.f)
+		{
+			const FTransform CrouchT(FRotator(CVarCrouchGunPitch.GetValueOnGameThread(), CVarCrouchGunYaw.GetValueOnGameThread(), CVarCrouchGunRoll.GetValueOnGameThread()).Quaternion(),
+				FVector(CVarCrouchGunX.GetValueOnGameThread(), CVarCrouchGunY.GetValueOnGameThread(), CVarCrouchGunZ.GetValueOnGameThread()));
+			VmStanceOffset = Compose(VmStanceOffset, MW19Stance::Scale(CrouchT, W));
+		}
+	}
+	if (FirstPersonCamera) { FirstPersonCamera->StanceCamOffset = Cam; }
+}
+void AMW19Character::ApplyGunKick(float DeltaTime)
+{
+	if (!FirstPersonArmsMesh || DeltaTime <= 0.f)
+	{
+		return;
+	}
+	const float StiffADS = FMath::Lerp(1.f, FMath::Max(CurrentFeel.ADSStiffnessMultiplier, 0.1f), FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f);
+	const float Omega = 2.f * PI * FMath::Max(FeelOv(CVarGunKickFreq, CurrentFeel.ViewmodelRotFreqHz), 0.1f) * StiffADS;
+	const float Zeta = FMath::Clamp(FeelOv(CVarGunKickDamping, CurrentFeel.ViewmodelRotDamping), 0.05f, 2.f);
+	const float ADSAlphaK = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+	float OmegaP, ZetaP;
+	GetVmPosSpring(CurrentFeel, ADSAlphaK, StiffADS, OmegaP, ZetaP);
+	const float DtK = FMath::Min(DeltaTime, 0.033f); // cuadros muy largos: el resorte explícito se vuelve inestable
+	const int32 Steps = FMath::Clamp(FMath::CeilToInt(DtK / 0.004f), 1, 16);
+	const float H = DtK / Steps;
+	for (int32 i = 0; i < Steps; ++i)
+	{
+		GunKickVel += (-GunKickAngle * (Omega * Omega) - GunKickVel * (2.f * Zeta * Omega)) * H;
+		GunKickAngle += GunKickVel * H;
+		VmKickRollVel += (-VmKickRoll * (Omega * Omega) - VmKickRollVel * (2.f * Zeta * Omega)) * H;
+		VmKickRoll += VmKickRollVel * H;
+		VmKickPosVel += (-VmKickPos * (OmegaP * OmegaP) - VmKickPosVel * (2.f * ZetaP * OmegaP)) * H;
+		VmKickPos += VmKickPosVel * H;
+		const float WO = 2.f * PI * FMath::Max(CVarHipWristFreq.GetValueOnGameThread(), 0.1f);
+		const float WZ = FMath::Clamp(CVarHipWristDamping.GetValueOnGameThread(), 0.05f, 2.f);
+		HipWristVel += (-HipWristAngle * (WO * WO) - HipWristVel * (2.f * WZ * WO)) * H;
+		HipWristAngle += HipWristVel * H;
+	}
+	// Tope duro en ADS (por si un impulso de cadera o de AddViewmodelImpulse se suma encima): la mira nunca pasa del
+	// tope hacia el ojo. Fuera de ADS se afloja (x3) para no cortar el golpe de cadera.
+	const float MaxBack = FeelOv(CVarVmKickBackADSMax, CurrentFeel.ADSKickBackMaxCm);
+	if (MaxBack > 0.f && ADSAlphaK > 0.f && VmKickPos.X < -FMath::Lerp(MaxBack * 3.f, MaxBack, ADSAlphaK))
+	{
+		VmKickPos.X = -FMath::Lerp(MaxBack * 3.f, MaxBack, ADSAlphaK);
+		VmKickPosVel.X = FMath::Max(VmKickPosVel.X, 0.f);
+	}
+	UpdateViewmodelBreath(DeltaTime);
+	UpdateStanceAnims(DeltaTime);
+	// El codo absorbe el golpe de cadera; en ADS el retroceso hacia el ojo (varios cm) lo lleva el viewmodel entero,
+	// así que el codo solo toma un 10 % (si no, el objetivo del codo se correría ~20 cm).
+	if (UMW19WeaponAnimInstance* AI = GetArmsAnimInstance()) AI->SetRecoilCompression(-VmKickPos.X * FeelOv(CVarElbowCompressionChar, CurrentFeel.ElbowCompression) * FMath::Lerp(1.f, 0.1f, ADSAlphaK));
+	// Hundimiento de la mira en ADS: el objetivo decae solo y la mira lo sigue con un suavizado corto.
+	const bool bSagFiring = GetWorld() && GetWorld()->GetTimeSeconds() - LastSagShotTime < 0.15f;
+	ADSSightSagTarget *= FMath::Exp(-DeltaTime / (bSagFiring ? 1.5f : FMath::Max(FeelOv(CVarADSSightSagReturn, CurrentFeel.ADSSightSagReturnSec), 0.01f)));
+	ADSSightSag += (ADSSightSagTarget - ADSSightSag) * (1.f - FMath::Exp(-DeltaTime / 0.035f));
+	// Sway quieto en ADS: la vista deriva con el sway idle y el arma gira en contra una fracción de esa deriva filtrada, así la
+	// mira se ve ir en contra de la vista y atrasada. Medido en kastov-m4-sway-ads.mp4 (Docs/GUN_FEEL.md, "Sway quieto en ADS").
+	{
+		const FVector2D IdleOff = WeaponComponent ? WeaponComponent->GetIdleSwayOffset() : FVector2D::ZeroVector;
+		const float Tau = FeelOv(CVarIdleSwayGunLag, CurrentFeel.IdleSwayGunLagSec);
+		IdleSwayGunLP = Tau > KINDA_SMALL_NUMBER ? IdleSwayGunLP + (IdleOff - IdleSwayGunLP) * (1.f - FMath::Exp(-DeltaTime / Tau)) : IdleOff;
+		IdleSwayGunCounter = -IdleSwayGunLP * FVector2D(FeelOv(CVarIdleSwayGunLagScale, CurrentFeel.IdleSwayGunLagScale), FeelOv(CVarIdleSwayGunLagScaleY, CurrentFeel.IdleSwayGunLagScaleY));
+	}
+	if (GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
+		&& VmBreathPos.IsNearlyZero(1e-4f) && VmBreathRot.IsNearlyZero(1e-4f) && IdleSwayGunCounter.IsNearlyZero(1e-5f) && VmStanceOffset.Equals(FTransform::Identity, 1e-4f)
+		&& HipWristAngle.IsNearlyZero(1e-4f))
+	{
+		return;
+	}
+	FTransform Rel = FirstPersonArmsMesh->GetRelativeTransform();
+	// Fulcro en espacio de cámara (los brazos cuelgan de la cámara).
+	FVector Shoulder = ParseVmVec(CVarVmPivot.GetValueOnGameThread());
+	for (const TCHAR* B : { TEXT("j_shoulder_ri"), TEXT("j_clavicle_ri") })
+	{
+		if (FirstPersonArmsMesh->GetBoneIndex(B) != INDEX_NONE)
+		{
+			Shoulder = Rel.TransformPosition(FirstPersonArmsMesh->GetSocketTransform(B, RTS_Component).GetLocation());
+			break;
+		}
+	}
+	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+	FVector Pivot = Shoulder;
+	if (ADSAlpha > 0.f && CurrentWeapon && FirstPersonCamera)
+	{
+		const FVector Focus = FirstPersonCamera->GetComponentTransform().InverseTransformPosition(CurrentWeapon->GetAimFocusTransform().GetLocation());
+		Pivot = FMath::Lerp(Shoulder, Focus, ADSAlpha * FMath::Clamp(CVarVmPivotADSFocus.GetValueOnGameThread(), 0.f, 1.f));
+	}
+	// Cadera: golpe de la muñeca (HipWristAngle). Gira el viewmodel entero (brazos, manos y arma son una sola malla, así las
+	// manos nunca se despegan del arma) alrededor de la muñeca derecha: el arma pega el sacudón ahí y el antebrazo/codo
+	// acompañan; el giro desde el hombro (QK) es la parte del brazo, reducida en cadera (cg_hipArmKickScale).
+	if (!HipWristAngle.IsNearlyZero(1e-4f) && FirstPersonArmsMesh->GetBoneIndex(TEXT("j_wrist_ri")) != INDEX_NONE)
+	{
+		const FName WristPivot = (CVarHipWristPivotLeft.GetValueOnGameThread() != 0 && FirstPersonArmsMesh->GetBoneIndex(TEXT("j_wrist_le")) != INDEX_NONE) ? FName(TEXT("j_wrist_le")) : FName(TEXT("j_wrist_ri"));
+		const FVector Wrist = Rel.TransformPosition(FirstPersonArmsMesh->GetSocketTransform(WristPivot, RTS_Component).GetLocation());
+		const FQuat QW = FRotator(HipWristAngle.Y, HipWristAngle.X, HipWristAngle.Z).Quaternion();
+		Rel.SetLocation(Wrist + QW.RotateVector(Rel.GetLocation() - Wrist));
+		Rel.SetRotation(QW * Rel.GetRotation());
+	}
+	// Kick + respiración alrededor del fulcro; el hundimiento de la mira (ADS) gira alrededor del ojo como antes.
+	const FQuat QK = FRotator(GunKickAngle.Y + VmBreathRot.Pitch, GunKickAngle.X + VmBreathRot.Yaw, VmKickRoll + VmBreathRot.Roll).Quaternion();
+	Rel.SetLocation(Pivot + QK.RotateVector(Rel.GetLocation() - Pivot) + VmKickPos + VmBreathPos);
+	Rel.SetRotation(QK * Rel.GetRotation());
+	if (FMath::Abs(ADSSightSag) > 1e-5f)
+	{
+		const FQuat QS = FRotator(-ADSSightSag, -ADSSightSag * 0.6f, 0.f).Quaternion();
+		Rel.SetLocation(QS.RotateVector(Rel.GetLocation()));
+		Rel.SetRotation(QS * Rel.GetRotation());
+	}
+	if (!VmStanceOffset.Equals(FTransform::Identity, 1e-4f))
+	{
+		// Animaciones de postura de IW (tag_ads): el viewmodel entero respecto del ojo.
+		Rel.SetLocation(VmStanceOffset.GetRotation().RotateVector(Rel.GetLocation()) + VmStanceOffset.GetLocation());
+		Rel.SetRotation(VmStanceOffset.GetRotation() * Rel.GetRotation());
+	}
+	if (!IdleSwayGunCounter.IsNearlyZero(1e-5f))
+	{
+		// Alrededor del ojo, como el hundimiento: la mira se corre en pantalla lo mismo que el ángulo.
+		const FQuat QI = FRotator(IdleSwayGunCounter.Y, IdleSwayGunCounter.X, 0.f).Quaternion();
+		Rel.SetLocation(QI.RotateVector(Rel.GetLocation()));
+		Rel.SetRotation(QI * Rel.GetRotation());
+	}
+	FirstPersonArmsMesh->SetRelativeTransform(Rel);
+}
+
+// Respiración y micro-sway orgánico: ruido de Perlin de baja frecuencia sobre la cadena del hombro (gira el viewmodel
+// alrededor del hombro, no lo traslada en bloque), más fuerte en reposo y que en ADS baja a la escala del ADS.
+static TAutoConsoleVariable<float> CVarVmBreath(TEXT("cg_vmBreath"), 1.f, TEXT("Escala de la respiración / micro-sway del arma (0 = apagado)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmBreathDeg(TEXT("cg_vmBreathDeg"), -1.f, TEXT("Amplitud (grados) de la respiración en cadera."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmBreathADS(TEXT("cg_vmBreathADS"), -1.f, TEXT("Respiración en ADS respecto de cadera."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVmBreathRate(TEXT("cg_vmBreathRate"), -1.f, TEXT("Ciclos por segundo de la respiración (15/min = 0,25)."), ECVF_Default);
+
+void AMW19Character::UpdateViewmodelBreath(float DeltaTime)
+{
+	const float Scale = CVarVmBreath.GetValueOnGameThread();
+	if (Scale <= 0.f)
+	{
+		VmBreathPos = FVector::ZeroVector; VmBreathRot = FRotator::ZeroRotator;
+		return;
+	}
+	VmBreathTime += DeltaTime;
+	const float T = VmBreathTime;
+	const float Rate = FMath::Max(FeelOv(CVarVmBreathRate, CurrentFeel.BreathRate), 0.01f);
+	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+	// Moviéndose, el bob de la caminata ya mueve el arma: la respiración se nota sobre todo quieto.
+	const float Speed = GetVelocity().Size2D();
+	const float Still = FMath::GetMappedRangeValueClamped(FVector2f(0.f, 300.f), FVector2f(1.f, 0.4f), Speed);
+	const float A = FeelOv(CVarVmBreathDeg, CurrentFeel.BreathDeg) * Scale * Still * FMath::Lerp(1.f, FeelOv(CVarVmBreathADS, CurrentFeel.BreathADSScale), ADSAlpha);
+	// Respiración: el pecho sube y baja (pitch + un poco de Z) con un ritmo casi periódico; encima ruido de Perlin lento
+	// (deriva del pulso y del brazo) distinto por eje.
+	const float Breath = FMath::Sin(2.f * PI * Rate * T + 0.6f * FMath::PerlinNoise1D(T * 0.13f));
+	const float NP = FMath::PerlinNoise1D(T * 0.55f + 11.3f);
+	const float NY = FMath::PerlinNoise1D(T * 0.47f + 37.1f);
+	const float NR = FMath::PerlinNoise1D(T * 0.39f + 71.7f);
+	// Latido: un pulso chiquito ~1,2 Hz.
+	const float Beat = FMath::Pow(FMath::Max(FMath::Sin(2.f * PI * 1.2f * T), 0.f), 8.f);
+	VmBreathRot = FRotator((Breath * 0.6f + NP * 0.8f + Beat * 0.15f) * A, NY * A, NR * A * 1.5f);
+	VmBreathPos = FVector(0.f, 0.f, Breath * 0.08f * A / FMath::Max(FeelOv(CVarVmBreathDeg, CurrentFeel.BreathDeg), 0.01f));
+}
+
+bool AMW19Character::CanJumpInternal_Implementation() const
+{
+	// Salto para cancelar el slide: el motor no deja saltar agachado, pero acá la cápsula todavía se está parando.
+	if (bSlideCancelJump)
+	{
+		return JumpIsAllowedInternal();
+	}
+	return Super::CanJumpInternal_Implementation();
+}
+
+static TAutoConsoleVariable<int32> CVarSlideGesture(TEXT("cg_slideGesture"), 1,
+	TEXT("1 = gestos de slide de IW (iw9_vm_gesture_slide_*): brazo izquierdo por la capa del ABP (cg_addGestureLayer) y el arma con el tag_weapon del clip _rhand."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideGestureLeft(TEXT("cg_slideGestureLeft"), 0.f,
+	TEXT("Peso del brazo izquierdo del clip iw9 en la entrada del slide. 0 = la mano sigue en el guardamanos, como en el video de MW19 (el clip la aleja 47-70 cm del agarre)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideGestureWeapon(TEXT("cg_slideGestureWeapon"), 1.f,
+	TEXT("Cuanto del movimiento del arma del clip _rhand se aplica durante el slide (0 = el arma no se mueve)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideOutStart(TEXT("cg_slideOutStart"), 0.75f,
+	TEXT("Segundos de slide en que el arma empieza a volver (MW19: 0,74-0,78 s, antes de que termine el movimiento)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideOutTime(TEXT("cg_slideOutTime"), 0.3f,
+	TEXT("Segundos que tarda el arma en volver en la salida normal (MW19 ~0,3 s)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideCancelTime(TEXT("cg_slideCancelTime"), 0.17f,
+	TEXT("Segundos que tarda el arma en volver al cancelar el slide (MW19 0,13-0,23 s)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideInRate(TEXT("cg_slideInRate"), 1.8f,
+	TEXT("Velocidad del clip iw9 de entrada. A 1 la pose llega a los ~0,5 s; en MW19 en 0,1-0,25 s."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideInDip(TEXT("cg_slideInDip"), 1.f,
+	TEXT("Cuanto de la caida de 17 cm del clip iw9 de entrada se aplica. Menos de 1 deja ver la culata cruzando la camara al pasar del sprint de keeper."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideFireExit(TEXT("cg_slideFireExit"), 0.15f,
+	TEXT("Segundos en que el arma pasa de la pose del slide a la de cadera al disparar."), ECVF_Default);
+
+bool AMW19Character::IsSlideFireBlocked() const
+{
+	const UMW19MovementComponent* Move = Cast<UMW19MovementComponent>(GetCharacterMovement());
+	// Solo la cadera: apuntando durante el slide se dispara como siempre.
+	if (FirstPersonCamera && FirstPersonCamera->GetADSAlpha() >= 0.5f) return false;
+	return Move && Move->GetMovementState() == EMW19MovementState::Sliding && SlideElapsed < CVarSlideFireTime.GetValueOnGameThread();
+}
+
+// Clip del gesto por fase: 1 = entrada, 2 = loop, 3 = salida.
+static UAnimSequence* LoadGestureClip(int32 Phase, bool bRight)
+{
+	static const TCHAR* Names[] = { TEXT(""), TEXT("iw9_vm_gesture_slide_in"), TEXT("iw9_vm_gesture_slide_loop"), TEXT("iw9_vm_gesture_slide_out") };
+	if (Phase < 1 || Phase > 3) return nullptr;
+	const FString Name = FString(Names[Phase]) + (bRight ? TEXT("_rhand") : TEXT(""));
+	return LoadObject<UAnimSequence>(nullptr, *FString::Printf(TEXT("/Game/_main/placeholder/anim/gesture/%s.%s"), *Name, *Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
+}
+
+void AMW19Character::UpdateSlideAnimation()
+{
+	SlidePoseWeight = 0.f;
+	UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+	UMW19MovementComponent* Move = GetMW19Movement();
+	SlideWeaponDelta = FTransform::Identity;
+	if (!AnimInst || !Move || !GetWorld())
+	{
+		return;
+	}
+	if (SlideGestureClips.Num() < 7)
+	{
+		SlideGestureClips.SetNum(7);
+		for (int32 P = 1; P <= 3; ++P) { SlideGestureClips[P] = LoadGestureClip(P, false); SlideGestureClips[P + 3] = LoadGestureClip(P, true); }
+	}
+	// Paso recortado a 1/30 s: un cuadro lento (la primera vez que se carga una zona del mapa: 100-240 ms) hacía la
+	// entrada del gesto de golpe (medido: 15-25 cm en un cuadro al empezar el slide, solo la primera vez en la sesión).
+	const float Dt = FMath::Min(GetWorld()->GetDeltaSeconds(), 1.f / 30.f);
+	const bool bSliding = CVarSlideGesture.GetValueOnGameThread() != 0 && Move->GetMovementState() == EMW19MovementState::Sliding;
+	AnimInst->bSlideActive = Move->GetMovementState() == EMW19MovementState::Sliding;
+
+	// Fases: entrada (clip de 0.73 s) -> loop -> salida (clip de 0.8 s comprimido a cg_slideOutTime). Como en MW19 el arma
+	// empieza a volver a los cg_slideOutStart s, antes de que termine el movimiento; cancelado (salto, sprint o agacharse)
+	// vuelve en cg_slideCancelTime. Los tiempos los marca el clip _rhand (el del brazo izquierdo es un poco más corto).
+	const bool bNewSlide = bSliding && !bWasSlidingAnim;
+	const bool bCancelled = !bSliding && bWasSlidingAnim && SlideElapsed < 0.95f;
+	bWasSlidingAnim = bSliding;
+	if (bNewSlide) { SlidePhase = 1; SlidePhaseTime = 0.f; bSlideFired = false; SlideFireBlend = 0.f; }
+	else if ((SlidePhase == 1 || SlidePhase == 2) && (!bSliding || SlideElapsed >= CVarSlideOutStart.GetValueOnGameThread()))
+	{
+		SlidePhase = 3; SlidePhaseTime = 0.f;
+		SlideOutDur = FMath::Max((bCancelled ? CVarSlideCancelTime : CVarSlideOutTime).GetValueOnGameThread(), 0.05f);
+	}
+	else if (SlidePhase == 3)
+	{
+		if (bCancelled) // cancelado cuando el arma ya estaba volviendo: apura lo que falta
+		{
+			const float NewDur = FMath::Max(CVarSlideCancelTime.GetValueOnGameThread(), 0.05f);
+			SlideOutDur = FMath::Min(SlideOutDur, NewDur);
+		}
+		const UAnimSequence* OutClip = SlideGestureClips[6].Get();
+		SlidePhaseTime += Dt * (OutClip ? OutClip->GetPlayLength() / SlideOutDur : 1.f);
+	}
+	else if (SlidePhase != 0)
+	{
+		SlidePhaseTime += Dt * (SlidePhase == 1 ? FMath::Max(CVarSlideInRate.GetValueOnGameThread(), 0.1f) : 1.f);
+	}
+	auto PhaseClip = [this](bool bRight) -> UAnimSequence*
+	{
+		const int32 i = SlidePhase + (bRight ? 3 : 0);
+		return SlidePhase != 0 && SlideGestureClips.IsValidIndex(i) ? SlideGestureClips[i].Get() : nullptr;
+	};
+	UAnimSequence* Right = PhaseClip(true);
+	if (SlidePhase == 1 && Right && SlidePhaseTime >= Right->GetPlayLength())
+	{
+		SlidePhase = 2; SlidePhaseTime = 0.f; Right = PhaseClip(true);
+	}
+	if (SlidePhase == 2 && Right && Right->GetPlayLength() > 0.f)
+	{
+		SlidePhaseTime = FMath::Fmod(SlidePhaseTime, Right->GetPlayLength());
+	}
+	if (SlidePhase == 3 && Right && SlidePhaseTime >= Right->GetPlayLength())
+	{
+		SlidePhase = 0; Right = nullptr;
+	}
+	UAnimSequence* Left = PhaseClip(false);
+	if (SlidePhase == 0 || !Left || !Right)
+	{
+		SlideClipDelta = FTransform::Identity; SlideBlendPhase = 0;
+		bSlideFired = false; SlideFireBlend = 0.f;
+		AnimInst->SetGesture(nullptr, 0.f, 0.f);
+		return;
+	}
+
+	// Peso del clip del arma y de la pose/brazo izquierdo. La salida normal reproduce el clip entero (termina en cero).
+	float ClipWeight = 1.f, PoseWeight = 1.f;
+	if (SlidePhase == 1) ClipWeight = PoseWeight = FMath::SmoothStep(0.f, 0.15f * FMath::Max(CVarSlideInRate.GetValueOnGameThread(), 0.1f), SlidePhaseTime); // 0.15 s reales para que no salte desde el sprint
+	else if (SlidePhase == 3) ClipWeight = PoseWeight = 1.f - FMath::SmoothStep(0.f, Right->GetPlayLength(), SlidePhaseTime);
+	// Apuntando durante el slide el arma sube derecha a la mira (MW19): el gesto se apaga con el ADS. Disparando desde la
+	// cadera también se apaga, en cg_slideFireExit segundos, y no vuelve hasta el próximo slide.
+	if (bSlideFired) SlideFireBlend = FMath::Min(SlideFireBlend + Dt / FMath::Max(CVarSlideFireExit.GetValueOnGameThread(), 0.01f), 1.f);
+	const float Keep = (1.f - (FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f)) * (1.f - FMath::SmoothStep(0.f, 1.f, SlideFireBlend));
+	ClipWeight *= Keep;
+	PoseWeight *= Keep;
+
+	// Brazo izquierdo: sigue el clip mientras suelta el arma en la entrada (cuadros 0-14) y vuelve al IK del guardamanos
+	// cuando el clip la trae de vuelta (en loop y salida la muñeca de IW queda en el arma, pero con el agarre de su rifle:
+	// en la M4 quedaba la mano abierta al costado; en el video de MW19 agarra el guardamanos).
+	const float LeftWeight = SlidePhase == 1 ? PoseWeight * (1.f - FMath::SmoothStep(0.4f, 0.6f, SlidePhaseTime)) : 0.f;
+	AnimInst->SetGesture(Left, FMath::Min(SlidePhaseTime, Left->GetPlayLength()), LeftWeight * FMath::Clamp(CVarSlideGestureLeft.GetValueOnGameThread(), 0.f, 1.f));
+	SlidePoseWeight = PoseWeight;
+
+	// Arma: el clip _rhand trae en tag_weapon el movimiento respecto de la pose quieta (traslación en cm y rotación;
+	// cero/identidad = sin cambio, como termina la salida). Se aplica a todo el viewmodel en ApplySlideWeaponDelta.
+	USkeleton* Skel = Right->GetSkeleton();
+	const int32 Bone = Skel ? Skel->GetReferenceSkeleton().FindBoneIndex(TEXT("tag_weapon")) : INDEX_NONE;
+	if (Bone == INDEX_NONE)
+	{
+		return;
+	}
+	FTransform Raw;
+	Right->GetBoneTransform(Raw, FSkeletonPoseBoneIndex(Bone), FMath::Min(SlidePhaseTime, Right->GetPlayLength()), true);
+	FVector Move3 = Raw.GetTranslation();
+	if (SlidePhase == 1 && Move3.Z < 0.f) // la caída del clip de entrada sacaba el arma de la pantalla ~0,17 s
+	{
+		const float Dip = FMath::Clamp(CVarSlideInDip.GetValueOnGameThread(), 0.f, 1.f);
+		Move3.Z *= FMath::Lerp(Dip, 1.f, FMath::SmoothStep(0.35f, 0.6f, SlidePhaseTime));
+	}
+	FTransform Delta(Raw.GetRotation().GetNormalized(), Move3);
+	// La salida no arranca donde está el loop: mezcla corta al cambiar de fase.
+	if (SlidePhase != SlideBlendPhase)
+	{
+		SlideBlendFrom = SlideClipDelta;
+		SlideBlendTime = SlideBlendPhase == 0 ? 99.f : 0.f;
+		SlideBlendPhase = SlidePhase;
+	}
+	if (SlideBlendTime < 0.15f)
+	{
+		SlideBlendTime += Dt;
+		FTransform From = SlideBlendFrom;
+		From.BlendWith(Delta, FMath::SmoothStep(0.f, 0.15f, SlideBlendTime));
+		Delta = From;
+	}
+	SlideClipDelta = Delta;
+	Delta.BlendWith(FTransform::Identity, 1.f - FMath::Clamp(ClipWeight * CVarSlideGestureWeapon.GetValueOnGameThread(), 0.f, 1.f));
+	SlideWeaponDelta = Delta;
+	if (CVarPickupDebug.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[SLIDEGEST] fase %d t=%.2f peso %.2f delta T=%s R=%s"), SlidePhase, SlidePhaseTime, ClipWeight,
+			*Delta.GetTranslation().ToCompactString(), *Delta.Rotator().ToCompactString());
+	}
+}
+
+static TAutoConsoleVariable<FString> CVarSlidePoseRot(TEXT("cg_slidePoseRot"), TEXT("-1 2 -12"), // contra el video 00-10-11 6,0 s (M4): alza ~(752,885) y guion ~(862,650) a 1080p; keeper (781,877) y (863,640)
+	TEXT("Correccion fija del giro del arma durante el slide, encima del clip iw9: grados \"pitch yaw roll\" en espacio de camara, alrededor de tag_weapon."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarSlidePoseOffset(TEXT("cg_slidePoseOffset"), TEXT("0 -6.7 -0.5"),
+	TEXT("Correccion fija del corrimiento del arma durante el slide, cm \"adelante derecha arriba\" en espacio de camara."), ECVF_Default);
+static FVector ParseSlideVec(const FString& S) { TArray<FString> P; S.Replace(TEXT("_"), TEXT(" ")).ParseIntoArrayWS(P); FVector V = FVector::ZeroVector; for (int32 i = 0; i < FMath::Min(P.Num(), 3); ++i) V[i] = FCString::Atof(*P[i]); return V; }
+
+void AMW19Character::ApplySlideWeaponDelta()
+{
+	if (!FirstPersonArmsMesh || FirstPersonArmsMesh->GetBoneIndex(TEXT("tag_weapon")) == INDEX_NONE)
+	{
+		return;
+	}
+	// Movimiento del clip: giro y corrimiento de tag_weapon en los ejes de tag_torso, como cuerpo rígido (los dos brazos
+	// van con el arma). En espacio del componente p' = P + Q (p - P) + T, y se compone con la malla.
+	if (!SlideWeaponDelta.Equals(FTransform::Identity, 1e-4))
+	{
+		const FVector P = FirstPersonArmsMesh->GetSocketTransform(TEXT("tag_weapon"), RTS_Component).GetLocation();
+		const FQuat Torso = FirstPersonArmsMesh->GetSocketTransform(TEXT("tag_torso"), RTS_Component).GetRotation();
+		const FQuat Q = Torso * SlideWeaponDelta.GetRotation() * Torso.Inverse();
+		const FVector T = Torso.RotateVector(SlideWeaponDelta.GetTranslation());
+		FirstPersonArmsMesh->SetRelativeTransform(FTransform(Q, P + T - Q.RotateVector(P)) * FirstPersonArmsMesh->GetRelativeTransform());
+	}
+	// Corrección fija contra el video, con el peso del gesto.
+	if (SlidePoseWeight > 0.f)
+	{
+		const FVector R = ParseSlideVec(CVarSlidePoseRot.GetValueOnGameThread()) * SlidePoseWeight;
+		const FVector O = ParseSlideVec(CVarSlidePoseOffset.GetValueOnGameThread()) * SlidePoseWeight;
+		if (!R.IsNearlyZero() || !O.IsNearlyZero())
+		{
+			const FTransform M = FirstPersonArmsMesh->GetRelativeTransform();
+			const FVector P = M.TransformPosition(FirstPersonArmsMesh->GetSocketTransform(TEXT("tag_weapon"), RTS_Component).GetLocation());
+			const FQuat Q = FRotator(R.X, R.Y, R.Z).Quaternion();
+			FTransform N = M;
+			N.SetLocation(P + Q.RotateVector(M.GetLocation() - P) + O);
+			N.SetRotation(Q * M.GetRotation());
+			FirstPersonArmsMesh->SetRelativeTransform(N);
+		}
+	}
+}
+
+// ---------------- Inercia del viewmodel en los cambios de pose del slide ----------------
+// Al empezar/terminar el gesto de slide los brazos cambian de pose de golpe (sprint -> quieto -> sprint). Se guarda
+// la diferencia con el cuadro anterior y se desvanece en cg_viewmodelInertiaTime segundos (como la inercialización de
+// animaciones): sin saltos de la mano ni del arma (medido antes: 32-48 cm en un cuadro).
+static TAutoConsoleVariable<float> CVarViewmodelInertiaTime(TEXT("cg_viewmodelInertiaTime"), 0.f,
+	TEXT("Segundos en que se desvanece el salto de pose del viewmodel al entrar/salir del slide. 0 = sin suavizar."), ECVF_Default);
+
+void AMW19Character::ApplyViewmodelInertia(float DeltaTime)
+{
+	if (!FirstPersonArmsMesh)
+	{
+		return;
+	}
+	const bool bGestureOn = SlidePoseWeight > 0.f;
+	const FTransform Cur = FirstPersonArmsMesh->GetRelativeTransform();
+	const float Dur = CVarViewmodelInertiaTime.GetValueOnGameThread();
+	if (bHasLastFinalArms && Dur > 0.f && (SlidePhase != InertiaLastPhase || bGestureOn != bInertiaLastGestureOn))
+	{
+		// Offset tal que Last = Offset * Cur (lo que se saltó este cuadro), sumado a lo que quedaba del anterior.
+		InertiaOffset = LastFinalArmsRel * Cur.Inverse();
+		InertiaTime = 0.f;
+	}
+	InertiaLastPhase = SlidePhase;
+	bInertiaLastGestureOn = bGestureOn;
+	FTransform Final = Cur;
+	if (InertiaTime < Dur)
+	{
+		InertiaTime += DeltaTime;
+		const float A = FMath::SmoothStep(0.f, 1.f, FMath::Clamp(InertiaTime / Dur, 0.f, 1.f));
+		FTransform Off = InertiaOffset;
+		Off.BlendWith(FTransform::Identity, A);
+		Final = Off * Cur;
+		FirstPersonArmsMesh->SetRelativeTransform(Final);
+	}
+	LastFinalArmsRel = Final;
+	bHasLastFinalArms = true;
+}
+
+FVector2D AMW19Character::StepShotKicks(float DeltaTime)
+{
+	FVector2D Step = FVector2D::ZeroVector;
+	for (int32 i = ShotKicks.Num() - 1; i >= 0; --i)
+	{
+		FShotKick& K = ShotKicks[i];
+		K.Elapsed += DeltaTime;
+		const float U = FMath::Clamp(K.Elapsed / FMath::Max(K.Duration, 0.001f), 0.f, 1.f);
+		// Parejo (velocidad constante: los tramos solapados dan una subida continua) + algo de golpe al inicio.
+		const float F = (1.f - K.Punch) * U + K.Punch * (1.f - FMath::Pow(1.f - U, 3.f));
+		const FVector2D Target = K.Total * F;
+		Step += Target - K.Applied;
+		K.Applied = Target;
+		if (U >= 1.f) ShotKicks.RemoveAtSwap(i);
+	}
+	return Step;
+}
+
+// Sensación de disparo del arma equipada: al cambiar de arma los resortes no saltan, los parámetros van hacia los del
+// arma nueva con una constante de tiempo cg_feelBlendTime (todos los float de FWeaponFeelStats, por reflexión).
+static TAutoConsoleVariable<float> CVarFeelBlendTime(TEXT("cg_feelBlendTime"), 0.25f, TEXT("Segundos (constante de tiempo) en que la sensación de disparo pasa a la del arma nueva."), ECVF_Default);
+
+void AMW19Character::UpdateWeaponFeel(float DeltaTime)
+{
+	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	const FWeaponFeelStats Target = FeelPresetOverride.IsSet() ? FeelPresetOverride.GetValue() : (Data ? Data->Feel : FWeaponFeelStats());
+	const float Tau = CVarFeelBlendTime.GetValueOnGameThread();
+	const float A = (!bFeelInitialized || Tau <= 0.f) ? 1.f : 1.f - FMath::Exp(-FMath::Min(DeltaTime, 0.033f) / Tau);
+	bFeelInitialized = true;
+	for (TFieldIterator<FFloatProperty> It(FWeaponFeelStats::StaticStruct()); It; ++It)
+	{
+		float* Cur = It->ContainerPtrToValuePtr<float>(&CurrentFeel);
+		const float* Tgt = It->ContainerPtrToValuePtr<float>(&Target);
+		*Cur += (*Tgt - *Cur) * A;
+	}
+	if (FirstPersonCamera)
+	{
+		FirstPersonCamera->Feel = CurrentFeel;
+	}
+}
+
+// cg_feelDump: escribe en el log [FEELDUMP] los valores de sensación que se están usando ahora (mezcla incluida).
+static FAutoConsoleCommandWithWorldAndArgs GFeelDumpCommand(
+	TEXT("cg_feelDump"),
+	TEXT("Escribe en el log los valores de FWeaponFeelStats que usa ahora el personaje local (durante un cambio de arma, los mezclados)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World) return;
+		for (TActorIterator<AMW19Character> It(World); It; ++It)
+		{
+			if (!It->IsLocallyControlled()) continue;
+			FString Text;
+			for (TFieldIterator<FFloatProperty> P(FWeaponFeelStats::StaticStruct()); P; ++P)
+			{
+				Text += FString::Printf(TEXT("%s=%.4g "), *P->GetName(), *P->ContainerPtrToValuePtr<float>(&It->CurrentFeel));
+			}
+			UE_LOG(LogKeeper, Display, TEXT("[FEELDUMP] %s"), *Text);
+		}
+	}));
+
+// cg_feelPreset smg|ar|sniper|off: prueba los presets de referencia sobre el arma equipada (no toca el Data Asset).
+static FAutoConsoleCommandWithWorldAndArgs GFeelPresetCommand(
+	TEXT("cg_feelPreset"),
+	TEXT("Prueba un preset de sensación de disparo sobre el arma actual: smg, ar, sniper u off (vuelve al Data Asset)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() == 0) return;
+		for (TActorIterator<AMW19Character> It(World); It; ++It)
+		{
+			if (!It->IsLocallyControlled()) continue;
+			const FString P = Args[0].ToLower();
+			if (P == TEXT("off")) { It->FeelPresetOverride.Reset(); }
+			else
+			{
+				FWeaponFeelStats F; // AR = valores por defecto (M4 calibrada)
+				if (P == TEXT("smg"))
+				{
+					F.ViewmodelPosFreqHz = 9.f; F.ViewmodelRotFreqHz = 11.f; F.KickBackHip = 0.8f; F.KickBackADS = 3.f; F.ViewmodelPosFreqHzADS = 3.f;
+					F.KickRotHip = 1.1f; F.KickRotADS = 0.6f; F.KickRollHip = 1.6f; F.CameraKickPitch = 0.25f; F.CameraKickYaw = 0.4f;
+					F.SwayFreqHz = 4.5f; F.SwayDamping = 0.6f; F.BreathDeg = 0.2f; F.AimKickPunch = 0.25f;
+				}
+				else if (P == TEXT("sniper"))
+				{
+					F.ViewmodelPosFreqHz = 5.f; F.ViewmodelPosDamping = 0.8f; F.ViewmodelRotFreqHz = 6.f; F.ViewmodelRotDamping = 0.8f;
+					F.KickBackHip = 3.f; F.KickBackADS = 5.f; F.ViewmodelPosFreqHzADS = 1.8f; F.KickUp = 0.4f; F.KickRotHip = 4.f; F.KickRotADS = 2.5f; F.KickRollHip = 2.f;
+					F.CameraKickPitch = 1.2f; F.CameraKickYaw = 0.3f; F.CameraKickFreqHz = 7.f; F.CameraKickDamping = 0.9f;
+					F.SwayFreqHz = 2.5f; F.SwayDamping = 0.5f; F.BreathDeg = 0.35f; F.BreathADSScale = 0.5f;
+					F.AimKickSpread = 0.5f; F.AimKickPunch = 0.7f; F.ADSStiffnessMultiplier = 1.2f; F.FireAnimADSLock = 0.f;
+					// Sin calibrar contra video: kick más lento y parejo, poste que se hunde más y tarda más en volver.
+					F.AimKickSpring = 0.5f; F.AimKickSpringJitter = 0.06f; F.AimKickMinTimeSec = 0.1f;
+					F.ADSSightSagPerShotDeg = 0.08f; F.ADSSightSagMaxDeg = 0.35f; F.ADSSightSagReturnSec = 0.25f;
+				}
+				It->FeelPresetOverride = F;
+			}
+			UE_LOG(LogKeeper, Display, TEXT("[FEEL] preset %s"), *P);
+		}
+	}));
+
+// Ghost (2026-11-29): en ADS, moviéndose de costado, el poste delantero se iba hasta ~18 px del centro (medido a 1080p
+// con cg_autoTest sight); el alza trasera estaba bien. Límite suave: el viewmodel gira alrededor del ALZA lo justo para
+// que el poste no pase de cg_adsFrontPostMaxPx (la trasera sigue libre). Va al final, después de resortes e inercia.
+// 2026-12-01 (M4-Kastov-ADS-Sway-8dir.mp4, poste y anillo seguidos por separado): en MW19 el poste casi no se mueve
+// (±2 px, oscila 1-7) y es el anillo trasero el que se corre (~15 px de costado) y se balancea alrededor de él. Con 10 px
+// el poste de keeper se iba ±8 y alza y poste se movían juntos (sin desfase). Con 2 px: poste ±1,8 y anillo-poste -15,4
+// de costado (video -14,9); el alza conserva su calibración (sway_calib igual). Scripts/video/sight_gap_*. Por arma
+// (Feel.ADSFrontPostMaxPx): M4 2, Kastov 10 (su poste ya se mueve poco y con 2 perdía balanceo calibrado).
+static TAutoConsoleVariable<float> CVarAdsFrontPostMaxPx(TEXT("cg_adsFrontPostMaxPx"), -1.f,
+	TEXT("ADS: máximo que el poste de la mira (tag_weapon_focus) se aleja del centro, en px a 1080p. 0 = sin límite; -1 = el del arma (Feel.ADSFrontPostMaxPx)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsFrontPostMaxPxFire(TEXT("cg_adsFrontPostMaxPxFire"), 10.f,
+	TEXT("ADS disparando: límite del poste mientras dura la ráfaga (el hundimiento lo despega ~10 px, como MW19)."), ECVF_Default);
+
+void AMW19Character::ClampADSFrontPost()
+{
+	// Disparando, el poste se despega del centro con el hundimiento (~10 px, como MW19): el límite vuelve a
+	// cg_adsFrontPostMaxPxFire y se cierra de a poco (0,4 s) después del último tiro.
+	const float SinceShot = GetWorld() ? (float)(GetWorld()->GetTimeSeconds() - LastSagShotTime) : 100.f;
+	const float FireW = FMath::Clamp(1.f - (SinceShot - 0.1f) / 0.4f, 0.f, 1.f);
+	const float MaxPx = FMath::Lerp(FeelOv(CVarAdsFrontPostMaxPx, CurrentFeel.ADSFrontPostMaxPx), CVarAdsFrontPostMaxPxFire.GetValueOnGameThread(), FMath::SmoothStep(0.f, 1.f, FireW));
+	if (MaxPx <= 0.f || !FirstPersonCamera || !FirstPersonArmsMesh || !CurrentWeapon) return;
+	const float ADSAlpha = FirstPersonCamera->GetADSAlpha();
+	if (ADSAlpha < 0.5f) return;
+	const UWeaponReceiverDataAsset* SD = CurrentWeapon->GetReceiverData();
+	const FName RearName = (SD && !SD->ADSRearSightBone.IsNone()) ? SD->ADSRearSightBone : FName(TEXT("tag_reflex"));
+	const USkeletalMeshComponent* FC = FindViewmodelBoneComponent(TEXT("tag_weapon_focus"));
+	const USkeletalMeshComponent* RC = FindViewmodelBoneComponent(RearName);
+	if (!FC || !RC) return;
+	const FTransform Cam = FirstPersonCamera->GetComponentTransform();
+	const FVector Pf = Cam.InverseTransformPosition(FC->GetSocketLocation(TEXT("tag_weapon_focus")));
+	const FVector Pr = Cam.InverseTransformPosition(RC->GetSocketLocation(RearName));
+	if (Pf.X < 1.f) return;
+	const float VFov = (FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f) ? FirstPersonCamera->FirstPersonFieldOfView : FirstPersonCamera->FieldOfView;
+	// En pantalla: px = (y/x) / tan(fov/2) * 960 (ancho 1920 de referencia; a 16:9 es el mismo número en alto).
+	const float K = 960.f / FMath::Tan(FMath::DegreesToRadians(VFov * 0.5f));
+	const FVector2D T(Pf.Y / Pf.X, Pf.Z / Pf.X);
+	const float R = T.Size() * K;
+	// Límite suave: hasta el 60% pasa igual; de ahí se comprime hacia el máximo (sin tope seco).
+	const float Knee = MaxPx * 0.6f;
+	if (R <= Knee) return;
+	const float RNew = Knee + (MaxPx - Knee) * FMath::Tanh((R - Knee) / (MaxPx - Knee));
+	const float Scale = FMath::Lerp(1.f, RNew / R, FMath::Clamp((ADSAlpha - 0.5f) * 2.f, 0.f, 1.f));
+	const FVector Target(Pf.X, Pf.Y * Scale, Pf.Z * Scale);
+	// Giro alrededor del alza que lleva el poste a Target. Todo en espacio de cámara (los brazos cuelgan de la cámara).
+	const FQuat Q = FQuat::FindBetweenVectors(Pf - Pr, Target - Pr);
+	FTransform Rel = FirstPersonArmsMesh->GetRelativeTransform();
+	Rel.SetLocation(Pr + Q.RotateVector(Rel.GetLocation() - Pr));
+	Rel.SetRotation(Q * Rel.GetRotation());
+	FirstPersonArmsMesh->SetRelativeTransform(Rel);
+}

@@ -1,0 +1,16 @@
+# Cuerpo a tierra con las animaciones de postura de IW (video jump-crouch-prone-to-implement.mp4): tirarse, arrastrarse
+# adelante y de costado, frenar y levantarse. Métricas de manos y saltos del arma (hand_*, *_pop) y movimiento.
+idle 5
+seed=1+name=k_tirarse+prone 1.5
+seed=1+name=k_arrastre+walk_forward 3.0
+seed=1+name=k_arrastre_lado+walk_right 2.0
+seed=1+name=k_frena 1.5
+seed=1+name=k_agachado+prone 1.5
+seed=1+name=k_de_pie+crouch 1.5
+idle 1
+# Agacharse y pararse varias veces (0,22 s con curva S) y pose del arma agachado (igual en todas las armas).
+seed=1+name=k_agacharse+crouch 1.2
+seed=1+name=k_pararse+crouch 1.2
+seed=1+name=k_agacharse2+crouch 0.15
+seed=1+name=k_corta+crouch 1.0
+idle 0.5

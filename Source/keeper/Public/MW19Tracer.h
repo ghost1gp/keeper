@@ -1,0 +1,36 @@
+// MW19Tracer.h
+// Trazadora de bala: un segmento brillante que viaja del cañón al impacto a la velocidad de la bala (solo visual).
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "MW19Tracer.generated.h"
+
+class UStaticMeshComponent;
+
+UCLASS()
+class KEEPER_API AMW19Tracer : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AMW19Tracer();
+
+	// Arranca en Start, viaja hasta End a Speed (cm/s) con un largo visible de LengthCm.
+	void Launch(const FVector& Start, const FVector& End, float Speed, float LengthCm);
+
+	virtual void Tick(float DeltaSeconds) override;
+
+private:
+	UPROPERTY(VisibleAnywhere)
+	TObjectPtr<UStaticMeshComponent> Mesh;
+
+	FVector From = FVector::ZeroVector;
+	FVector Dir = FVector::ForwardVector;
+	float Total = 0.f;
+	float Traveled = 0.f;
+	float SpeedCm = 0.f;
+	float Length = 150.f;
+	float Thickness = 0.06f; // escala del cilindro: 0,06 = 6 cm de diámetro (se ve de frente, casi en punta)
+	void UpdateSegment();
+};

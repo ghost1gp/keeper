@@ -1,0 +1,237 @@
+// MW19Effects.cpp
+#include "MW19Effects.h"
+#include "MW19SpriteFX.h"
+#include "Components/PrimitiveComponent.h"
+#include "Components/PointLightComponent.h"
+#include "Engine/PointLight.h"
+#include "Engine/World.h"
+#include "Engine/HitResult.h"
+#include "Engine/Texture.h"
+#include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
+#include "Materials/MaterialInterface.h"
+#include "Sound/SoundBase.h"
+
+static TAutoConsoleVariable<int32> CVarMuzzleFX(TEXT("cg_muzzleFX"), 1, TEXT("Fogonazo y humo de boca (0 = apagado)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMuzzleSmoke(TEXT("cg_muzzleSmoke"), 0.12f, TEXT("Opacidad del humo de boca en cadera (en ADS se usa un tercio)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMuzzleFlashSize(TEXT("cg_muzzleFlashSize"), 14.f, TEXT("Tamaño (cm) del fogonazo frontal."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarImpactFX(TEXT("cg_impactFX"), 1, TEXT("Efectos y sonido de impacto de bala."), ECVF_Default);
+
+namespace
+{
+	template <typename T>
+	T* LoadCached(const FString& Path)
+	{
+		static TMap<FString, TObjectPtr<UObject>> Cache;
+		if (TObjectPtr<UObject>* Found = Cache.Find(Path))
+		{
+			return Cast<T>(Found->Get());
+		}
+		T* Obj = LoadObject<T>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		if (Obj)
+		{
+			Obj->AddToRoot(); // vive todo el juego (son pocos assets chicos)
+		}
+		Cache.Add(Path, Obj);
+		return Obj;
+	}
+
+	UMaterialInterface* Mat(const TCHAR* Name) { return LoadCached<UMaterialInterface>(FString::Printf(TEXT("/Game/_main/fx/%s.%s"), Name, Name)); }
+	UTexture* Tex(const TCHAR* Name) { return LoadCached<UTexture>(FString::Printf(TEXT("/Game/_main/fx/tex/%s.%s"), Name, Name)); }
+}
+
+EMW19Surface MW19Effects::GetSurface(const FHitResult& Hit)
+{
+	FString N;
+	if (const UPrimitiveComponent* C = Hit.GetComponent())
+	{
+		if (const UMaterialInterface* M = C->GetMaterial(FMath::Max((int32)Hit.ElementIndex, 0)))
+		{
+			N = M->GetName().ToLower();
+		}
+		if (N.IsEmpty() && C->GetOwner())
+		{
+			N = C->GetOwner()->GetName().ToLower();
+		}
+	}
+	if (const AActor* A = Hit.GetActor())
+	{
+		if (A->IsA(APawn::StaticClass())) return EMW19Surface::Flesh;
+	}
+	auto Has = [&N](std::initializer_list<const TCHAR*> Keys) { for (const TCHAR* K : Keys) if (N.Contains(K)) return true; return false; };
+	if (Has({ TEXT("glass"), TEXT("window") })) return EMW19Surface::Glass;
+	if (Has({ TEXT("corrugated"), TEXT("sheet_metal"), TEXT("tin"), TEXT("siding") })) return EMW19Surface::MetalThin;
+	if (Has({ TEXT("metal"), TEXT("steel"), TEXT("iron"), TEXT("rust"), TEXT("barrel"), TEXT("container"), TEXT("pipe"), TEXT("chain") })) return EMW19Surface::Metal;
+	if (Has({ TEXT("wood"), TEXT("plywood"), TEXT("plank"), TEXT("crate"), TEXT("pallet"), TEXT("osb") })) return EMW19Surface::Wood;
+	if (Has({ TEXT("plaster"), TEXT("stucco"), TEXT("drywall") })) return EMW19Surface::Plaster;
+	if (Has({ TEXT("brick"), TEXT("cinder"), TEXT("masonry"), TEXT("block") })) return EMW19Surface::Brick;
+	if (Has({ TEXT("grass"), TEXT("foliage"), TEXT("leaf"), TEXT("leaves"), TEXT("weed"), TEXT("moss"), TEXT("ivy"), TEXT("tree") })) return EMW19Surface::Grass;
+	if (Has({ TEXT("sand"), TEXT("sandbag") })) return EMW19Surface::Sand;
+	if (Has({ TEXT("gravel"), TEXT("pebble"), TEXT("rubble") })) return EMW19Surface::Gravel;
+	if (Has({ TEXT("dirt"), TEXT("mud"), TEXT("soil"), TEXT("ground") })) return EMW19Surface::Dirt;
+	if (Has({ TEXT("canvas"), TEXT("cloth"), TEXT("tarp"), TEXT("fabric"), TEXT("tent"), TEXT("flag"), TEXT("banner") })) return EMW19Surface::Cloth;
+	return EMW19Surface::Concrete;
+}
+
+USoundBase* MW19Effects::RandomSound(const TCHAR* Folder, const TCHAR* Group, int32 MaxVariations)
+{
+	static TMap<FString, int32> Last;
+	static TMap<FString, int32> Count;
+	const FString Key = FString(Folder) + Group;
+	int32* NPtr = Count.Find(Key);
+	if (!NPtr)
+	{
+		int32 N = 0;
+		for (int32 i = 1; i <= MaxVariations; ++i)
+		{
+			const FString P = FString::Printf(TEXT("%s%s_%02d.%s_%02d"), Folder, Group, i, Group, i);
+			if (!LoadCached<USoundBase>(P)) break;
+			N = i;
+		}
+		NPtr = &Count.Add(Key, N);
+	}
+	if (*NPtr <= 0) return nullptr;
+	int32& L = Last.FindOrAdd(Key, 0);
+	int32 I = FMath::RandRange(1, *NPtr);
+	if (*NPtr > 1 && I == L) I = I % *NPtr + 1;
+	L = I;
+	return LoadCached<USoundBase>(FString::Printf(TEXT("%s%s_%02d.%s_%02d"), Folder, Group, I, Group, I));
+}
+
+void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, const FVector& Forward, bool bADS, int32 ShotIndexInBurst)
+{
+	if (!World || CVarMuzzleFX.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const FVector F = Forward.GetSafeNormal();
+	const float Size = CVarMuzzleFlashSize.GetValueOnGameThread() * (bADS ? 0.7f : 1.f);
+
+	// Fogonazo frontal (estrella), 8 variaciones al azar, ~2 cuadros.
+	FMW19SpriteParams Front;
+	Front.Material = Mat(TEXT("M_FX_Add"));
+	Front.Texture = Tex(TEXT("T_vfx_flash_muzzle_ar_front_sheet_1_e"));
+	Front.Cols = 4; Front.Rows = 2; Front.FirstFrame = FMath::RandRange(0, 7);
+	Front.Life = 0.035f;
+	Front.SizeStart = Size; Front.SizeEnd = Size * 1.25f;
+	Front.OpacityStart = bADS ? 0.8f : 1.f; Front.OpacityEnd = 0.6f;
+	Front.Intensity = 6.f;
+	Front.Color = FLinearColor(1.f, 0.85f, 0.6f);
+	Front.Roll = FMath::FRandRange(0.f, 360.f);
+	AMW19SpriteFX::Spawn(World, VisualMuzzle + F * 2.f, Front);
+
+	// Llama lateral a lo largo del cañón.
+	FMW19SpriteParams Side = Front;
+	Side.Texture = Tex(TEXT("T_vfx_flash_muzzle_ar_side_sheet_1_e"));
+	Side.FirstFrame = FMath::RandRange(0, 7);
+	Side.bFaceCamera = false;
+	Side.FixedForward = F;
+	Side.SizeStart = Size * 0.8f; Side.SizeEnd = Size;
+	Side.Aspect = 1.8f;
+	AMW19SpriteFX::Spawn(World, VisualMuzzle + F * (Size * 0.8f), Side);
+
+	// Destello de luz corto (ilumina las manos y el entorno un instante).
+	FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	if (APointLight* L = World->SpawnActor<APointLight>(VisualMuzzle + F * 10.f, FRotator::ZeroRotator, SP))
+	{
+		L->PointLightComponent->SetIntensity(bADS ? 2500.f : 4000.f);
+		L->PointLightComponent->SetAttenuationRadius(350.f);
+		L->PointLightComponent->SetLightColor(FLinearColor(1.f, 0.7f, 0.4f));
+		L->PointLightComponent->SetCastShadows(false);
+		L->SetLifeSpan(0.04f);
+	}
+
+	// Humo ligero: tenue, sube y se aleja hacia adelante; en ADS mucho más tenue y desplazado para no tapar la mira.
+	const float SmokeOp = CVarMuzzleSmoke.GetValueOnGameThread() * (bADS ? 0.33f : 1.f) * FMath::Min(1.f, 0.4f + ShotIndexInBurst * 0.15f);
+	if (SmokeOp > 0.005f)
+	{
+		FMW19SpriteParams Smoke;
+		Smoke.Material = Mat(TEXT("M_FX_Smoke"));
+		Smoke.Texture = Tex(TEXT("T_vfx_vol_smk_muz"));
+		Smoke.Life = FMath::FRandRange(0.7f, 1.1f);
+		Smoke.SizeStart = 8.f; Smoke.SizeEnd = 45.f;
+		Smoke.OpacityStart = SmokeOp; Smoke.OpacityEnd = 0.f;
+		Smoke.Color = FLinearColor(0.55f, 0.53f, 0.5f);
+		Smoke.Intensity = 1.f;
+		Smoke.Roll = FMath::FRandRange(0.f, 360.f);
+		Smoke.Velocity = F * (bADS ? 220.f : 120.f) + FVector(0.f, 0.f, 35.f) + FMath::VRand() * 10.f;
+		Smoke.Drag = 2.5f;
+		AMW19SpriteFX::Spawn(World, VisualMuzzle + F * (bADS ? 25.f : 6.f), Smoke);
+	}
+}
+
+void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVector& BulletDir)
+{
+	if (!World || CVarImpactFX.GetValueOnGameThread() == 0)
+	{
+		return;
+	}
+	const EMW19Surface S = GetSurface(Hit);
+	const FVector N = Hit.ImpactNormal;
+	UE_LOG(LogTemp, Verbose, TEXT("[IMPACTFX] superficie %d en %s (mat %s)"), (int32)S, *Hit.ImpactPoint.ToCompactString(), Hit.GetComponent() && Hit.GetComponent()->GetMaterial(0) ? *Hit.GetComponent()->GetMaterial(0)->GetName() : TEXT("?"));
+	const FVector P = Hit.ImpactPoint + N * 2.f;
+
+	// Sonido de impacto por superficie.
+	const TCHAR* Snd = TEXT("blt_imp_masonry_near");
+	FLinearColor Dust(0.6f, 0.58f, 0.55f);
+	switch (S)
+	{
+	case EMW19Surface::Plaster:   Snd = TEXT("blt_imp_plaster_near"); Dust = FLinearColor(0.75f, 0.73f, 0.7f); break;
+	case EMW19Surface::Brick:     Snd = TEXT("blt_imp_masonry_near"); Dust = FLinearColor(0.6f, 0.5f, 0.42f); break;
+	case EMW19Surface::Dirt:
+	case EMW19Surface::Sand:      Snd = TEXT("blt_imp_dirt_near"); Dust = FLinearColor(0.5f, 0.42f, 0.33f); break;
+	case EMW19Surface::Gravel:    Snd = TEXT("blt_imp_gravel_near"); Dust = FLinearColor(0.5f, 0.48f, 0.45f); break;
+	case EMW19Surface::Grass:     Snd = TEXT("blt_imp_foliage_near"); Dust = FLinearColor(0.45f, 0.42f, 0.32f); break;
+	case EMW19Surface::Wood:      Snd = TEXT("blt_imp_wood_near"); Dust = FLinearColor(0.62f, 0.5f, 0.36f); break;
+	case EMW19Surface::Metal:     Snd = TEXT("blt_imp_metal_thick_near"); break;
+	case EMW19Surface::MetalThin: Snd = TEXT("blt_imp_metal_thin_near"); break;
+	case EMW19Surface::Glass:     Snd = TEXT("blt_imp_glass_solid_near"); break;
+	case EMW19Surface::Cloth:     Snd = TEXT("blt_imp_canvas_near"); break;
+	default: break;
+	}
+	if (S != EMW19Surface::Flesh)
+	{
+		if (USoundBase* Sound = RandomSound(TEXT("/Game/_main/audio/impacts/"), Snd, 8))
+		{
+			UGameplayStatics::PlaySoundAtLocation(World, Sound, Hit.ImpactPoint, 1.f, FMath::FRandRange(0.95f, 1.05f));
+		}
+	}
+
+	if (S == EMW19Surface::Metal || S == EMW19Surface::MetalThin)
+	{
+		// Chispas (4 variaciones) + un poco de humo gris.
+		FMW19SpriteParams Sp;
+		Sp.Material = Mat(TEXT("M_FX_Add"));
+		Sp.Texture = Tex(TEXT("T_vfx_metal_impact_sparks_cg"));
+		Sp.Cols = 2; Sp.Rows = 2; Sp.FirstFrame = FMath::RandRange(0, 3);
+		Sp.Life = 0.08f; Sp.SizeStart = 30.f; Sp.SizeEnd = 45.f; Sp.OpacityStart = 1.f; Sp.OpacityEnd = 0.f;
+		Sp.Intensity = 4.f; Sp.Roll = FMath::FRandRange(0.f, 360.f);
+		AMW19SpriteFX::Spawn(World, P, Sp);
+	}
+	if (S == EMW19Surface::Flesh || S == EMW19Surface::Glass)
+	{
+		return;
+	}
+	// Bocanada de polvo animada (8 cuadros) que sale de la superficie.
+	FMW19SpriteParams D;
+	D.Material = Mat(TEXT("M_FX_Smoke"));
+	D.Texture = Tex(TEXT("T_vfx_vol_dust_impact_anim_1_c"));
+	D.Cols = 4; D.Rows = 2; D.FirstFrame = 0; D.NumFrames = 8;
+	D.Life = 0.6f; D.SizeStart = 18.f; D.SizeEnd = 55.f;
+	D.OpacityStart = (S == EMW19Surface::Metal || S == EMW19Surface::MetalThin) ? 0.3f : 0.85f; D.OpacityEnd = 0.f;
+	D.Color = Dust; D.Intensity = 0.45f;
+	D.Roll = FMath::FRandRange(-20.f, 20.f);
+	D.Velocity = N * 90.f + FVector(0.f, 0.f, 15.f);
+	D.Drag = 4.f;
+	AMW19SpriteFX::Spawn(World, P + N * 6.f, D);
+	// Nube más lenta que queda flotando.
+	FMW19SpriteParams D2;
+	D2.Material = Mat(TEXT("M_FX_SmokeInv"));
+	D2.Texture = Tex(TEXT("T_vfx_vol_dust_wall_impact_front_anim_1_c"));
+	D2.Cols = 4; D2.Rows = 4; D2.FirstFrame = 0; D2.NumFrames = 16;
+	D2.Life = 1.2f; D2.SizeStart = 30.f; D2.SizeEnd = 80.f;
+	D2.OpacityStart = 0.45f; D2.OpacityEnd = 0.f;
+	D2.Color = Dust; D2.Intensity = 0.45f;
+	D2.Velocity = N * 30.f + FVector(0.f, 0.f, 10.f); D2.Drag = 1.5f;
+	AMW19SpriteFX::Spawn(World, P + N * 10.f, D2);
+}

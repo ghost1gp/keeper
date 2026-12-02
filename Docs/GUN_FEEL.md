@@ -1,0 +1,530 @@
+# Sensación de disparo (gun feel): resortes por arma
+
+Todo lo procedural del disparo sale de `FWeaponFeelStats` (`Source/keeper/Public/WeaponStats.h`), un campo `Feel`
+del Data Asset del arma (`UWeaponReceiverDataAsset`, categoría *Sensacion*). El patrón de recoil por bala de IW
+(curvas, rampa, postura, recuperación, compensación) sigue en `FWeaponRecoilStats`: no se duplica acá.
+
+Los valores por defecto son los calibrados con la M4 contra el video de MW19 (2026-11-28/29). La M4 los usa tal
+cual; el Kastov también, salvo `KickBackADS` y `ADSKickBackMaxCm`, que tiene propios en su Data Asset. Para un arma
+nueva se arranca de uno de los presets de abajo y se calibra con el método de "Cómo calibrar un arma nueva contra
+MW19".
+
+## Campos y variable de consola equivalente
+
+Cada campo tiene una variable de consola. Si vale -1 (por defecto) manda el stat del arma; si vale otra cosa, la
+variable pisa el stat para todas las armas (para probar en vivo).
+
+| Campo | Variable | M4 / AR (default) | Qué hace |
+|---|---|---|---|
+| AimKickSpread | cg_kickSpread | 1,1 | Fracción del intervalo entre tiros en que se reparte el kick de la mira (0 = resorte viejo) |
+| AimKickPunch | cg_kickPunch | 0,35 | Golpe al inicio de cada tramo (0 parejo, 1 seco) |
+| AimKickSpring | cg_kickSpring | 0,8 | Rigidez del resorte del kick (omega = valor / KickSmoothingMs). Solo cuenta con AimKickSpread 0 y en el giro del flinch |
+| AimKickSpringJitter | cg_kickSpringJitter | 0,12 | Variación al azar del ritmo de cada tiro (±12 %, tope 0,5): la ráfaga deja de verse mecánica |
+| AimKickMinTimeSec | cg_kickMinTime | 0,06 s | Duración mínima del tramo de un tiro (pesa con cadencias altas) |
+| ADSSightSagPerShotDeg / MaxDeg | cg_adsSightSagPerShot / cg_adsSightSagMax | 0,02° / 0,21° | ADS: cuánto baja la mira por tiro y tope (M4 ~10 px a 1080p). El límite cg_adsFrontPostMaxPx (10 px) va arriba de todo |
+| ADSSightSagReturnSec | cg_adsSightSagReturn | 0,15 s | ADS: constante de tiempo de la vuelta al centro al soltar (en ráfaga 1,5 s fijo) |
+| ViewmodelPosFreqHz / Damping | cg_vmPosFreq / cg_vmPosDamping | 7 Hz / 0,72 | Resorte de posición del arma en cadera |
+| ViewmodelPosFreqHzADS / DampingADS | cg_vmPosFreqADS / cg_vmPosDampingADS | 2,2 Hz / 1,0 | Resorte de posición en ADS (se mezcla con el de cadera por el alpha del ADS; 0 = usar el de cadera). Ver "Retroceso hacia el ojo en ADS" |
+| ViewmodelRotFreqHz / Damping | cg_gunKickFreq / cg_gunKickDamping | 9 Hz / 0,75 | Resorte de rotación del arma |
+| ADSStiffnessMultiplier | (solo stat) | 1 | Multiplica las frecuencias en ADS (culata apoyada); la de posición solo si ViewmodelPosFreqHzADS = 0 |
+| KickBackHip | cg_vmKickBack | 1,2 cm | Cadera: impulso de velocidad hacia el hombro (el pico real es ~0,45 x el valor) |
+| KickBackADS | cg_vmKickBackADS | M4 4,7 / Kastov 2,45 cm | ADS: golpe seco hacia el ojo, en cm de desplazamiento real del primer tiro |
+| ADSKickBackMaxCm | cg_vmKickBackADSMax | M4 5,6 / Kastov 2,7 cm | ADS: tope suave de cuánto se acerca el arma al ojo (lineal hasta el 75 %) |
+| KickUp | cg_vmKickUp | 0,12 cm | Salto hacia arriba |
+| KickRotHip / KickRotADS | cg_gunKickHip / cg_gunKickADS | 1,4° / 0,8° | Pitch arriba + yaw de la tabla de dispersión de la ráfaga |
+| KickRollHip / KickRollADSScale | cg_vmKickRoll | 1,2° / x0,3 | Roll al azar |
+| CameraKickPitch / Yaw | cg_shotShakePitch / Yaw | 0,35° / 0,45° | Golpe de cámara por tiro (MW19 ADS medido ~0,3 / ~0,45) |
+| CameraKickFreqHz / Damping / HipScale | cg_shotShake* | 11 Hz / 0,85 / 1 | Resorte del golpe de cámara |
+| CameraRollIntensity / Max / FreqHz | cg_camTurnRoll* | 0,0025 / 0,8° / 2,5 Hz | Roll de cámara por inercia de giro |
+| SwayFreqHz / SwayDamping | cg_swaySpringFreq / Damping | 3,5 Hz / 0,55 | Atraso del arma al girar (peso) y overshoot al frenar |
+| BreathDeg / BreathADSScale / BreathRate | cg_vmBreath* | 0,25° / 0,25 / 0,25 Hz | Respiración + Perlin + latido |
+| ElbowCompression | cg_elbowCompression | 4 | Corrimiento del codo izquierdo por cm de compresión |
+| FlinchViewmodelScale | cg_flinchViewmodel | 1 | Sacudida del arma al recibir daño |
+| FireAnimADSLock | cg_adsFireLockScale | 0,35 | En ADS, cuánto del movimiento de la mira que trae la animación de disparo se cancela (de costado y en altura) |
+| FireAnimADSDepthLock | cg_adsFireDepthLock | 1 | Lo mismo en profundidad: con 1 la distancia mira-ojo la maneja solo KickBackADS |
+
+## Recuperación (en `FWeaponRecoilStats`, no en `Feel`)
+
+La vuelta de la mira la calcula el componente de arma con las stats de recoil, así que estos dos campos viven en
+`Stats.Recoil` (categoría *Recoil|Recuperacion*). No se mezclan al cambiar de arma y los presets no los tocan.
+
+| Campo | Variable | M4 / Kastov (default) | Qué hace |
+|---|---|---|---|
+| RecoverRampSec | cg_recoilRecoverRamp | 0,07 s | Arranque suave de la vuelta hasta la velocidad del recoil control |
+| RecoverTauSec | cg_recoilRecoverTau | 0,11 s | Cola exponencial al llegar al punto de partida (más alto = llega más suave) |
+
+## Flinch (en `FWeaponRecoilStats`)
+
+Al recibir daño la mira gira `clamp(daño x bg_viewKickScale, bg_viewKickMin, bg_viewKickMax) x FlinchWeaponScale x
+(1 - FlinchResistance)` y vuelve sola con la recuperación del recoil. El arma además recibe un impulso en sus resortes
+(`FlinchViewmodelScale` del feel, proporcional al daño crudo).
+
+| Campo | Variable | Valor | Qué es |
+|---|---|---|---|
+| FlinchWeaponScale | cg_flinchWeaponScale | 0,05 (rifles) | Escala del tipo de arma de los GSC de MW19: pistola 0,25, DMR 0,2, k98 0,08, tirador 0,85 |
+| FlinchResistance | (solo stat) | Kastov 0,7 / M4 0,77 | Del panel: "flinch recibido 0,3x" = 0,7 |
+
+Con 34 de daño: Kastov 0,102°, M4 0,078° (medido con `cg_testFlinch 34` y `log LogKeeper Verbose`, línea `[FLINCH]`).
+
+`cg_feelBlendTime` (0,25 s): constante de tiempo con la que los parámetros pasan a los del arma nueva al cambiar.
+
+## Presets de referencia
+
+Se prueban sin tocar assets con `cg_feelPreset smg|ar|sniper|off`. No hay SMG ni tirador en el proyecto todavía: son
+puntos de partida, no calibrados contra video.
+
+| Campo | SMG liviano | AR (M4, calibrado) | Tirador / precisión |
+|---|---|---|---|
+| ViewmodelPosFreqHz / Damping | 9 / 0,72 | 7 / 0,72 | 5 / 0,8 |
+| ViewmodelRotFreqHz / Damping | 11 / 0,75 | 9 / 0,75 | 6 / 0,8 |
+| KickBackHip / ADS (cm) | 0,8 / 3 | 1,2 / 4,7 | 3 / 5 |
+| ViewmodelPosFreqHzADS | 3 | 2,2 | 1,8 |
+| KickUp (cm) | 0,12 | 0,12 | 0,4 |
+| KickRotHip / ADS (°) | 1,1 / 0,6 | 1,4 / 0,8 | 4 / 2,5 |
+| KickRollHip (°) | 1,6 | 1,2 | 2 |
+| CameraKickPitch / Yaw (°) | 0,25 / 0,4 | 0,35 / 0,45 | 1,2 / 0,3 |
+| CameraKickFreqHz / Damping | 11 / 0,85 | 11 / 0,85 | 7 / 0,9 |
+| SwayFreqHz / Damping | 4,5 / 0,6 | 3,5 / 0,55 | 2,5 / 0,5 |
+| BreathDeg / ADSScale | 0,2 / 0,25 | 0,25 / 0,25 | 0,35 / 0,5 |
+| AimKickSpread / Punch | 1,1 / 0,25 | 1,1 / 0,35 | 0,5 / 0,7 |
+| ADSStiffnessMultiplier | 1 | 1 | 1,2 |
+| FireAnimADSLock | 0,35 | 0,35 | 0 |
+| AimKickSpring / Jitter / MinTimeSec | 0,8 / 0,12 / 0,06 | 0,8 / 0,12 / 0,06 | 0,5 / 0,06 / 0,1 |
+| ADSSightSag PerShot / Max (°) / Return (s) | 0,02 / 0,21 / 0,15 | 0,02 / 0,21 / 0,15 | 0,08 / 0,35 / 0,25 |
+
+## Qué pasa en cada tiro
+
+1. `FireShot` del componente de arma calcula el kick de la mira por bala (patrón de IW). El Character lo guarda como
+   un tramo y lo reparte en `AimKickSpread` x intervalo entre tiros (`StepShotKicks`, en el Tick). Los tramos se
+   solapan, así que en ráfaga la mira sube en cada cuadro.
+2. `AddGunKickImpulse` inyecta velocidad a los resortes del viewmodel: posición (atrás, arriba) y rotación (pitch, yaw
+   de una tabla de dispersión armada al empezar la ráfaga, roll). Los impulsos se suman en cualquier punto del ciclo
+   del resorte: la ráfaga se acumula sola y la variación bala a bala sale de ahí. La excepción es el eje hacia el ojo
+   en ADS: ahí el tiro mueve la posición directamente (ver la sección siguiente).
+3. El componente de cámara recibe su propio impulso (golpe de cámara) en otro resorte, con otra frecuencia.
+4. La animación de disparo de IW se sigue reproduciendo entera: cerrojo, cargador, dedos y el golpe corto inicial.
+
+## Retroceso hacia el ojo en ADS
+
+### Qué se ve en MW19
+
+En ADS el arma entera se acerca al ojo con cada tiro: el alza (la pieza de la mira más cercana al ojo) se agranda
+mucho y el guión (lejos) casi no cambia. Medido en el video `2026-11-28 01-50-59.mp4`:
+
+| | M4 | Kastov |
+|---|---|---|
+| Alza en reposo → primer tiro | 62 → 92 px (x1,48) en un solo cuadro | 110 → 128 px (x1,16) en un solo cuadro |
+| Alza durante la ráfaga | 84-100 px (x1,35-1,61) | 115-128 px (x1,05-1,16) |
+| Intervalo entre tiros | 75 ms (800 RPM) | 108 ms (~555 RPM) |
+| Rebote al volver | No se ve | No se ve |
+
+El golpe tarda menos de un cuadro en llegar y bastante más en volver. Un resorte que recibe un impulso de velocidad
+no puede hacer las dos cosas (su pico llega a `1/omega` = 70 ms con 2,2 Hz), así que en ADS el tiro **mueve la
+posición** y el resorte solo hace la vuelta.
+
+### La lógica (`AMW19Character::AddGunKickImpulse` y `ApplyGunKick`)
+
+Por tiro, con `a` = alpha del ADS (0 cadera, 1 ADS) y `X` = desplazamiento del arma hacia el ojo en cm (positivo):
+
+```
+Cadera:  velocidad += KickBackHip x (1 - a) x azar(0,85..1,15) x omega      (impulso, como antes)
+ADS:     X = Tope( X + KickBackADS x a x azar , ADSKickBackMaxCm x a )         (golpe seco)
+         la velocidad que iba hacia el ojo se anula (el golpe ya la absorbió)
+
+Tope(D, M) = D                                      si D <= 0,75 M
+           = 0,75 M + 0,25 M x (1 - e^-(D - 0,75 M) / (0,25 M))   si no   (nunca pasa de M)
+```
+
+Entre tiros, el resorte masa-amortiguador devuelve `X` a 0 con:
+
+```
+omega = 2 pi x mezcla(ViewmodelPosFreqHz, ViewmodelPosFreqHzADS, a)
+zeta  = mezcla(ViewmodelPosDamping, ViewmodelPosDampingADS, a)
+```
+
+Con `zeta = 1` (críticamente amortiguado), partiendo de `X0` sin velocidad: `X(t) = X0 x (1 + omega t) x e^(-omega t)`.
+Sin rebote: la mira nunca pasa del punto de reposo.
+
+Además, en cada cuadro hay un **tope duro**: `X` no pasa de `ADSKickBackMaxCm` en ADS (x3 en cadera, para no cortar el
+golpe de cadera). Así un impulso de otro lado (flinch, `AddViewmodelImpulse`) tampoco mete la óptica en la cámara.
+La animación de disparo en ADS no mueve la profundidad (`FireAnimADSDepthLock` = 1): si no, su cola empuja el arma
+después de soltar el gatillo. El codo toma solo un 10 % de `X` en ADS (en cadera, el 100 % x `ElbowCompression`).
+
+**Equivalencia con `VectorSpringInterp`** (masa 1): `Stiffness = (2 pi f)²` y `CriticalDampingFactor = zeta`.
+2,2 Hz son 191 de rigidez; los 7 Hz de cadera, 1934.
+
+### Por qué se mide el tamaño del alza
+
+El tamaño en pantalla es inversamente proporcional a la distancia al ojo. Si el alza está a `d` cm del ojo en reposo y
+se ve `r` veces más grande, el arma se acercó:
+
+```
+Desplazamiento = d x (1 - 1/r)
+```
+
+Sale igual con cualquier FOV o resolución, porque `r` es una relación. Para comprobar que es una traslación (no un
+giro ni un zoom), el guión, a `d_f` cm, tiene que crecer `d_f / (d_f - Desplazamiento)`: en la M4 da x1,09, y se mide
+~x1,1. `d` se lee en keeper: `cg_autoTest ads+sight` escribe `[SIGHT] profundidad guion=… alza=…` (alza con
+`ADSRearSightBone` del Data Asset, o `tag_align_gun`). M4: alza 14,59 cm, guión 57,34.
+
+**`d` tiene que ser la distancia de la pieza que se midió, no la del hueso.** En la M4 el anillo del alza está en
+`tag_align_gun`. En el Kastov no: `tag_align_gun` queda sobre la tapa del cajón (a 5,49 cm del ojo con la calibración
+final) y la cara del alza, que es lo que se mide en el video, está a ~17,7 cm. Si la pieza no tiene hueso, su distancia
+se saca midiéndola en dos estados con distinta `ADSViewmodelDepthCm` (paso 0).
+
+## Cómo calibrar un arma nueva contra MW19
+
+Hace falta un video de MW19 con el arma en ADS, quieta, disparando una ráfaga larga sobre un fondo claro.
+
+**Antes de todo: el agarre de la mano izquierda.** Correr `Scripts/anim/learn_grip.ps1 -Asset <DA del arma> -Slot <n>`.
+Mide dónde pone la animación de IW la muñeca izquierda respecto de `j_gun` y lo escribe en el Data Asset
+(`bHasLeftHandGrip`, `LeftHandGripLocation`, `LeftHandGripRotation`). `MW19ArmsMeshComponent` pega la mano ahí al final de
+cada cuadro, después de todo el ABP, así la mano no se despega ni flota (M4 en sprint: de 6,5 a 0,01 cm). No usar el tag
+de IK del arma: queda a 5-7,5 cm de donde IW pone la mano. Una pieza con otro agarre (grip vertical) lleva el suyo en su
+Data Asset (`bOverridesLeftHandGrip`) y tiene prioridad. Verificar con `Scripts/anim/hand_glue_check.ps1 -Weapon <arma>`:
+fuera de recarga/inspect la muñeca no se tiene que correr más de ~0,5 cm de su agarre.
+
+**0. Igualar primero las miras en reposo** (`ADSViewmodelFOV` y `ADSViewmodelDepthCm` del Data Asset). Si no se ven
+del mismo tamaño en reposo, ningún golpe se va a ver igual. En pantalla, el ancho de una pieza es
+`ancho real / (distancia x tan(FOV/2))`. El FOV escala todas las piezas igual; acercar la mira agranda mucho más el alza
+(cerca) que el guión (lejos). Por eso, con dos piezas se despejan las dos perillas:
+
+1. Captura de keeper en ADS quieto a 1920x1080 (`cg_autoTest ads+shot+sight`) y un cuadro del video a 1920, sin
+   disparar. Medir en los dos el ancho del alza (`A`) y del guión o su aro (`G`), en recortes x4.
+2. Con `kA = A_keeper / A_video` y `kG = G_keeper / G_video`, y las distancias actuales `dA` y `dG`, el corrimiento
+   `D` sale de `((dA + D) / dA) / ((dG + D) / dG) = kA / kG`, y el FOV de `tan(FOV'/2) = tan(FOV/2) x kG x dG / (dG + D)`.
+3. Aplicar, volver a medir y repetir hasta quedar a ±3 % (1 px en el guión ya es un 3 %). Si `dA` no se conoce
+   (pieza sin hueso), dos mediciones con distinto `D` la dan: `A1 / A2 = (dA2 / dA1) x (tan2 / tan1)`.
+
+| | M4 | Kastov |
+|---|---|---|
+| `ADSViewmodelFOV` / `ADSViewmodelDepthCm` | 56 / 4,7 | 75 / -7,77 (antes 42 / 0) |
+| Alza / guión en reposo (video / keeper, px a 1920) | — (calibrado antes) | 137,5 / 135,5 y 32,5 / 31,8 |
+
+`Scripts/kastov_ads_view_1129.py` tiene las cuentas y las iteraciones del Kastov.
+
+**1. Medir en el video.** Sacar fotogramas a 60 fps de la ráfaga y medir el ancho del alza en recortes a tamaño real
+(anillo de la M4, bloque del alza de la Kastov, carcasa de la óptica en un arma con mira):
+
+- `S0`: en reposo, antes del primer tiro.
+- `S1`: en el cuadro del primer tiro.
+- `Smax` y `Smin`: el más grande y el más chico durante la ráfaga, ya estable (después de 3-4 tiros).
+- `T`: tiempo entre tiros (60 / RPM).
+- Si el alza queda más chica que `S0` después de soltar, hay rebote (zeta menor que 1).
+
+**2. Leer `d` en keeper** con `cg_autoTest ads+sight` (línea `[SIGHT]`, valor `alza`), o la distancia de la pieza
+medida si no es ese hueso (paso 0).
+
+**3. Calcular los stats:**
+
+| Stat | Fórmula | M4 | Kastov |
+|---|---|---|---|
+| `KickBackADS` | `d x (1 - S0/S1)` | 14,59 x (1 - 1/1,48) = **4,7** | 17,7 x (1 - 1/1,16) = **2,45** |
+| Desplazamiento pico en ráfaga `Dp` | `d x (1 - S0/Smax)` | 5,53 | 2,44 |
+| Desplazamiento valle en ráfaga `Dv` | `d x (1 - S0/Smin)` | 3,78 | 0,8-1,5 |
+| `ADSKickBackMaxCm` | el mayor entre `Dp` y `KickBackADS / 0,9` | **5,6** | **2,7** |
+| `ViewmodelPosFreqHzADS` | despejar `u` en `(1 + u) e^-u = Dv / Dp`; `f = u / (2 pi T)` | 2,4 | 2,6 |
+| `ViewmodelPosDampingADS` | 1 si no hay rebote; si lo hay, bajar hasta igualarlo | **1,0** | **1,0** |
+
+Tabla para despejar `u`:
+
+| `Dv / Dp` | 0,3 | 0,4 | 0,5 | 0,6 | 0,7 | 0,8 |
+|---|---|---|---|---|---|---|
+| `u` | 2,44 | 2,02 | 1,68 | 1,39 | 1,10 | 0,82 |
+
+La frecuencia sale aproximada: no cuenta el tope suave ni el azar de ±15 %. Las dos armas dan 2,4-2,6 Hz por fórmula,
+y 2,2 Hz es lo que mejor iguala la ráfaga ya simulada en el juego (paso 4). Parece ser el mismo resorte para todos los
+rifles de MW19, así que para un arma nueva conviene arrancar con 2,2 Hz y cambiar solo `KickBackADS` y el tope.
+
+**4. Verificar en keeper**, siempre contra el video:
+
+```
+cg_autoTest idle 6, cg_autoTest ads+sight 1.5, cg_autoTest ads+fire+sight 1.0, cg_autoTest ads+sight 1.0
+```
+
+De la columna `alza` del log: `r = alza_reposo / alza` en cada cuadro. El primer tiro y el rango de la ráfaga
+tienen que dar las mismas `r` que el video. Resultado actual:
+
+| | Primer tiro (video / keeper) | Ráfaga (video / keeper) |
+|---|---|---|
+| M4 | x1,48 / x1,51 | x1,35-1,61 / x1,28-1,59 |
+| Kastov | x1,16 / x1,15 | x1,05-1,16 / x1,08-1,16 |
+
+Para probar valores sin recompilar ni tocar el asset, usar `cg_vmKickBackADS`, `cg_vmKickBackADSMax` y
+`cg_vmPosFreqADS` (pisan el stat de todas las armas mientras valgan algo distinto de -1). Cuando coinciden, se
+escriben en el Data Asset con un script como `Scripts/kastov_ads_view_1129.py`.
+
+**Cuidados:**
+
+- El arma de prueba tiene que tener la cadencia del video, porque el valle depende de `T`. La M4 (800 RPM) y la
+  Kastov (~555 RPM) dan rangos de ráfaga distintos con los mismos stats.
+- No medir la vuelta al final de un cargador: el arma cambia a la pose de cargador vacío y el tamaño del alza miente.
+- `d` es del arma de keeper, no de MW19: si un arma tiene otra distancia de ADS (`ADSViewmodelDepthCm`), hay que
+  volver a leerla. El desplazamiento en cm cambia, pero lo que se ve (`r`) es lo que se iguala.
+
+### Sway caminando en ADS (8 direcciones)
+
+Referencia: `M4-Kastov-ADS-Sway-8dir.mp4`. En MW19, apuntando y caminando, la mira se corre en contra del paso
+(caminando a la derecha la mira va a la izquierda) y sube un poco; la M4 se corre ~11 px y la Kastov ~3 px.
+
+| Campo (`Feel`, "Caminar ADS") | Consola | Qué hace | M4 | Kastov |
+|---|---|---|---|---|
+| `ADSStrideSideScale` | `cg_adsStrideSide` | Escala el stride lateral (gun_offset/view_offset) en ADS | 0,77 | 0,33 |
+| `ADSStrideForwardScale` | `cg_adsStrideForward` | Escala el stride adelante/atrás en ADS | −0,1 | 0 |
+| `ADSStrideUpDeg` | `cg_adsStrideUp` | Grados de cabeceo hacia arriba a la velocidad máxima de ADS | 0,11 | 0,07 |
+
+Con la consola en 999 se usa el Data Asset. Para calibrar, `Scripts/video/sway_calib.ps1 -Weapon m4|kastov [-Side x -Fwd y -Up z]`
+corre las 8 direcciones y las compara con la tabla del video (corrimiento medio y oscilación p10–p90, en px a 1080p).
+Error medio por dirección: la M4 bajó de ~9 a 1,8 px; la Kastov quedó en 2,2 px. En la Kastov quedan dos cosas: un
+corrimiento común de ~2 px a la izquierda, que probablemente viene del punto de medición (está 36 px debajo del
+centro y se mueve con el balanceo), y una oscilación vertical un poco fuerte (3–3,8 px contra 1,5–3). En la batería
+esto es la suite `sway_ads`, con las métricas `sight_*`.
+
+### Desfase de miras caminando en ADS (alza contra poste)
+
+Mismo video (`M4-Kastov-ADS-Sway-8dir.mp4`), con el poste y el anillo trasero seguidos por separado
+(`Scripts/video/sight_gap_video.awk`; en keeper `Scripts/video/sight_gap_keeper.ps1`, que usa el punto `rear2` de
+`[POSELOG]`: el poste corrido `cg_testRearDist` cm hacia atrás por el eje del arma). En la M4 de MW19 el poste casi no se
+mueve (±2 px, oscila 1–7) y es el anillo el que se corre (~15 px de costado) y se balancea alrededor del poste (17–20 px en x,
+12–15 en y). keeper movía alza y poste juntos (desfase ~0): el poste se iba ±8 px.
+
+El arreglo usa el límite del poste que ya existía (el viewmodel gira alrededor del alza para que el poste no pase de N px),
+ahora por arma: `Feel.ADSFrontPostMaxPx` (`cg_adsFrontPostMaxPx`, -1 = el del arma). **Los dos quedaron en 10 px** (2026-12-01):
+con 2 px en la M4 el límite frenaba también el sway quieto y el del caminar y el ADS se sentía plano (error medio de `sway_calib`
+2,97 px M4 / 1,41 Kastov con 10). La prueba de la M4 con 2 px (anillo-poste -15,2 de costado, video -14,9) quedó descartada. Kastov 10: su poste ya se mueve
+poco (±3) y con 2 perdía el balanceo calibrado. Disparando, el límite vuelve a `cg_adsFrontPostMaxPxFire` (10 px) para no
+frenar el despegue del poste por el hundimiento, y se cierra en 0,4 s después del último tiro.
+
+### Sway quieto en ADS
+
+Referencia: `kastov-m4-sway-ads.mp4`, apuntando quieto sin tocar el mouse (Kastov 4–27 s, M4 35–59 s). Se siguió el
+fondo (dónde mira la cámara) y la mira (dónde está el arma en pantalla) cuadro a cuadro (`Scripts/video/sway_fit.awk`,
+`sway_reg.awk`):
+
+- **La vista** dibuja una figura repetible: período horizontal ~4,7 s y vertical ~2,9 s (relación 1,6, no el 8 de 1:2).
+  Kastov ±8,8 px horizontal y ±4,6 px vertical, M4 rango 13,5 x 9,3 px. → `r_scope_relief_sway_freq_x/y` 0,85 / 1,38
+  (antes 1,3 / 1,1), `cg_idleSwayYRatio` 0,6 (antes 0,5 fijo) e `IdleADSSwayDegPerSec` por arma (Kastov 0,51, M4 0,40).
+- **La mira** repite la vista invertida, más chica y atrasada: Kastov −0,31 × vista con 0,4 s de atraso (r −0,98),
+  M4 −0,46 × vista sin atraso. → el arma gira en contra de la deriva filtrada: `IdleSwayGunLagSec` (filtro),
+  `IdleSwayGunLagScale` / `IdleSwayGunLagScaleY` (fracción). Kastov 0,45 s / 0,36 / 0,52; M4 0,1 s / 0,34 / 0,16.
+  Ojo: la escala se ve más grande en la mira que en el fondo porque el arma se dibuja con otro FOV; se calibra midiendo.
+- **Sin respiración del arma en ADS** (`BreathADSScale` 0): en el video la mira se explica entera por la deriva.
+- **Caminando** el sway quieto baja a 0,25 (`bg_weaponmotion_idle_max_move_factor`, MW dice 1): con 1 la oscilación de la
+  Kastov caminando en ADS quedaba en 7 / 4,7 px contra 5,5 / 2,2 del video.
+
+Resultado (video → keeper): Kastov mira −0,31 / 0,40 s → −0,29 / 0,38 s en x y −0,38 → −0,35 en y; M4 −0,46 → −0,46 y
+−0,21 → −0,21. Para medir: `Scripts/video/idle_calib.ps1 -Weapon kastov|m4 [-Extra "cvar valor;..."]` (escribe
+`[SIGHTLOG]` con `cg_testSightLog 1`). En la batería: pasos `k_quieto` / `m_quieto` de la suite `sway_ads`.
+
+Con la respiración fuera de ADS el reposo de la M4 quedó centrado (antes 2,8 px a la derecha por la respiración), y en
+el sway caminando aparece un corrimiento común de ~2 px contra el video. Viene de en qué momento del sway quieto se tomó
+el reposo en el video, no del stride: `sway_calib.ps1` ahora da también el error sin ese corrimiento (M4 1,5 px,
+Kastov 0,9 px).
+
+### Cruz de cadera en movimiento (Kastov)
+
+Referencia: `kastov-hip-spread-in-movmnt.mp4`. Se midió la cruz cuadro a cuadro (`[Cross2]` en `Scripts/video/ana.cs`:
+ubica el punto central y mide del punto al borde interno de cada raya, px a 1080p):
+
+| Estado | Video | keeper antes | keeper ahora |
+|---|---|---|---|
+| Quieto | 46 px | 52 | 46,0 |
+| Caminando | ~100 px | 58 | 99,2 |
+| Girando rápido, quieto | 47–48 px (girar no abre) | 52 | 46,0 |
+| Arranque: 90 % de la apertura | ~0,2 s | — | ~0,33 s (sigue la aceleración) |
+| Frenado: vuelve | ~0,25 s | — | ~0,2 s |
+| Inspect y recarga | la cruz desaparece entera | solo en recarga | en los dos |
+
+La cruz muestra `MinSpreadFraction` (0,4) × el máximo de la postura, proyectado con el FOV de cadera (90):
+tan(0,4 × S) × 960 = px. Para la Kastov hace falta S = 6,86 quieto y 14,87 caminando; el panel dice 7,7 / 8,8 (caminando
+abre mucho más de lo que dice el panel).
+
+**Regla común a todas las armas** (pedido de Ghost: misma lógica, valores propios de cada una): el Data Asset guarda los
+valores del panel de MW de cada arma y `ComputeTargetHipMaxDeg` los convierte con `cg_hipSpreadStandScale` 0,891
+(`StandingDeg`, y todo lo que cae en el valor de pie) y `cg_hipSpreadMoveScale` 1,69 (`MovingDeg`, y el sprint sin valor
+propio). La M4 tiene en el panel los mismos 7,7 / 8,8, así que da la misma cruz. Saltar, deslizarse, agacharse y
+tumbarse no aparecen en el video: usan su valor del panel sin convertir.
+El punto central se corre hasta ±20 px al girar rápido (la cruz sigue al arma); keeper no lo hace todavía.
+Para medir: `Scripts/video/spread_calib.ps1 -Weapon kastov`; en la batería, suite `hip_spread` (métrica `spread_px`).
+
+### Temblor tiro a tiro ("láser") y sway durante el disparo
+
+Referencia: `2026-11-28 01-50-59.mp4` (M4 en ADS 25,25-27,55 s; AK en ADS 84,95-88,85 s). Ojo: ese video repite 1 de
+cada 3 cuadros (~40 fps reales), así que se mide en ventanas de 50 ms.
+
+- **Qué es**: en MW19 cada bala da un salto seco de la vista (~15-20 px a 1080p en un cuadro) con un rebote parcial al
+  cuadro siguiente; de costado alterna. Se mide con `Scripts/video/shot_jitter.awk`: el movimiento de la vista por
+  ventana de 50 ms, sin la tendencia lenta (media de 5 ventanas = subida + compensación con el mouse), RMS del resto.
+- **MW19**: M4 28 / 14 px (costado / vertical), AK 17 / 15. Quieto en ADS: ~0-3.
+- **keeper antes**: M4 1,2 / 1,7, Kastov 1,5 / 2,6 (el golpe se reparte suave entre tiros: 10-20 veces menos).
+- **Ajuste**: golpe de cámara por tiro (visual, no mueve las balas), `Feel.CameraKick*`: M4 pitch 1,55 / yaw 5,0, Kastov
+  1,45 / 3,0, los dos a 16 Hz con amortiguación 0,3 (`Scripts/shot_shake_1130.py`). keeper: M4 28,1 / 14,4, Kastov
+  16,0 / 15,1. Medir en keeper: `Scripts/anim/burst_log.ps1 -Weapon m4` (ráfaga ADS con `[CAMLOG]`) y el mismo awk.
+- **Sway durante el disparo**: el sway quieto y el arrastre por giro miraban la rotación de la vista, que incluye el
+  retroceso: al disparar el juego creía que girabas y bajaba el sway a la mitad. Ahora solo cuenta el giro del jugador
+  (`cg_swayPlayerTurnOnly 1`), así que el balanceo sigue de fondo durante la ráfaga, como en MW19.
+
+### Qué falta medir con este mismo método
+
+| Grupo | Qué medir en el video | Estado |
+|---|---|---|
+| Golpe y resorte de cadera (`KickBackHip`, `ViewmodelPosFreqHz/Damping`) | Seguimiento de una pieza del arma, cadera, sin mover el mouse | Pendiente: hace falta una toma disparando desde la cadera sin mover el mouse (en el video actual se mueve todo el tiempo) |
+| Hundimiento de la mira en ráfaga ADS (`ADSSightSag*`) | Altura del guión respecto del centro | Medido con la M4 (~10 px a 1080p) |
+| Golpe de cámara (`CameraKick*`) | Seguimiento del fondo cuadro a cuadro | Medido con la M4 en ADS (~0,3° / ~0,45°) |
+| Kastov en cadera, otras armas | Lo mismo por arma | Pendiente |
+| FOV del mundo en ADS de la Kastov (`ADSZoomFOV`) | Cuánto se agranda el fondo al apuntar, contra un objeto de tamaño conocido en la misma escena | Pendiente: solo se igualó el arma; en el video y en keeper las escenas son distintas |
+
+## Orden de capas en cada cuadro (sin doble recoil)
+
+No hay nodos nuevos en el AnimGraph ni Control Rig. Los resortes se aplican después de evaluar la animación, en el
+tick `PostArmsAnimationUpdate` del Character, sobre la transformación del viewmodel (cuelga de la cámara). Equivale a
+una capa aditiva después del slot del montage:
+
+1. **ABP de brazos:** locomoción → acción (fire, reload… por MDA) → Two Bone IK (solo locomoción/ADS) → RefPoseConvert.
+   El codo izquierdo se mueve escribiendo el JointTarget del IK de `j_wrist_le` (`UpdateLeftElbowLag`), con la
+   compresión del retroceso sumada.
+2. **`UpdateArmsADSAlignment`:** alinea `tag_weapon_focus` al centro en ADS. Cancela `FireAnimADSLock` del movimiento
+   de la mira que trae la animación de disparo: atenúa el recoil visual sobre el receptor sin tocar la mecánica interna.
+3. **`ApplySlideWeaponDelta`:** pose del slide.
+4. **`ApplyGunKick`:** resortes del viewmodel y respiración, girando alrededor del fulcro. En cadera el fulcro es
+   `j_shoulder_ri`; en ADS es `tag_weapon_focus`, así que el poste casi no se mueve y la retícula no pierde el ojo.
+   Encima va el hundimiento de la mira en ráfaga ADS.
+5. **`ApplyViewmodelInertia`:** suavizado de saltos de pose.
+6. **Cámara (`UMW19CameraComponent::TickComponent`):** golpe de cámara por tiro y roll por giro.
+
+El atraso del arma al girar (`UpdateWeaponSway`) corre en el Tick del Character, antes de la animación.
+
+Todos los resortes son masa-amortiguador con subpasos de 4 ms y `DeltaTime` recortado a 0,033 s: dan lo mismo a 60 y a
+144 fps, y no explotan en un enganche.
+
+## Arma al saltar y aterrizar
+
+Medido en `Call of Duty® 2026-11-27 00-07-40.mp4` (46,9-48,2 s, salto en el lugar; poste delantero contra el fondo,
+480 px de ancho). MW19: al despegar el poste baja +44 px (pico a los 0,1 s), vuelve a cero a los 0,25 s, en el aire
+queda arriba (-17 px) hasta tocar el piso, y al aterrizar baja +27 px (pico a los 0,17 s) y vuelve en ~0,35 s.
+
+En MW19 el arma responde a la aceleración del cuerpo, no a la velocidad vertical. El modelo viejo (desfase proporcional
+a la velocidad) dejaba el arma abajo casi toda la subida. Ahora (`cg_weaponZInertial 1`, `MW19WeaponMotion.cpp`) hay un
+resorte vertical (1,5 Hz, amortiguación 0,38) con:
+
+- un empujón hacia abajo al despegar (`cg_weaponJumpImpulse` 6,5 cm/s por m/s);
+- un objetivo de +0,7 cm (arriba) en el aire (`cg_weaponZAirUp`);
+- un golpe hacia abajo al aterrizar (`cg_weaponLandImpulse` 4).
+
+Encima van las animaciones genéricas de MW19 `iw8_vm_default_jump` (0,4 s) y `iw8_vm_default_land` (0,77 s), que
+solo mueven tag_ads (`MW19StanceAnimData.inl`, `UpdateStanceAnims`). El aterrizaje se escala con la velocidad de caída
+(`cg_landAnimRefSpeed` 13 m/s, que da la mitad en un salto normal; entero hace un pico rápido que MW19 no muestra). En
+ADS las dos se apagan (`cg_jumpAnimAds` 0).
+
+Resultado: RMS del poste contra MW19 de 15,5 px (antes) a 5,1 px. Medir con `Scripts/anim/jump_log.ps1 -Tag x` y
+comparar el paso `j1`: `gawk -v STEP=j1 -f Scripts/anim/jump_score.awk Scripts/anim/jump_mw19_ref.txt <log>` (tiempos de aire
+alineados). `jump_fit.awk` ajusta el resorte offline contra la misma curva.
+Queda: MW19 corre el arma ~14 px a la izquierda en el aire; keeper, solo ~10 px y vuelve antes.
+
+## Slide
+
+Medido en `Call of Duty® 2026-11-27 00-10-11.mp4`. **Ojo:** la pose con el arma acostada y el cañón a la izquierda
+(4,3-5,0 s, 6,6-7,0 s) es el **sprint**, no el slide; antes se tomó como slide. El slide es el tramo con el arma hacia
+adelante (5,6-6,5 s y 7,2-8,1 s, ~1 s cada uno): la cámara está ~0,45 m más baja (medido contra las barreras de
+concreto, que en esos cuadros suben en pantalla respecto de los cuadros de pie). En 6,0 s (M4): alza ~(752, 885) y
+guion ~(862, 650) a 1080p.
+
+- Animaciones: `iw9_vm_gesture_slide_in/loop/out` y `_rhand` (MWII/MWIII, importadas con `cg_importRaw 1`). El
+  `tag_weapon` del `_rhand` mueve todo el viewmodel (cm, ejes de `tag_torso`). La mano izquierda queda clavada al guardamanos
+  (`cg_slideGestureLeft` 0): el brazo del clip la aleja 47-70 cm en la entrada y en el video no la suelta.
+- Corrección fija encima del clip: `cg_slidePoseRot` "-1 2 -12" y `cg_slidePoseOffset` "0 -6.7 -0.5". keeper (M4):
+  alza (781, 877), guion (863, 640).
+- Disparo: desde la cadera recién a partir de `cg_slideFireTime` (1 s); apuntando no se bloquea. Al disparar el arma
+  sale del gesto a la pose de cadera en `cg_slideFireExit` (0,15 s). El slide dura 1 s (`SlideDuration`), así que el
+  primer tiro sale justo cuando termina.
+- Corriendo y en el slide la cruz esconde las rayas y deja solo el punto.
+
+Ciclo medido cuadro a cuadro (00-10-11 slide, 00-10-29 slide cancel):
+
+| Fase | MW19 | keeper |
+|---|---|---|
+| Entrada (sprint -> arma adelante) | 0,1-0,17 s | ~0,25 s (`cg_slideInRate` 1,8; antes ~0,5 s) |
+| Empieza a volver | 0,74-0,78 s | 0,75 s (`cg_slideOutStart`) |
+| Salida normal | ~0,3 s | 0,3 s (`cg_slideOutTime`; antes 0,8 s) |
+| Salida cancelada | 0,13-0,23 s | 0,17 s (`cg_slideCancelTime`) |
+| Cámara baja | ~0,4 s, ojo a ~0,6 de la altura de pie | 0,4 s (`cg_slideDownTime`), 150 -> 100 cm |
+
+Cancela: salto, sprint o apretar agacharse otra vez. Pendiente: el sprint de keeper deja el arma casi fuera de pantalla;
+en MW19 es la pose acostada, así que la transición desde/hacia el sprint no es igual. Con `cg_slideInDip` < 1 se ve la
+culata cruzar la cámara por esa misma razón.
+
+## Lo que queda global a propósito
+
+Estas variables no van al Data Asset porque no dependen del arma (o son interruptores de prueba):
+
+| Variable | Valor | Por qué es global |
+|---|---|---|
+| bg_viewKickScale / Min / Max | 0,2 / 5 / 90 | Base del flinch del motor IW, igual para todas las armas (lo del arma es `FlinchWeaponScale`) |
+| bg_recoil_viewkick_scale / gunkick_scale | 1 | Dvars globales de MW que escalan todo el recoil |
+| cg_adsFrontPostMaxPx | 10 px | Límite de pantalla del poste en ADS (lo que ve el jugador), no una propiedad del arma |
+| cg_adsFireFromSight | 1 | Regla del juego: en ADS la bala sale del poste |
+| cg_feelBlendTime | 0,25 s | Cuánto tarda la mezcla al cambiar de arma, igual para todas |
+| cg_recoilShakeRoll | 0,12 | Micro-roll de cámara por tiro, chico y común |
+| cg_vmPivotADSFocus / cg_vmBreath | 1 | Interruptores de prueba (fulcro en el poste, respiración encendida) |
+| cg_fireLog, cg_kickSpread=0 | — | Herramientas de medición y modo viejo |
+
+## Diferencias con la especificación original
+
+- La especificación pedía que la cámara fuera más blanda que el arma, en relación 2:1. Acá el golpe de cámara es más
+  rígido (11 Hz contra 7-9 Hz), porque así lo mide el video de MW19: la vista salta en el cuadro del tiro y vuelve rápido.
+- No se usó `VectorSpringInterp` de Blueprint: los resortes están en C++ con la misma física, por arma.
+- La retícula flotante de holo/reflex queda para cuando haya ópticas montadas. Los tags `tag_holo` y `tag_reflex`
+  existen en los receivers.
+- Solo hay IK de la mano izquierda en el ABP. El brazo derecho sigue al fulcro del hombro.
+
+## Recoil y golpe de cámara más suaves, Kastov patea más que la M4 (2026-12-01)
+
+Pedido de Ghost: la M4 pateaba mucho más que la Kastov (debía ser al revés), y el recoil y el golpe de cámara eran demasiado.
+Medido con `Scripts/video/fire_recoil_log.ps1` (`cg_fireLog 1`, ráfaga de 1,5 s, recoil de la mira por tiro, grados):
+
+| | M4 antes | M4 ahora | Kastov antes | Kastov ahora |
+|---|---|---|---|---|
+| Cadera, \|v\| medio por tiro | 1,10 (1.er tiro 2,37) | 0,70 (1.er tiro 1,04) | 1,07 | 0,99 |
+| ADS, \|v\| medio por tiro | 0,245 | 0,146 | 0,39 | 0,35 |
+
+Cambios (script `Scripts/recoil_soften_1201.py`; todo es `Feel` salvo la primera fila, que es `Stats.Recoil`):
+
+| Campo | M4 antes -> ahora | Kastov antes -> ahora |
+|---|---|---|
+| `AimKickScale` / `StartingKickPercent` | 0,848 / 2,3 -> 0,57 / 1,5 | 0,598 / 1,0 -> 0,54 / 1,0 |
+| `AimKickPunch` | 0,35 -> 0,2 | 0,35 -> 0,2 |
+| `KickBackHip` / `KickUp` | 1,2 / 0,12 -> 0,8 / 0,08 | 1,2 / 0,12 -> 1,1 / 0,11 |
+| `KickBackADS` / `ADSKickBackMaxCm` | 4,7 / 5,6 -> 1,7 / 2,1 | 2,45 / 2,7 (igual) |
+| `KickRotHip` / `KickRotADS` / `KickRollHip` | 1,4 / 0,8 / 1,2 -> 0,95 / 0,5 / 0,8 | 1,4 / 0,8 / 1,2 -> 1,3 / 0,75 / 1,0 |
+| `CameraKickPitch` / `Yaw` (x recoil del tiro) | 1,8 / 4,86 -> 1,2 / 3,4 | 1,8 / 3,06 -> 1,5 / 3,0 |
+| `CameraKickHipScale` / `FreqHz` / `Damping` | 1 / 13 / 0,6 -> 0,5 / 11 / 0,75 | igual que la M4 |
+
+El crecimiento del alza de la M4 con el primer tiro en ADS ya no sigue el video (x1,48): ahora ~x1,13 (`KickBackADS` 1,7 sobre
+14,59 cm); la Kastov queda en x1,16. Dispersión de cadera del panel -50 % en las dos (`StandingDeg` 7,7 -> 3,85, `MovingDeg`
+8,8 -> 4,4, `JumpingDeg` 13 -> 6,5, `SlidingDeg` 10 -> 5).
+
+## Recarga en ADS
+
+Referencia: `Saved/ref/2026-12-02 03-11-31.mp4` (Kastov 26,8-30 s, M4 57,6-59,6 s). En MW19 se puede recargar apuntando:
+la vista sigue en ADS, la mira queda centrada y se ve el fondo del cajón en el medio mientras la mano izquierda cambia el
+cargador fuera de cuadro.
+
+- `cg_reloadADS 1` (0 = como antes: la recarga saca el ADS). Recargando apuntando, los brazos usan el clip
+  `<recarga>_ads` de IW (y `<recarga_empty>_ads` en vacío); se busca por nombre en la misma carpeta que el de cadera, así
+  sirve para cualquier arma nueva que importe esos clips (el del arma, `weapon/<mismo nombre>`, va solo).
+- Apuntar o soltar a mitad de la recarga no la corta: pasa a la otra variante en el mismo punto de avance, con el mismo
+  tiempo total y una mezcla inercial de 0,2 s (`cg_actionInertia`).
+- Las capas PoseL/PoseR de la recarga de cadera no se aplican sobre el clip `_ads` (`cg_reloadADSLayers 0`); el alineado
+  de ADS sigue al clip como siempre (si se congela, el arma se va a la derecha y no se parece al video).
+- Capturas: `Scripts/anim/ads_reload_shots.ps1 -Weapon kastov|m4`.
+
+## FOV del viewmodel en ADS y fuego sostenido en cadera (video 2026-12-02 03-11-31)
+
+- **FOV vm ADS** (tan(F'/2) = tan(F/2) x tamaño keeper / tamaño video): Kastov alza 88/68 px -> 90 grados; M4 anillo 67/50 px -> 71 grados. Cadera sigue en 70. Script: `Scripts/ads_vm_fov_1202.py`. Tras el cambio la mira coincide en posicion y tamaño con el video (los `sight_y` ADS de los tests bajan ~9 px a proposito).
+- **Cadera, fuego sostenido**: en el video el arma llega al tope hacia el hombro y se queda fija, solo rotan camara/arma. Antes el clip de disparo se rebobinaba en cada tiro (oscilacion +-8 px, periodo 0,1 s). Ahora `cg_fireHoldTime` (0,3 s): el clip avanza hasta ese segundo y se queda mientras lleguen tiros (<0,18 s entre ellos); al soltar sigue y vuelve suave (~0,3 s). `0` = comportamiento anterior. ADS no cambia.
+- Herramientas: `Scripts/video/chain_track.ps1`, `scale_track.ps1`, `Scripts/anim/hip_burst_seq.ps1`, `ads_enter_seq.ps1`, `ads_settled.ps1`.
+- **Empuje hacia el hombro ligado al recoil** (video 2026-12-02): el clip de recoil de IW (capa Pose L de Fire/ADSFire) iba con peso fijo 0,3, por eso en cadera solo se movia el cañon. Ahora el peso = kick de camara del tiro (grados, `FireShot`: stats del panel x rampa x postura) x `cg_fireClipWeightPerDegHip` (1,0) / `...ADS` (0,86), suavizado a 12/s. Muñeca en cadera, 1 s de fuego sostenido: Kastov 9,53 -> 7,51 cm (-2,0 cm hacia el hombro), M4 15,81 -> 14,96 (-0,8 cm). El tope del clip (`cg_fireHoldTime`) se recorta para no entrar al fundido de salida (duracion - ActionBlendOutTime - 0,01).
+- **Correccion del FOV de ADS (Kastov)**: el 90 salia de un solo rasgo (guion) y dejaba el arma trasera chica, sin el arco de la tapa del receiver. Con dos rasgos (guion = lejos, tapa/arco = cerca; el arco depende mucho de la profundidad porque el alza esta a ~5,5 cm del ojo) la Kastov queda FOV 78 / profundidad -3 cm (`Scripts/ads_vm_fov_1202b.py`). M4 sigue con 71 (salio del aro trasero, rasgo cercano: falta recalibrarla con el guion).
+- **Cadera, pivote del sacudon** (`cg_hipWristPivotLeft`, 1): el viewmodel gira alrededor de la muñeca IZQUIERDA (la que sostiene el guardamanos y aguanta el retroceso); la derecha queda suelta y oscila. Antes giraba alrededor de la derecha y la izquierda cargaba todo el golpe.
+- **Sway de ADS inmediato** (`cg_idleSwayDelay` 0): arranca apenas se apunta (sin ADS completo ni IdleSwayDelayMs), rampa de 0,1 s.
+- **M4 vuelve a FOV 56** (`Scripts/ads_vm_fov_1202c.py`): con 71 el desfase alza/poste caminando en ADS (referencia `Call of Duty 2026-11-27 00-07-40.mp4`, suite sway_ads) bajaba ~25 %. Kastov con 78 / -3 queda dentro de tolerancia en `sight_osc`; `sight_y` +2,5 px.

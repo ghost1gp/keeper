@@ -1,0 +1,27 @@
+# Retroceso, golpe hacia el ojo en ADS y sonido. Kastov y después M4 (slot2).
+idle 6
+seed=1+name=k_hip_burst+fire 1.0
+idle 1.5
+reload 3
+ads 0.6
+seed=1+name=k_ads_burst+ads+fire 1.0
+ads 1.0
+idle 1
+reload 3
+seed=1+name=k_mag+fire 4
+seed=1+name=k_dry+fire 0.4
+idle 0.5
+reload 4
+slot2 3
+idle 1
+seed=1+name=m_hip_burst+fire 1.0
+idle 1.5
+reload 3
+ads 0.6
+seed=1+name=m_ads_burst+ads+fire 0.8
+ads 1.0
+idle 1
+reload 3
+seed=1+name=m_mag+fire 3
+seed=1+name=m_dry+fire 0.4
+idle 0.5
