@@ -528,3 +528,4 @@ cargador fuera de cuadro.
 - **Cadera, pivote del sacudon** (`cg_hipWristPivotLeft`, 1): el viewmodel gira alrededor de la muñeca IZQUIERDA (la que sostiene el guardamanos y aguanta el retroceso); la derecha queda suelta y oscila. Antes giraba alrededor de la derecha y la izquierda cargaba todo el golpe.
 - **Sway de ADS inmediato** (`cg_idleSwayDelay` 0): arranca apenas se apunta (sin ADS completo ni IdleSwayDelayMs), rampa de 0,1 s.
 - **M4 vuelve a FOV 56** (`Scripts/ads_vm_fov_1202c.py`): con 71 el desfase alza/poste caminando en ADS (referencia `Call of Duty 2026-11-27 00-07-40.mp4`, suite sway_ads) bajaba ~25 %. Kastov con 78 / -3 queda dentro de tolerancia en `sight_osc`; `sight_y` +2,5 px.
+- Espejo de codigo: https://github.com/ghost1gp/keeper (privado, solo codigo; `Scripts/sync_code_repo.ps1`, hook post-commit).
