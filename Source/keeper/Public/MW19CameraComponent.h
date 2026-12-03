@@ -170,10 +170,12 @@ private:
 	float BobTimeAccum = 0.f;
 	FVector CameraBaseRelativeLocation = FVector::ZeroVector;
 
-	FRotator CurrentShakeOffset = FRotator::ZeroRotator;
-	FRotator TargetShakeOffset = FRotator::ZeroRotator;
 	FVector2D ShotShakeAngle = FVector2D::ZeroVector; // (yaw, pitch) grados
 	FVector2D ShotShakeVel = FVector2D::ZeroVector;
+	FVector2D PendingCamShakeImpulse = FVector2D::ZeroVector; // filtro de ataque suave (35-45 ms)
+	float ShotShakeRoll = 0.f;
+	float ShotShakeRollVel = 0.f;
+	float PendingCamRollImpulse = 0.f;
 	float TurnRoll = 0.f, TurnRollVel = 0.f, PrevTurnYaw = 0.f;
 	bool bHasPrevTurnYaw = false;
 public:

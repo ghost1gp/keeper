@@ -43,6 +43,7 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 {
 	Super::NativeUpdateAnimation(DeltaSeconds);
 	EnsureDerivedTriplets();
+	ResolveReloadClips();
 	UpdateLeftElbowLag(DeltaSeconds);
 
 	if (const ACharacter* OwnerCharacter = Cast<ACharacter>(TryGetPawnOwner()))
@@ -126,8 +127,9 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			FireKickDegSmoothed = FMath::FInterpTo(FireKickDegSmoothed, FireKickDegTarget, DeltaSeconds, 12.f);
 			// Fuego sostenido en cadera: el clip se detiene en el tope hacia el hombro mientras sigan los tiros; al soltar
 			// (sin tiros en 0,18 s) sigue hasta el final y el arma vuelve con el peso de salida.
-			if (CurrentAction == EMW19WeaponAction::Fire && bFireSustained && GetWorld()
-				&& GetWorld()->GetTimeSeconds() - FireLastTriggerTime < 0.18)
+			// Antes el clip seguía de largo 0,18 s después del último tiro y se fundía en 0,2 s (o fire_settle lo cortaba: la
+			// muñeca saltaba 2 cm en un cuadro). Ahora queda retenido mientras el peso del empuje vuelve con HipRecovery*.
+			if (UpdateHipPush(DeltaSeconds))
 			{
 				ActionTimeElapsed = FMath::Min(ActionTimeElapsed, FMath::Min(CVarFireHoldTime.GetValueOnGameThread(), FMath::Max(GetActionDuration() - ActionBlendOutTime - 0.01f, 0.05f))); // sin entrar al fundido de salida
 			}
@@ -321,6 +323,41 @@ float UMW19WeaponAnimInstance::GetActionLayerWeight(int32 Layer) const
 	}
 }
 
+bool UMW19WeaponAnimInstance::UpdateHipPush(float DeltaSeconds)
+{
+	if (CurrentAction != EMW19WeaponAction::Fire || !GetWorld() || CVarFireHoldTime.GetValueOnGameThread() <= 0.f)
+	{
+		HipPushAlpha = 1.f;
+		HipPushVel = 0.f;
+		return false;
+	}
+	const float Since = (float)(GetWorld()->GetTimeSeconds() - FireLastTriggerTime);
+	if (Since < HipPushDelay)
+	{
+		// Tiro nuevo a mitad de la vuelta: el empuje sube rápido pero sin salto.
+		HipPushAlpha = FMath::FInterpTo(HipPushAlpha, 1.f, DeltaSeconds, 25.f);
+		HipPushVel = 0.f;
+		return true;
+	}
+	const float Dt = FMath::Min(DeltaSeconds, 0.033f);
+	const int32 N = FMath::Clamp(FMath::CeilToInt(Dt / 0.004f), 1, 16);
+	for (int32 i = 0; i < N; ++i)
+	{
+		HipPushVel += (-HipPushAlpha * HipPushOmega * HipPushOmega - HipPushVel * 2.f * HipPushZeta * HipPushOmega) * (Dt / N);
+		HipPushAlpha += HipPushVel * (Dt / N);
+	}
+	HipPushAlpha = FMath::Max(HipPushAlpha, 0.f);
+	// Al esprintar, saltar o deslizarse no se retiene: el clip termina y deja pasar la locomoción.
+	const bool bSprint = LogicLocoState == EMW19LocomotionAnimState::Sprint || LogicLocoState == EMW19LocomotionAnimState::SuperSprint;
+	return HipPushAlpha > 0.03f && !bSprint && !bSlideActive && AirTime <= 0.f;
+}
+
+bool UMW19WeaponAnimInstance::IsFireFamilyAction() const
+{
+	return CurrentAction == EMW19WeaponAction::Fire || CurrentAction == EMW19WeaponAction::ADSFire || CurrentAction == EMW19WeaponAction::ADSFireLast
+		|| CurrentAction == EMW19WeaponAction::FireSettle || CurrentAction == EMW19WeaponAction::Recoil;
+}
+
 float UMW19WeaponAnimInstance::GetFireClipWeight() const
 {
 	// Sin tiros todavía: el peso fijo de antes. Con tiros: proporcional al kick por tiro (stats del panel) y a la postura.
@@ -339,7 +376,7 @@ float UMW19WeaponAnimInstance::GetActionPoseLWeight() const
 {
 	// En el AnimSet, Fire y ADSFire llevan el clip de recoil en Pose L; el resto lleva pose_l.
 	return (CurrentAction == EMW19WeaponAction::Fire || CurrentAction == EMW19WeaponAction::ADSFire)
-		? GetFireClipWeight() * MW19WeaponMotion::GetGunKickScale(/*bAnyThread*/ true) // bg_recoil_gunkick_scale
+		? GetFireClipWeight() * (CurrentAction == EMW19WeaponAction::Fire ? HipPushAlpha : 1.f) * MW19WeaponMotion::GetGunKickScale(/*bAnyThread*/ true) // bg_recoil_gunkick_scale
 		: 1.f;
 }
 
@@ -423,10 +460,11 @@ void UMW19WeaponAnimInstance::TriggerAction(EMW19WeaponAction NewAction)
 		// Cadera, fuego sostenido: el clip sigue de largo (no se rebobina) y se queda en el tope hacia el hombro mientras haya
 		// tiros (ver NativeUpdateAnimation, cg_fireHoldTime). Antes cada tiro rebobinaba el reloj a 0: el clip no pasaba de
 		// ~0,05 s, el peso de la acción oscilaba 0,2-0,68 (medido con cg_autoTest fire+trace) y la animación casi no se veía.
-		if (NewAction == EMW19WeaponAction::Fire && CVarFireHoldTime.GetValueOnGameThread() > 0.f)
+		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
+		const bool bSameBurst = Now - FireLastTriggerTime < 0.5; // pasado eso es un tiro suelto: se reproduce el clip de nuevo
+		if (NewAction == EMW19WeaponAction::Fire) FireLastTriggerTime = Now;
+		if (NewAction == EMW19WeaponAction::Fire && bSameBurst && CVarFireHoldTime.GetValueOnGameThread() > 0.f)
 		{
-			bFireSustained = true;
-			FireLastTriggerTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 			return;
 		}
 		PreviousAction = CurrentAction;
@@ -445,7 +483,6 @@ void UMW19WeaponAnimInstance::TriggerAction(EMW19WeaponAction NewAction)
 		}
 	}
 
-	bFireSustained = false;
 	FireLastTriggerTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 	ActionRewindSpeed = 0.f;
 	ActionRealTimeElapsed = 0.f;
@@ -722,6 +759,8 @@ FMW19AnimTriplet UMW19WeaponAnimInstance::GetADSVariant(const FMW19AnimTriplet& 
 	TObjectPtr<UAnimSequence>* Found = ADSVariantCache.Find(Hip.Base);
 	if (!Found)
 	{
+		// El ABP llama a esto desde los hilos de animación: ahí no se carga ni se toca el caché (ResolveReloadClips ya lo llenó).
+		if (!IsInGameThread()) return Hip;
 		// /Game/.../vm_xxx_reload.vm_xxx_reload -> /Game/.../vm_xxx_reload_ads.vm_xxx_reload_ads
 		const FString Name = Hip.Base->GetName() + TEXT("_ads");
 		const FString Path = FPaths::GetPath(Hip.Base->GetPathName()) / Name + TEXT(".") + Name;
@@ -732,7 +771,9 @@ FMW19AnimTriplet UMW19WeaponAnimInstance::GetADSVariant(const FMW19AnimTriplet& 
 	if (!*Found) return Hip;
 	FMW19AnimTriplet R = Hip;
 	R.Base = *Found;
-	if (CVarReloadADSLayers.GetValueOnGameThread() == 0) { R.PoseL = nullptr; R.PoseR = nullptr; }
+	// AnyThread: con GetValueOnGameThread saltaba un ensure la primera vez que se recargaba apuntando, y el reporte del error
+	// congelaba el juego ~14 s (una sola vez por sesión: el primer cargador vacío en ADS).
+	if (CVarReloadADSLayers.GetValueOnAnyThread() == 0) { R.PoseL = nullptr; R.PoseR = nullptr; }
 	return R;
 }
 
@@ -1029,6 +1070,7 @@ FMW19AnimTriplet UMW19WeaponAnimInstance::GetReloadEmptyTriplet() const
 	}
 	if (DerivedReloadEmptySet != CurrentAnimSet)
 	{
+		if (!IsInGameThread()) return FMW19AnimTriplet(); // ver ResolveReloadClips
 		DerivedReloadEmptySet = CurrentAnimSet;
 		DerivedReloadEmpty = FMW19AnimTriplet();
 		const FMW19AnimTriplet& R = CurrentAnimSet->Reload;
@@ -1046,6 +1088,17 @@ FMW19AnimTriplet UMW19WeaponAnimInstance::GetReloadEmptyTriplet() const
 		}
 	}
 	return DerivedReloadEmpty;
+}
+
+void UMW19WeaponAnimInstance::ResolveReloadClips()
+{
+	if (!CurrentAnimSet || ResolvedReloadSet == CurrentAnimSet)
+	{
+		return;
+	}
+	ResolvedReloadSet = CurrentAnimSet;
+	GetADSVariant(CurrentAnimSet->Reload);
+	GetADSVariant(GetReloadEmptyTriplet());
 }
 
 void UMW19WeaponAnimInstance::EnsureDerivedTriplets() const

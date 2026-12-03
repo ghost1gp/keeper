@@ -151,6 +151,8 @@ public:
 
 	// Velocidad (pulgadas/s) y giro (grados/s) del jugador: atenúan el sway idle de ADS como en MW
 	// (bg_weaponmotion_idle_*). Llamar cada frame desde el Character.
+	// Vuelta de la mira en cadera (FWeaponFeelStats::HipRecovery*, la pone el Character cada cuadro).
+	void SetHipRecovery(float DelaySec, float Omega, float Zeta) { HipRecoveryDelay = DelaySec; HipRecoveryOmega = Omega; HipRecoveryZeta = Zeta; }
 	void SetIdleMotionInputs(float InMoveSpeedIps, float InTurnDegPerSec) { IdleMoveSpeedIps = InMoveSpeedIps; IdleTurnDegPerSec = InTurnDegPerSec; }
 
 	// Tiempo de recarga del arma en segundos (0 = no definido en el Data Asset).
@@ -303,6 +305,7 @@ private:
 	// Recoil "pendiente de recuperar" (ya multiplicado por RecoilRecoveryFraction). Al dejar de
 	// disparar baja hacia cero, y lo que baja cada frame se acumula en PendingRecoveryDelta.
 	FVector2D AccumulatedRecoilOffset = FVector2D::ZeroVector;
+	float HipRecoveryDelay = 0.135f, HipRecoveryOmega = 6.5f, HipRecoveryZeta = 0.82f;
 	FVector2D RecoveryVelocity = FVector2D::ZeroVector; // °/s de la recuperación (arranque suave)
 	FVector2D PendingRecoveryDelta = FVector2D::ZeroVector;
 

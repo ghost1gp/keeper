@@ -579,12 +579,64 @@ struct FWeaponFeelStats
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float KickRollHip = 1.2f;   // grados al azar. cg_vmKickRoll
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float KickRollADSScale = 0.3f;
 
+	// --- Vuelta a la pose base en cadera (arma pesada) ---
+	// Todo lo que el tiro desplaza en cadera (viewmodel, muñeca, clip de empuje y mira) espera HipRecoveryDelaySec desde el
+	// último tiro y vuelve con un resorte HipRecoveryOmega (rad/s) / HipRecoveryDamping: 6,5 / 0,82 = ~0,5 s. En ADS no pesa.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipRecoveryDelaySec = 0.135f; // cg_hipRecoveryDelay
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipRecoveryOmega = 6.5f;      // cg_hipRecoveryOmega (más bajo = más lento)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipRecoveryDamping = 0.82f;    // cg_hipRecoveryDamping
+	// Rigidez que queda durante la espera (fracción) y tope de lo que se acumula en ráfaga (en golpes de un tiro).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipHoldStiffness = 0.35f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipKickStackMax = 1.5f;
+	// Fracción del golpe de la muñeca que queda sostenida y vuelve lento; el resto es el sacudón seco de cada tiro.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipWristHoldShare = 0.5f;
+	// Techo vertical propio de la ráfaga (en golpes de un tiro), aparte de HipKickStackMax: giro del brazo + Z (lo que levanta
+	// la mano izquierda) y cabeceo sostenido de la muñeca (lo que levanta el cañón). Limita lo que se acumula, no la salida:
+	// el primer tiro y la curva de vuelta quedan iguales. Nunca pasan de HipKickStackMax.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipRiseStackMax = 0.6f;       // cg_hipRiseMax
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipWristRiseStackMax = 1.15f; // cg_hipWristRiseMax (1,15 = un tiro entero)
+	// Techo del cabeceo sostenido de la muñeca en ráfaga (en golpes de un tiro). El primer tiro usa HipWristRiseStackMax
+	// entero; desde el segundo el techo baja de a poco hasta este valor, con rodilla suave. cg_hipWristBurstMax
+	// Igual al del primer tiro = sin efecto (así queda el M4); la Kastov lleva 0,4 y 0,15 en su Data Asset.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipWristBurstRiseMax = 1.15f;
+	// Lo mismo para el giro del brazo + Z (arranca en HipRiseStackMax): es lo que más levanta el cañón en ráfaga. cg_hipRiseBurstMax
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cadera") float HipRiseBurstMax = 0.6f;
+
+	// --- Juego de la mano derecha / culata ---
+	// Capa visual encima del retroceso: la parte de atrás del arma se mueve y la boca (cadera) o el poste de la mira (ADS)
+	// quedan en el mismo píxel, así no cambia la puntería ni la trepada. Vuelve con su propio resorte, aparte de HipRecovery*.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayBackHip = 1.2f; // cm hacia atrás por tiro. cg_playBackHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayBackADS = 0.6f; // cg_playBackADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayPitchHip = 1.1f; // grados: la culata cabecea alrededor de la boca. cg_playPitchHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayPitchADS = 0.06f; // alrededor del poste: se ve en el alza. cg_playPitchADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayRollHip = 1.1f; // grados al azar por tiro. cg_playRollHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayRollADS = 0.5f; // sobre la línea de mira. cg_playRollADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFreqHz = 6.5f; // cg_playFreq
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayDamping = 0.45f; // menos de 1 = se balancea antes de quedar quieta. cg_playDamping
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayMoveRoll = 1.2f; // grados caminando de costado a 300 cm/s. cg_playMoveRoll
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayMoveSwayDeg = 0.7f; // balanceo orgánico (ruido) al moverse. cg_playMoveSway
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayLookRoll = 0.6f; // grados girando la vista a 180 °/s. cg_playLookRoll
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayAimRoll = 0.9f; // grados al subir o bajar la mira. cg_playAimRoll
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayMoveADSScale = 0.35f; // cuánto queda del movimiento (caminar y girar) en ADS. cg_playMoveADS
+
+	// --- Cargador vacío ---
+	// Segundos desde la última bala hasta la recarga automática (o el clic), sin esperar a que termine el clip de disparo.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cargador vacio") float EmptyReloadDelaySec = 0.25f;
+
 	// --- Golpe de cámara por tiro (medido en MW19 ADS: ~0,3° arriba, ~0,45° de costado) ---
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickPitch = 0.35f;   // cg_shotShakePitch
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickYaw = 0.45f;     // cg_shotShakeYaw
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickHipScale = 1.f;  // cg_shotShakeHipScale
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickHipPitchScale = 1.18f; // cg_shotShakeHipPitch (solo arriba, solo cadera)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickFreqHz = 11.f;   // cg_shotShakeFreq
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickDamping = 0.85f; // cg_shotShakeDamping
+	// En ADS: escalas del golpe de arriba, del costado y del roll, y de la frecuencia (11 Hz x 0,36 = ~4 Hz, suave). La
+	// trepada de la mira no pasa por acá (es la Control Rotation).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickADSPitchScale = 0.95f; // cg_shotShakeADSPitch
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickADSYawScale = 0.45f;   // cg_shotShakeADSYaw
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickADSRollScale = 0.45f;  // cg_shotShakeADSRoll
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickADSFreqScale = 0.36f;  // cg_shotShakeADSFreq
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraKickADSDamping = 0.9f;     // cg_shotShakeADSDamping
 	// Roll por inercia de giro: grados por cada grado/s de giro, tope y frecuencia. cg_camTurnRoll*
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraRollIntensity = 0.0025f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Camara") float CameraRollMax = 0.8f;
@@ -619,6 +671,10 @@ struct FWeaponFeelStats
 	// (KickBackADS). Con 0 la cola de la animación seguía empujando el arma ~0,7 cm atrás 0,4 s después de soltar, y en
 	// MW19 la mira vuelve en cuanto sale el último tiro. cg_adsFireDepthLock
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float FireAnimADSDepthLock = 1.f;
+	// Recargando apuntado: 1 = el arma se queda a la distancia normal del ADS; 0 = la que trae el clip <recarga>_ads (la
+	// aleja ~15 cm y se ve chica, como si el FOV quedara trabado hasta terminar). 0,7 = tamaño de MW19 en Kastov y M4
+	// (2026-12-02 03-11-31.mp4); con 1 el cajón de la Kastov tapa la mira. cg_reloadADSDepth
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSDepthLock = 0.7f;
 
 	// --- Caminar en ADS (stride): cuánto se corre la mira según la dirección. Medido en MW19 (video
 	// M4-Kastov-ADS-Sway-8dir.mp4, px a 1080p): de costado la mira va hacia el lado contrario (M4 ±9 px, Kastov ±3 px) y

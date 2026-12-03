@@ -315,7 +315,8 @@ FVector2D UMW19WeaponComponent::FireShot()
 
 	// Solo una fracción del kick se recupera sola después; el resto lo compensa el jugador.
 	AccumulatedRecoilOffset += ShotRecoil * RecoilRecoveryFraction * (1.f - FMath::Clamp(WeaponRecoil.ViewKickMaintainFraction, 0.f, 1.f));
-	RecoveryVelocity = FVector2D::ZeroVector; // la próxima recuperación vuelve a arrancar suave
+	// Interrupción fluida: amortiguamos la velocidad de recuperación en curso en vez de cortarla a cero de golpe.
+	RecoveryVelocity *= 0.25;
 
 	ShotsFiredInBurst++;
 	// Fuego continuo: se arrastra el sobrante del frame para que la cadencia sea exacta (600 rpm = 100 ms
@@ -590,39 +591,49 @@ void UMW19WeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			: FMath::FInterpTo(SmoothedHipMaxDeg, Target, DeltaTime, BlendSpeed);
 	}
 
-	// Recupera (pull-down) la parte recuperable del recoil hacia cero. Lo que baja este frame
-	// se guarda para que el Character lo aplique a la mira (con signo invertido).
-	const float RecoveryDelay = WeaponRecoil.RecoveryDelayMs > 0.f
+	// Recupera (pull-down) la parte recuperable del recoil hacia cero con física de resorte subamortiguado:
+	// - En cadera: espera, ω y ζ de FWeaponFeelStats (HipRecovery*), nunca antes de que pueda salir el próximo tiro.
+	// - En ADS: RecoveryDelay >= 1.75x el intervalo entre tiros, para que la mira trepe libremente en ráfagas.
+	const float BaseDelay = WeaponRecoil.RecoveryDelayMs > 0.f
 		? WeaponRecoil.RecoveryDelayMs / 1000.f
 		: TimeBetweenShots * 1.5f;
-	if (TimeSinceLastShot > RecoveryDelay)
+	const float RecoveryDelay = bIsAiming
+		? FMath::Max(BaseDelay, TimeBetweenShots * 1.75f)
+		: FMath::Max(HipRecoveryDelay, TimeBetweenShots * 1.1f);
+	const float DelayRampWindow = FMath::Max(RecoveryDelay * 0.75f, 0.08f);
+	const float RawAlpha = FMath::Clamp((TimeSinceLastShot - RecoveryDelay) / DelayRampWindow, 0.f, 1.f);
+	const float RecoveryAlpha = FMath::SmoothStep(0.f, 1.f, RawAlpha);
+	if (RecoveryAlpha > 0.f && DeltaTime > 0.f)
 	{
 		const FVector2D Before = AccumulatedRecoilOffset;
 		const float HSpeed = WeaponRecoil.HorizontalRecoilControlDegPerSec;
 		const float VSpeed = WeaponRecoil.VerticalRecoilControlDegPerSec;
-		if (HSpeed > 0.f || VSpeed > 0.f)
+		const float Tau = FMath::Max(RecoilOv(CVarRecoverTau, WeaponRecoil.RecoverTauSec), 0.015f);
+		const float Ramp = FMath::Max(RecoilOv(CVarRecoverRamp, WeaponRecoil.RecoverRampSec), 0.01f);
+		const float ADSOmega = 0.85f / FMath::Max(Tau, Ramp);
+		const float Omega = (bIsAiming ? ADSOmega : HipRecoveryOmega) * FMath::Sqrt(RecoveryAlpha);
+		const float Zeta = bIsAiming ? 0.78f : HipRecoveryZeta;
+
+		auto RecoverSpring = [&](double& Off, double& Vel, float MaxSpeed)
 		{
-			// Recoil control del arma: vuelta a velocidad constante (°/s) por eje.
-			// Recoil control del arma como velocidad máxima (°/s) por eje, con arranque suave y frenado al final.
-			const float Tau = FMath::Max(RecoilOv(CVarRecoverTau, WeaponRecoil.RecoverTauSec), 0.005f);
-			const float Ramp = FMath::Max(RecoilOv(CVarRecoverRamp, WeaponRecoil.RecoverRampSec), 0.f);
-			auto Recover = [&](double& Off, double& Vel, float MaxSpeed)
+			if (FMath::IsNearlyZero(Off, 1e-4) && FMath::IsNearlyZero(Vel, 1e-3))
 			{
-				if (MaxSpeed <= 0.f || FMath::IsNearlyZero(Off, 1e-5)) { Off = 0.0; Vel = 0.0; return; }
-				const double Target = -FMath::Sign(Off) * FMath::Min((double)MaxSpeed, FMath::Abs(Off) / Tau);
-				Vel = Ramp > 0.f ? FMath::FInterpTo(Vel, Target, DeltaTime, 1.f / Ramp) : Target;
-				double Step = Vel * DeltaTime;
-				if (Step * Off > 0.0) Step = 0.0;                          // nunca se aleja del centro
-				else if (FMath::Abs(Step) > FMath::Abs(Off)) Step = -Off;  // ni se pasa
-				Off += Step;
-			};
-			Recover(AccumulatedRecoilOffset.X, RecoveryVelocity.X, HSpeed);
-			Recover(AccumulatedRecoilOffset.Y, RecoveryVelocity.Y, VSpeed);
-		}
-		else
-		{
-			AccumulatedRecoilOffset = FMath::Vector2DInterpTo(AccumulatedRecoilOffset, FVector2D::ZeroVector, DeltaTime, RecoilRecoverySpeed);
-		}
+				Off = 0.0;
+				Vel = 0.0;
+				return;
+			}
+			const double Acc = -Off * (Omega * Omega) - Vel * (2.0 * Zeta * Omega);
+			Vel += Acc * DeltaTime;
+			if (MaxSpeed > 0.f)
+			{
+				Vel = FMath::Clamp(Vel, -(double)MaxSpeed, (double)MaxSpeed);
+			}
+			Off += Vel * DeltaTime;
+		};
+
+		const float FallbackSpeed = FMath::Max(RecoilRecoverySpeed, 1.f) * 15.f;
+		RecoverSpring(AccumulatedRecoilOffset.X, RecoveryVelocity.X, HSpeed > 0.f ? HSpeed : FallbackSpeed);
+		RecoverSpring(AccumulatedRecoilOffset.Y, RecoveryVelocity.Y, VSpeed > 0.f ? VSpeed : FallbackSpeed);
 		PendingRecoveryDelta += AccumulatedRecoilOffset - Before;
 	}
 

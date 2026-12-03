@@ -352,6 +352,12 @@ public:
 	// Peso del clip de recoil en Fire/ADSFire: depende del kick por tiro (stats del arma). SetFireKickDeg lo llama el Character en cada tiro.
 	float GetFireClipWeight() const;
 	void SetFireKickDeg(float Deg);
+	// Vuelta lenta del empuje del clip de disparo en cadera (FWeaponFeelStats::HipRecovery*; lo pone el Character cada cuadro).
+	void SetHipRecovery(float DelaySec, float Omega, float Zeta) { HipPushDelay = DelaySec; HipPushOmega = Omega; HipPushZeta = Zeta; }
+	// true mientras la acción actual es de la familia del disparo (no tiene que frenar la recarga en vacío).
+	bool IsFireFamilyAction() const;
+	// Solo el clip de disparo de cadera: sigue en curso y trae su propia vuelta (no cortarlo con fire_settle).
+	bool IsHipFireReturning() const { return CurrentAction == EMW19WeaponAction::Fire && IsActionRunning(); }
 
 	UFUNCTION(BlueprintPure, Category = "MW19|Anim|Action", meta = (BlueprintThreadSafe))
 	float GetActionPoseLWeight() const;
@@ -523,7 +529,9 @@ private:
 // Kick de camara por tiro (grados, de FireShot) que fija el peso del clip de empuje (GetFireClipWeight).
 	float FireKickDegTarget = 0.f;
 	float FireKickDegSmoothed = 0.f;
-	bool bFireSustained = false;
+	float HipPushDelay = 0.135f, HipPushOmega = 6.5f, HipPushZeta = 0.82f;
+	float HipPushAlpha = 1.f, HipPushVel = 0.f; // 1 = empuje entero del clip, 0 = ya volvió
+	bool UpdateHipPush(float DeltaSeconds); // true = el clip sigue retenido
 	double FireLastTriggerTime = -100.0;
 	float ActionRewindTarget = 0.f;
 	float ActionRealTimeElapsed = 0.f; // segundos reales desde el último TriggerAction
@@ -577,6 +585,10 @@ private:
 	UPROPERTY(Transient)
 	mutable TMap<TObjectPtr<UAnimSequence>, TObjectPtr<UAnimSequence>> ADSVariantCache;
 	FMW19AnimTriplet GetADSVariant(const FMW19AnimTriplet& Hip) const;
+	// Deja resueltos en el hilo del juego los clips de recarga (vacío y _ads) del arma actual, antes de que los pida el ABP.
+	void ResolveReloadClips();
+	UPROPERTY(Transient)
+	TObjectPtr<UWeaponAnimSet> ResolvedReloadSet;
 	bool bReloadADS = false;
 	float ReloadTargetDuration = 0.f;
 	UPROPERTY(Transient)

@@ -517,6 +517,34 @@ cargador fuera de cuadro.
 - Las capas PoseL/PoseR de la recarga de cadera no se aplican sobre el clip `_ads` (`cg_reloadADSLayers 0`); el alineado
   de ADS sigue al clip como siempre (si se congela, el arma se va a la derecha y no se parece al video).
 - Capturas: `Scripts/anim/ads_reload_shots.ps1 -Weapon kastov|m4`.
+- Distancia al ojo (`ReloadADSDepthLock`, `cg_reloadADSDepth`, 0,7): el clip `_ads` aleja el arma ~15 cm y parecía un FOV trabado.
+  0 = clip entero, 1 = distancia normal del ADS (el cajón de la Kastov tapa la mira). 0,7 iguala el tamaño del video.
+- El foco fijo del disparo (`FireAnimADSDepthLock`) ya no toma como referencia una pose de recarga o de cadera: usa la del
+  ADS quieto del arma (se mide sola; valores iniciales en `[Keeper.ADSFocusRef]` de `Config/DefaultGame.ini`).
+
+## Juego de la mano derecha / culata
+
+`Play*` en `FWeaponFeelStats` (`cg_play*`, escala general `cg_gunPlay`, 0 = apagado). Capa visual al final de
+`ApplyGunKick`: retroceso, cabeceo y roll con resorte propio (6,5 Hz / 0,45). El punto fijo es la boca en cadera y el poste
+de la mira en ADS, y el retroceso va por la línea ojo-punto fijo: ese punto no se mueve en pantalla ni cambia la bala.
+Usa su propio generador al azar. En ADS el movimiento al caminar va solo en roll para no despegar alza y guión.
+Retroceso por tiro: `PlayBackHip` 1,2 cm (antes 0,9) y `PlayBackADS` 0,6 cm (antes 0,35).
+
+## Techo vertical en ráfaga de cadera (primer tiro aparte)
+
+El primer tiro usa `HipWristRiseStackMax` (muñeca) y `HipRiseStackMax` (giro del brazo + Z) enteros. Desde el segundo, el
+techo baja con exp(-0,5 n) hasta `HipWristBurstRiseMax` (`cg_hipWristBurstMax`) y `HipRiseBurstMax`
+(`cg_hipRiseBurstMax`); la muñeca con rodilla suave. El default (1,15 / 0,6) no hace nada y es el del M4; la Kastov lleva
+0,4 / 0,15 en su Data Asset (`Scripts/kastov_hip_burst_1202.py`). Los resortes de vuelta no cambian.
+
+Kastov, pantalla de 360 px (reposo ~221, centro 180): boca sostenida 198 -> 210. Aporte a la subida antes del cambio: clip de
+disparo de IW ~11 px, giro del brazo ~9 px, muñeca ~4 px. El clip no se tocó (`cg_fireClipWeightPerDegHip`).
+
+## Golpe de cámara por tiro (2026-12-02)
+
+`CameraKickHipPitchScale` 1,18 (`cg_shotShakeHipPitch`, nuevo, solo hacia arriba en cadera), `CameraKickADSPitchScale`
+0,8 -> 0,95 y `CameraKickADSRollScale` 0,35 -> 0,45. El yaw al azar y las frecuencias no cambian (ADS ~4 Hz; cadera
+9 rad/s = ~1,4 Hz).
 
 ## FOV del viewmodel en ADS y fuego sostenido en cadera (video 2026-12-02 03-11-31)
 

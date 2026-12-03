@@ -97,39 +97,48 @@ void UMW19CameraComponent::SetIsAiming(bool bNewIsAiming)
 static TAutoConsoleVariable<float> CVarShotShakePitch(TEXT("cg_shotShakePitch"), -1.f, TEXT("Golpe de cámara por tiro hacia arriba (grados aprox. del pico; MW19 ADS ~0,3)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarShotShakeYaw(TEXT("cg_shotShakeYaw"), -1.f, TEXT("Sacudón lateral al azar por tiro (grados aprox. del pico; MW19 ADS ~0,45)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarShotShakeFreq(TEXT("cg_shotShakeFreq"), -1.f, TEXT("Frecuencia (Hz) del resorte del golpe de cámara por tiro."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarShotShakeDamping(TEXT("cg_shotShakeDamping"), -1.f, TEXT("Amortiguación del golpe de cámara por tiro."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShotShakeDamping(TEXT("cg_shotShakeDamping"), -1.f, TEXT("Amortiguación del golpe de cámara por tiro (en ADS manda cg_shotShakeADSDamping)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarCamTurnRoll(TEXT("cg_camTurnRoll"), -1.f, TEXT("Roll de cámara por inercia de giro: grados por cada grado/s de giro."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarCamTurnRollMax(TEXT("cg_camTurnRollMax"), -1.f, TEXT("Roll máximo de cámara al girar (grados)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarCamTurnRollFreq(TEXT("cg_camTurnRollFreq"), -1.f, TEXT("Frecuencia (Hz) del resorte del roll de cámara."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarShotShakeHipScale(TEXT("cg_shotShakeHipScale"), -1.f, TEXT("Golpe de cámara en cadera respecto de ADS."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShotShakeHipPitch(TEXT("cg_shotShakeHipPitch"), -1.f, TEXT("Cadera: escala del golpe de cámara hacia arriba."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarRecoilShakeRoll(TEXT("cg_recoilShakeRoll"), 0.12f,
 	TEXT("Grados de roll al azar que suma cada disparo a la cámara (se desvanece solo). 0 = apagado."), ECVF_Default);
 
 static TAutoConsoleVariable<int32> CVarShotShakeRecoilLink(TEXT("cg_shotShakeRecoilLink"), 1,
 	TEXT("1 = el golpe de cámara por tiro sale del recoil del tiro: arriba = recoil vertical x CameraKickPitch; costado al azar = (vertical + horizontal) x CameraKickYaw. 0 = golpe fijo por tiro (antes)."), ECVF_Default);
 
+static TAutoConsoleVariable<float> CVarShotShakeADSPitch(TEXT("cg_shotShakeADSPitch"), -1.f, TEXT("ADS: escala del golpe de cámara hacia arriba."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShotShakeADSYaw(TEXT("cg_shotShakeADSYaw"), -1.f, TEXT("ADS: escala del sacudón lateral."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShotShakeADSRoll(TEXT("cg_shotShakeADSRoll"), -1.f, TEXT("ADS: escala del roll de cámara por tiro."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShotShakeADSFreq(TEXT("cg_shotShakeADSFreq"), -1.f, TEXT("ADS: escala de la frecuencia (CameraKickFreqHz) del resorte de cámara."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShotShakeADSDamping(TEXT("cg_shotShakeADSDamping"), -1.f, TEXT("ADS: amortiguación del resorte de cámara."), ECVF_Default);
+
 void UMW19CameraComponent::AddRecoilShake(float VerticalDegrees, float HorizontalDegrees, float RawVertical, float RawHorizontal)
 {
-	// Escalamos MUY para abajo el recoil "crudo" del arma: esto es un cosquilleo cosmético,
-	// el recoil real lo muestra la animación del arma (PlayFireMontage), no la cámara.
-	const float ScaledVertical = VerticalDegrees * RecoilShakeScale;
-	const float ScaledHorizontal = HorizontalDegrees * RecoilShakeScale;
+	// Impulso directo al resorte de cámara (sin filtro previo que disipe el primer tiro).
+	// En cadera: ω = 9.0 rad/s (retorno lento de ~480-550 ms); en ADS: más lento y chico (CameraKickADS*).
+	const float BaseW = 2.f * PI * FMath::Max(FeelOvCam(CVarShotShakeFreq, Feel.CameraKickFreqHz) * FeelOvCam(CVarShotShakeADSFreq, Feel.CameraKickADSFreqScale), 0.1f);
+	const float W = FMath::Lerp(9.0f, BaseW, ADSAlpha);
+	const float WRoll = W * 0.85f;
+	const bool bLink = CVarShotShakeRecoilLink.GetValueOnGameThread() != 0;
+	const float RV = FMath::Abs(RawVertical), RH = FMath::Abs(RawHorizontal);
+	const float KP = FeelOvCam(CVarShotShakePitch, Feel.CameraKickPitch) * (bLink ? FMath::Max(RV, 0.45f) : 1.f);
+	const float KY = FeelOvCam(CVarShotShakeYaw, Feel.CameraKickYaw) * (bLink ? FMath::Max(RV + RH, 0.55f) : 1.f);
+	const float PitchScale = FMath::Lerp(FeelOvCam(CVarShotShakeHipPitch, Feel.CameraKickHipPitchScale), FeelOvCam(CVarShotShakeADSPitch, Feel.CameraKickADSPitchScale), ADSAlpha);
+	const float ADSYawScale = FMath::Lerp(1.f, FeelOvCam(CVarShotShakeADSYaw, Feel.CameraKickADSYawScale), ADSAlpha);
+	const float HipScale = FeelOvCam(CVarShotShakeHipScale, Feel.CameraKickHipScale);
+	const float A = FMath::Lerp(HipScale, 1.f, ADSAlpha);
 
-	TargetShakeOffset.Pitch = FMath::Clamp(TargetShakeOffset.Pitch - ScaledVertical, -RecoilShakeMaxDegrees, RecoilShakeMaxDegrees);
-	TargetShakeOffset.Yaw = FMath::Clamp(TargetShakeOffset.Yaw + ScaledHorizontal, -RecoilShakeMaxDegrees, RecoilShakeMaxDegrees);
-	{
-		const float W = 2.f * PI * FMath::Max(FeelOvCam(CVarShotShakeFreq, Feel.CameraKickFreqHz), 0.1f);
-		const float A = bIsAiming ? 1.f : FeelOvCam(CVarShotShakeHipScale, Feel.CameraKickHipScale);
-		// Vinculado al recoil (Ghost 2026-12-01): CameraKickPitch / CameraKickYaw pasan a ser multiplicadores del recoil del tiro.
-		const bool bLink = CVarShotShakeRecoilLink.GetValueOnGameThread() != 0;
-		const float RV = FMath::Abs(RawVertical), RH = FMath::Abs(RawHorizontal);
-		const float KP = FeelOvCam(CVarShotShakePitch, Feel.CameraKickPitch) * (bLink ? RV : 1.f);
-		const float KY = FeelOvCam(CVarShotShakeYaw, Feel.CameraKickYaw) * (bLink ? RV + RH : 1.f);
-		ShotShakeVel += FVector2D(FMath::FRandRange(-1.f, 1.f) * KY, KP) * (A * W);
-	}
-	// Micro-roll al azar por tiro (casi imperceptible): le saca lo mecánico a la ráfaga sin mover la mira.
-	const float RollAmp = CVarRecoilShakeRoll.GetValueOnGameThread() * (bIsAiming ? 0.5f : 1.f);
-	TargetShakeOffset.Roll = FMath::Clamp(TargetShakeOffset.Roll + FMath::FRandRange(-RollAmp, RollAmp), -RollAmp * 2.f, RollAmp * 2.f);
+	const float PitchJitter = FMath::FRandRange(0.88f, 1.12f);
+	const float YawImpulse = FMath::FRandRange(-1.f, 1.f) * KY * ADSYawScale + HorizontalDegrees * RecoilShakeScale * 0.5f * ADSYawScale;
+	const float PitchImpulse = KP * PitchJitter * PitchScale + VerticalDegrees * RecoilShakeScale * 0.35f * PitchScale;
+	ShotShakeVel += FVector2D(YawImpulse, PitchImpulse) * (A * W);
+
+	// Micro-roll de cámara por resorte con variación aleatoria por tiro.
+	const float RollAmp = CVarRecoilShakeRoll.GetValueOnGameThread() * FMath::Lerp(1.5f, FeelOvCam(CVarShotShakeADSRoll, Feel.CameraKickADSRollScale), ADSAlpha);
+	ShotShakeRollVel += FMath::FRandRange(-1.f, 1.f) * RollAmp * WRoll * 1.4f;
 }
 
 float UMW19CameraComponent::GetCurrentSpeed2D() const
@@ -214,16 +223,12 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	AppliedStanceCamLoc = StanceCamOffset.GetLocation();
 	SetRelativeLocation(BaseLoc + AppliedStanceCamLoc);
 
-	// ---------------- RECOIL SHAKE ----------------
-	// Decae rápido de vuelta a cero: es un "cosquilleo" corto y seco, no un offset persistente.
-	TargetShakeOffset = FMath::RInterpTo(TargetShakeOffset, FRotator::ZeroRotator, DeltaTime, RecoilShakeDecaySpeed * 0.4f);
-	CurrentShakeOffset = FMath::RInterpTo(CurrentShakeOffset, TargetShakeOffset, DeltaTime, RecoilShakeDecaySpeed);
-	// Golpe de cámara por tiro (MW19, M4 ADS video 2026-11-28): la vista salta en el cuadro del tiro, se pasa un poco
-	// hacia arriba y vuelve, con un sacudón lateral al azar. Resorte amortiguado rápido.
+	// ---------------- RECOIL SHAKE (Resorte amortiguado: ω=9.0 rad/s, ζ=0.78 en cadera) ----------------
 	{
-		const float W = 2.f * PI * FMath::Max(FeelOvCam(CVarShotShakeFreq, Feel.CameraKickFreqHz), 0.1f);
-		const float Z = FMath::Clamp(FeelOvCam(CVarShotShakeDamping, Feel.CameraKickDamping), 0.05f, 2.f);
-		// Cuadros muy largos (capturas, enganches): se recorta el paso para que el resorte no se vuelva inestable.
+		const float BaseW = 2.f * PI * FMath::Max(FeelOvCam(CVarShotShakeFreq, Feel.CameraKickFreqHz) * FeelOvCam(CVarShotShakeADSFreq, Feel.CameraKickADSFreqScale), 0.1f);
+		const float W = FMath::Lerp(9.0f, BaseW, ADSAlpha);
+		const float WRoll = W * 0.85f;
+		const float Z = FMath::Lerp(0.78f, FMath::Clamp(FeelOvCam(CVarShotShakeADSDamping, Feel.CameraKickADSDamping), 0.05f, 2.f), ADSAlpha);
 		const float Dts = FMath::Min(DeltaTime, 0.033f);
 		const int32 N = FMath::Clamp(FMath::CeilToInt(Dts / 0.004f), 1, 16);
 		const float Hs = Dts / N;
@@ -232,6 +237,10 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			const FVector2D Acc = -ShotShakeAngle * (W * W) - ShotShakeVel * (2.f * Z * W);
 			ShotShakeVel += Acc * Hs;
 			ShotShakeAngle += ShotShakeVel * Hs;
+
+			const float RollAcc = -ShotShakeRoll * (WRoll * WRoll) - ShotShakeRollVel * (2.f * Z * WRoll);
+			ShotShakeRollVel += RollAcc * Hs;
+			ShotShakeRoll += ShotShakeRollVel * Hs;
 		}
 	}
 	// Roll de cámara por inercia de giro: al girar rápido la vista se inclina un poco hacia el lado del giro (como la
@@ -254,7 +263,7 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			TurnRoll += TurnRollVel * Hs;
 		}
 	}
-	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(CurrentShakeOffset + FRotator(ShotShakeAngle.Y, ShotShakeAngle.X, TurnRoll))).Rotator());
+	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(FRotator(ShotShakeAngle.Y, ShotShakeAngle.X, ShotShakeRoll + TurnRoll))).Rotator());
 }
 
 float UMW19CameraComponent::GetEffectiveADSTime(bool bIn) const

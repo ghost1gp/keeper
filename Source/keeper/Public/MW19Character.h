@@ -599,6 +599,8 @@ private:
 	// con un resorte amortiguado, ver KickSmoothingMs en el Data Asset del arma).
 	FVector2D PendingAimKick = FVector2D::ZeroVector;
 	FVector2D AimKickVelocity = FVector2D::ZeroVector; // derivada de lo que falta aplicar (resorte del kick)
+	FVector2D PendingAimAttack = FVector2D::ZeroVector; // filtro de 2do orden (ataque en S de 35-45 ms)
+	FVector2D AimAttackVelocity = FVector2D::ZeroVector;
 	float KickOmegaScale = 1.f; // variación por tiro del ritmo de subida
 	// Kick de cada tiro repartido en el tiempo hasta el tiro siguiente (estilo procedural): en fuego sostenido los
 	// tramos se solapan y la mira sube de forma continua en vez de a escalones. Total y patrón por bala = los de IW.
@@ -610,6 +612,10 @@ private:
 	FVector2D GunKickVel = FVector2D::ZeroVector;
 	FVector HipWristAngle = FVector::ZeroVector; // cadera: golpe del arma en la muñeca derecha (yaw, pitch, roll; grados)
 	FVector HipWristVel = FVector::ZeroVector;
+	FVector HipWristHold = FVector::ZeroVector; // parte del golpe que queda sostenida y vuelve lento (HipWristHoldShare)
+	FVector HipWristHoldVel = FVector::ZeroVector;
+	// 0 durante la espera después del último tiro, 1 con la vuelta de cadera a pleno.
+	float GetHipRecoveryAlpha() const;
 	float ADSSightSagTarget = 0.f; // grados que la mira baja en ADS por la ráfaga (objetivo)
 	float ADSSightSag = 0.f;       // aplicado (suavizado)
 	FVector2D IdleSwayGunLP = FVector2D::ZeroVector;      // sway idle de la vista filtrado (donde está el arma)
@@ -646,6 +652,10 @@ private:
 	float SwayRollVel = 0.f;
 	FVector VmKickPos = FVector::ZeroVector;
 	FVector VmKickPosVel = FVector::ZeroVector;
+	FVector PendingVmPosImpulse = FVector::ZeroVector; // filtro de 2do orden para impulso suave de posición
+	FVector2D PendingVmRotImpulse = FVector2D::ZeroVector; // filtro de 2do orden para rotación (yaw, pitch)
+	float PendingVmRollImpulse = 0.f;
+	float VmKickRisePending = 0.f; // cm de golpe ADS que faltan por aplicar (cg_adsKickRiseMs)
 	float VmKickRoll = 0.f;
 	float VmKickRollVel = 0.f;
 	TArray<float> VmKickBurstTable;
@@ -655,6 +665,17 @@ private:
 	FRotator VmBreathRot = FRotator::ZeroRotator;
 	float VmBreathTime = 0.f;
 	void UpdateViewmodelBreath(float DeltaTime);
+
+	// Juego de la mano derecha / culata (FWeaponFeelStats Play*). X = cm hacia atrás, Y = pitch, Z = roll.
+	FVector GunPlay = FVector::ZeroVector;
+	FVector GunPlayVel = FVector::ZeroVector;
+	FRandomStream GunPlayRand{7919}; // propio: no toca la secuencia al azar de la trepada
+	float GunPlayPrevADS = 0.f;
+	float GunPlayPrevYaw = 0.f;
+	float GunPlayTime = 0.f;
+	void AddGunPlayImpulse();
+	void UpdateGunPlay(float DeltaTime);
+	void ApplyGunPlay(FTransform& InOutArmsRel) const;
 	void UpdateStanceAnims(float DeltaTime);
 public:
 	// Impulso externo al viewmodel (flinch, golpes): velocidad en cm/s (cámara) y grados/s (pitch, yaw, roll).
@@ -889,6 +910,13 @@ private:
 	FVector ADSFireLockReference = FVector::ZeroVector;
 	bool bADSFireLockReferenceValid = false;
 	float ADSFireLockWeight = 0.f;
+	bool bADSFireLockRefInPose = false; // la referencia se tomó en ADS completo y sin recarga
+
+	// Dónde queda el foco en el ADS quieto de esta arma (sin ADSViewmodelDepthCm). Arranca con [Keeper.ADSFocusRef] de Game.ini.
+	FVector ADSFocusRef = FVector::ZeroVector;
+	bool bADSFocusRefValid = false;
+	TWeakObjectPtr<const AActor> ADSFocusRefWeapon;
+	float ReloadADSDepthWeight = 0.f;
 
 	// Malla del viewmodel que tiene el hueso (primero el arma y sus piezas, después los brazos).
 public:
@@ -912,6 +940,10 @@ private:
 	// true después del primer Input_Fire con cargador vacío de este apretón de gatillo — evita
 	// spamear OnDryFire / auto-recarga cada frame mientras se mantiene el botón.
 	bool bEmptyTriggerHandled = false;
+	// Salió la última bala: el Tick recarga solo apenas se pueda, aunque ya se haya soltado el gatillo.
+	bool bPendingEmptyReload = false;
+	bool CanReactToEmptyMagazine() const;
+	void UpdateEmptyMagazine();
 
 	// Sonidos: disparos en el apretón actual (el primero lleva la capa FirstShot) y última variación usada
 	// de cada lista (para no repetirla).
