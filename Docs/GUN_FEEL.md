@@ -519,6 +519,10 @@ cargador fuera de cuadro.
 - Capturas: `Scripts/anim/ads_reload_shots.ps1 -Weapon kastov|m4`.
 - Distancia al ojo (`ReloadADSDepthLock`, `cg_reloadADSDepth`, 0,7): el clip `_ads` aleja el arma ~15 cm y parecía un FOV trabado.
   0 = clip entero, 1 = distancia normal del ADS (el cajón de la Kastov tapa la mira). 0,7 iguala el tamaño del video.
+- Inclinación (`ReloadADSSightLock`, `cg_reloadADSSightLock`, 0,5): cuánto se endereza el giro del clip `_ads`. Con 0 el cajón de
+  la Kastov tapaba la mira al entrar el cargador (~1,4-1,9 s); con 1 no se ve el fondo del cajón como en el video. La causa
+  era que `ApplyADSSightLock` tomaba la pose de la recarga como referencia del ADS quieto; ahora la ignora. El M4
+  (`bADSAlignRearToFront`) sigue siempre a 1.
 - El foco fijo del disparo (`FireAnimADSDepthLock`) ya no toma como referencia una pose de recarga o de cadera: usa la del
   ADS quieto del arma (se mide sola; valores iniciales en `[Keeper.ADSFocusRef]` de `Config/DefaultGame.ini`).
 
@@ -529,6 +533,20 @@ cargador fuera de cuadro.
 de la mira en ADS, y el retroceso va por la línea ojo-punto fijo: ese punto no se mueve en pantalla ni cambia la bala.
 Usa su propio generador al azar. En ADS el movimiento al caminar va solo en roll para no despegar alza y guión.
 Retroceso por tiro: `PlayBackHip` 1,2 cm (antes 0,9) y `PlayBackADS` 0,6 cm (antes 0,35).
+
+**Parte delantera** (`PlayFront*`, `cg_playFront*`, 2026-12-03): segunda capa con el punto fijo atrás (`j_gun` en cadera, el
+alza en ADS), para que el guardamanos, el poste y la boca no queden clavados. Golpe al azar por tiro (8 Hz / 0,35, no se
+acumula en ráfaga) más una deriva lenta que en ADS se apaga al caminar. La mano izquierda va pegada al arma (el IK final es
+relativo a `j_gun`), así que la acompaña. La bala sigue al poste. Default 0 (M4 igual); Kastov 0,6 / 0,3 por tiro y 0,5 / 0,3
+de deriva, cadera / ADS (`Scripts/kastov_ads_zoom_front_1203.py`). Poste en ráfaga ADS: rango 3 -> 12 px a 1080p.
+
+## Correcciones del 2026-12-03
+
+- **Zoom ADS de la Kastov**: `ADSZoomFOV` 71,4 -> 63,5.
+- **Doble disparo**: `FireShot` arrastraba al tiro siguiente todo el tiempo de más desde el anterior; con clics cada 100-200 ms
+  la segunda bala salía 16 ms después. Ahora arrastra como mucho un cuadro. Además `Input_Fire` exige el gatillo apretado.
+- **Canteo en ADS**: `cg_adsCantDeg` 1,65 -> 0 (pedido de Ghost; 1,65 era lo medido en MW19).
+- **Sonidos de recarga en ADS**: los cues van con el nombre del clip de cadera; `<clip>_ads` ahora los comparte.
 
 ## Techo vertical en ráfaga de cadera (primer tiro aparte)
 
@@ -558,6 +576,28 @@ disparo de IW ~11 px, giro del brazo ~9 px, muñeca ~4 px. El clip no se tocó (
 - **M4 vuelve a FOV 56** (`Scripts/ads_vm_fov_1202c.py`): con 71 el desfase alza/poste caminando en ADS (referencia `Call of Duty 2026-11-27 00-07-40.mp4`, suite sway_ads) bajaba ~25 %. Kastov con 78 / -3 queda dentro de tolerancia en `sight_osc`; `sight_y` +2,5 px.
 - Espejo de codigo: https://github.com/ghost1gp/keeper (privado, solo codigo; `Scripts/sync_code_repo.ps1`, hook post-commit).
 - Hook post-commit del espejo de codigo corre en primer plano.
+
+## Segunda ronda del 2026-12-03
+
+- **Zoom de ADS de la Kastov**: `ADSZoomFOV` 63,5 ya se aplicaba al equipar (FOV del mundo). Lo que Ghost ajustaba por consola
+  era `cg_viewmodelFovADS` (tamaño del arma en ADS), que pisa `ADSViewmodelFOV` (78). Ahora los dos en 63,5
+  (`Scripts/kastov_ads_vm_fov_1203.py`). La profundidad sigue en -3.
+- **Desfase dinámico alza/poste**: `cg_adsSightLock` alineaba el alza con el poste en cada cuadro; caminando el desfase
+  quedaba en 0,1-0,3 px (Kastov y M4). Ahora el bloqueo se afloja al caminar (`ADSSightLockMoving`, `cg_adsSightLockMove`;
+  vuelve entero disparando o recargando) y al girar el arma se atrasa alrededor del poste con el resorte del sway
+  (`ADSTurnGapDeg` por 100 grados/s y `ADSTurnGapMaxDeg`; `cg_adsTurnGap`, `cg_adsTurnGapMax`). El poste y la bala no se
+  mueven. Sin canteo. Medido con `[POSELOG]` (alza - poste, px a 1080p), MW19 caminando 17-20 x / 12-15 y:
+  Kastov 0,35 / 0,10 / 0,14 -> caminando 18,5 x 8,2, girando 6-8 px a 60 grados/s y 17,6 a 180;
+  M4 0,75 / 0,05 / 0,075 -> caminando 18-29 x 9-11, girando 6,8 y 16,9 (`Scripts/ads_sight_gap_1203.py`).
+- **Inspect**: el arma nunca se separa del `j_gun` de los brazos (`cg_gripLog`, desvío 0). Las capas procedurales
+  (respiración, `Play*`, delantera) mecían todo el viewmodel 0,4-0,8 grados de media (hasta 2) sobre pivotes que el clip
+  mueve: durante el inspect se apagan en 0,2 s y el sway de giro queda a la mitad (`cg_inspectProcOff`). Las mallas del
+  arma (receiver, cargador) se evalúan después de sincronizar su clip con los brazos (`cg_weaponTickAfterArms`): el
+  temblor del cargador contra la mano bajó 10-14 %. Los saltos de muñeca contra el arma que quedan son del clip.
+- **Foley de la M4**: los tiempos eran los notetracks de `vm_p01_ar_mike4_*.seanim` (MWII), pero los .wav estaban
+  asignados por orden de nombre. Con el cargador y el cerrojo medidos en el juego: inspect corrido un lugar (magout en 02,
+  magin 03, magbump 04, charge 05, return 06, mvt2 07) y recarga con 02/03 cambiados (mvt1 / magout). La recarga en vacío
+  ya coincidía. `Scripts/m4_foley_sync_1203.py`.
 
 ## Martillazo en ADS (2026-12-02)
 

@@ -618,6 +618,14 @@ struct FWeaponFeelStats
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayLookRoll = 0.6f; // grados girando la vista a 180 °/s. cg_playLookRoll
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayAimRoll = 0.9f; // grados al subir o bajar la mira. cg_playAimRoll
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayMoveADSScale = 0.35f; // cuánto queda del movimiento (caminar y girar) en ADS. cg_playMoveADS
+	// Juego de la parte delantera (guardamanos, poste, boca): gira alrededor del agarre en cadera y del alza en ADS, con la
+	// mano izquierda pegada al arma. En ADS la bala sigue al poste tal como se ve. 0 = delantera fija (default).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontHip = 0.f; // grados de pico por tiro, dirección al azar. cg_playFrontHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontADS = 0.f; // cg_playFrontADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayHip = 0.f; // grados de deriva lenta sin disparar. cg_playFrontSwayHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayADS = 0.f; // cg_playFrontSwayADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontFreqHz = 8.f; // cg_playFrontFreq
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontDamping = 0.35f; // cg_playFrontDamping
 
 	// --- Cargador vacío ---
 	// Segundos desde la última bala hasta la recarga automática (o el clic), sin esperar a que termine el clip de disparo.
@@ -675,6 +683,10 @@ struct FWeaponFeelStats
 	// aleja ~15 cm y se ve chica, como si el FOV quedara trabado hasta terminar). 0,7 = tamaño de MW19 en Kastov y M4
 	// (2026-12-02 03-11-31.mp4); con 1 el cajón de la Kastov tapa la mira. cg_reloadADSDepth
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSDepthLock = 0.7f;
+	// Recargando apuntado: cuánto se endereza la inclinación que trae el clip _ads (gira alrededor del guión). 1 = el arma
+	// queda como en el ADS quieto; 0 = la inclinación entera (al entrar el cargador el cajón de la Kastov tapa la mira).
+	// Las armas con bADSAlignRearToFront siguen siempre a 1. cg_reloadADSSightLock
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSSightLock = 0.5f;
 
 	// --- Caminar en ADS (stride): cuánto se corre la mira según la dirección. Medido en MW19 (video
 	// M4-Kastov-ADS-Sway-8dir.mp4, px a 1080p): de costado la mira va hacia el lado contrario (M4 ±9 px, Kastov ±3 px) y
@@ -688,4 +700,12 @@ struct FWeaponFeelStats
 	// M4-Kastov-ADS-Sway-8dir.mp4: en la M4 el poste casi no se mueve y el anillo trasero se balancea alrededor (2 px).
 	// La Kastov ya mueve el poste poco (±3 px): 10 deja su sway calibrado. cg_adsFrontPostMaxPx (-1 = este valor).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSFrontPostMaxPx = 10.f;
+	// Desfase dinámico alza/poste (Ghost 2026-12-03). Caminando en ADS, cuánto queda del bloqueo que alinea el alza con el poste
+	// (cg_adsSightLock): 1 = las dos miras se mueven juntas (antes), 0 = el alza se balancea libre con el paso. Con 0 la Kastov
+	// da ~21 px de oscilación lateral alza-poste; MW19 (M4-Kastov-ADS-Sway-8dir.mp4) 17-20. cg_adsSightLockMove
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSSightLockMoving = 0.2f;
+	// Girando en ADS: grados que el arma se atrasa alrededor del poste por cada 100 grados/s de giro (el alza se corre hacia
+	// el lado del giro y vuelve con un rebote al frenar; el poste y la bala no se mueven). cg_adsTurnGap / cg_adsTurnGapMax
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSTurnGapDeg = 0.13f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSTurnGapMaxDeg = 0.2f;
 };

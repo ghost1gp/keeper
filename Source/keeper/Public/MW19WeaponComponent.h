@@ -242,6 +242,7 @@ private:
 	bool bIsAiming = false;
 	int32 ShotsFiredInBurst = 0;
 	float TimeSinceLastShot = 999.f;
+	float LastTickDelta = 0.f;
 	float SprintEndCooldown = 0.f;
 	float CurrentSpreadMultiplier = 1.f;
 

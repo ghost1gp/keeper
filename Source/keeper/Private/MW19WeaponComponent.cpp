@@ -323,7 +323,10 @@ FVector2D UMW19WeaponComponent::FireShot()
 	// entre tiros); si se reseteara a 0, cada tiro se iría al frame siguiente y la ráfaga sonaría irregular.
 	{
 		const float TimeBetweenShots = 60.f / FMath::Max(RoundsPerMinute, 1.f);
-		TimeSinceLastShot = (TimeSinceLastShot >= TimeBetweenShots && TimeSinceLastShot < TimeBetweenShots * 2.f) ? TimeSinceLastShot - TimeBetweenShots : 0.f;
+		// Solo el sobrante de UN cuadro: con clics rápidos (100-200 ms entre tiros) se arrastraba todo el tiempo de más y la
+		// segunda bala salía ~16 ms después de la primera, con el botón todavía apretado o recién soltándose.
+		const float Extra = TimeSinceLastShot - TimeBetweenShots;
+		TimeSinceLastShot = (Extra > 0.f && Extra <= LastTickDelta + KINDA_SMALL_NUMBER) ? FMath::Min(Extra, TimeBetweenShots * 0.99f) : 0.f;
 	}
 
 	BroadcastAmmo();
@@ -552,6 +555,7 @@ void UMW19WeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	}
 
 	TimeSinceLastShot += DeltaTime;
+	LastTickDelta = DeltaTime;
 
 	// --- Recarga ---
 	if (bIsReloading)

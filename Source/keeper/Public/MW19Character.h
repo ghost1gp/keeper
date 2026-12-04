@@ -676,6 +676,11 @@ private:
 	void AddGunPlayImpulse();
 	void UpdateGunPlay(float DeltaTime);
 	void ApplyGunPlay(FTransform& InOutArmsRel) const;
+	// Juego de la parte delantera (yaw, pitch en grados).
+	FVector2D GunFront = FVector2D::ZeroVector;
+	FVector2D GunFrontVel = FVector2D::ZeroVector;
+	FRandomStream GunFrontRand{104729};
+	void ApplyGunFront(FTransform& InOutArmsRel) const;
 	void UpdateStanceAnims(float DeltaTime);
 public:
 	// Impulso externo al viewmodel (flinch, golpes): velocidad en cm/s (cámara) y grados/s (pitch, yaw, roll).
@@ -901,6 +906,10 @@ private:
 	friend struct FMW19PostArmsAnimTickFunction;
 	FMW19PostArmsAnimTickFunction PostArmsAnimTick;
 	void PostArmsAnimationUpdate(float DeltaTime);
+	// Mallas del arma después de PostArmsAnimTick (cg_weaponTickAfterArms).
+	void UpdateWeaponTickOrder();
+	TWeakObjectPtr<AMW19WeaponActor> TickOrderWeapon;
+	bool bTickOrderOn = false;
 
 	// Transform relativa de los brazos que dejó el Tick (base + sway + pared), antes de la alineación.
 	FTransform ArmsPreAlignRelativeTransform = FTransform::Identity;
@@ -917,6 +926,12 @@ private:
 	bool bADSFocusRefValid = false;
 	TWeakObjectPtr<const AActor> ADSFocusRefWeapon;
 	float ReloadADSDepthWeight = 0.f;
+	float ReloadADSTiltWeight = 0.f; // entra y sale en ~0,15 s para que ReloadADSSightLock no dé un salto
+	float ADSMoveGapWeight = 0.f; // 0..1: cuánto se afloja el bloqueo alza/poste por caminar (ADSSightLockMoving)
+	FVector2D ADSTurnGap = FVector2D::ZeroVector; // grados (yaw, pitch) que el arma se atrasa alrededor del poste al girar
+	FVector2D ADSTurnGapVel = FVector2D::ZeroVector;
+	FVector2D TurnGapLookDeg = FVector2D::ZeroVector; // giro de la vista pedido por el mouse desde el último cuadro (sin recoil)
+	float InspectProcWeight = 0.f; // 0..1: capas procedurales apagadas durante el inspect
 
 	// Malla del viewmodel que tiene el hueso (primero el arma y sus piezas, después los brazos).
 public:
@@ -948,6 +963,7 @@ private:
 	// Sonidos: disparos en el apretón actual (el primero lleva la capa FirstShot) y última variación usada
 	// de cada lista (para no repetirla).
 	int32 ShotsThisTriggerPull = 0;
+	bool bFireHeld = false; // gatillo apretado: Input_Fire no hace nada si ya se soltó
 	TMap<const void*, int32> LastSoundVariation;
 	void PlayWeaponSoundLayer(const TArray<TObjectPtr<class USoundBase>>& Variations, float Volume, class USoundConcurrency* Concurrency = nullptr, float FadeAfterSec = 0.f);
 	// Límite de voces por capa (UE tiene 32 voces por defecto y en full auto se robaban las colas).
