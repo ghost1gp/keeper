@@ -236,6 +236,19 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	// sombras, AA y motion blur), como el viewmodel de Call of Duty.
 	FirstPersonArmsMesh->FirstPersonPrimitiveType = EFirstPersonPrimitiveType::FirstPerson;
 
+	// Cabeza del cuerpo de tercera persona: sigue la pose del cuerpo (SetLeaderPoseComponent en BeginPlay). Mismo trato
+	// que el cuerpo para el dueño (OwnerNoSee), pero con sombra aunque esté oculta (bCastHiddenShadow) y en la luz
+	// indirecta de Lumen (bAffectIndirectLightingWhileHidden). Sin colisión: los impactos se resuelven contra la cápsula/cuerpo.
+	HeadMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("HeadMesh"));
+	HeadMesh->SetupAttachment(GetMesh());
+	HeadMesh->SetOwnerNoSee(true);
+	HeadMesh->bCastHiddenShadow = true;
+	HeadMesh->bAffectIndirectLightingWhileHidden = true;
+	HeadMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HeadMesh->SetGenerateOverlapEvents(false);
+	HeadMesh->bReceivesDecals = false;
+	DefaultHeadMesh = TSoftObjectPtr<USkeletalMesh>(FSoftObjectPath(TEXT("/Game/_main/placeholder/agents/white_dummy/head_c_jup_mp_mike_28_LOD0/head_c_jup_mp_mike_28_LOD0.head_c_jup_mp_mike_28_LOD0")));
+
 	WeaponComponent = CreateDefaultSubobject<UMW19WeaponComponent>(TEXT("WeaponComponent"));
 
 	// Loadout de prueba: la primaria la da el Blueprint (EquipWeapon); la secundaria, esta (se puede cambiar en el BP).
@@ -298,10 +311,37 @@ static void PreloadGameplayAssets()
 	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] %d assets de efectos, sonido y animaciones cargados en %.2f s"), N, FPlatformTime::Seconds() - T0);
 }
 
+static TAutoConsoleVariable<int32> CVarOwnerBodyShadow(TEXT("cg_ownerBodyShadow"), 1,
+	TEXT("1 = el cuerpo y la cabeza propios (ocultos para el dueño) proyectan sombra; 0 = la cabeza hace lo que diga el BP para el cuerpo (CastHiddenShadow)."), ECVF_Default);
+
 void AMW19Character::BeginPlay()
 {
 	Super::BeginPlay();
 	PreloadGameplayAssets();
+	// Cabeza: malla por defecto si el BP no puso una, y la pose del cuerpo. Los agentes de IW traen la cabeza con su propio
+	// esqueleto (j_head, cara...) pero los huesos compartidos (j_spine4, j_neck, j_head) se llaman igual que en el cuerpo:
+	// el leader pose los copia por nombre y los de la cara quedan en su pose de referencia.
+	if (HeadMesh && GetMesh())
+	{
+		if (!HeadMesh->GetSkeletalMeshAsset() && !DefaultHeadMesh.IsNull())
+		{
+			HeadMesh->SetSkeletalMeshAsset(DefaultHeadMesh.LoadSynchronous());
+		}
+		HeadMesh->SetLeaderPoseComponent(GetMesh());
+		const bool bShadow = CVarOwnerBodyShadow.GetValueOnGameThread() != 0;
+		// Sin la sombra del cuerpo, la de la cabeza sola flotaría: las dos van juntas.
+		GetMesh()->bCastHiddenShadow = bShadow || GetMesh()->bCastHiddenShadow;
+		HeadMesh->bCastHiddenShadow = GetMesh()->bCastHiddenShadow;
+		GetMesh()->MarkRenderStateDirty();
+		HeadMesh->MarkRenderStateDirty();
+		if (USkeletalMesh* HM = HeadMesh->GetSkeletalMeshAsset())
+		{
+			const FReferenceSkeleton& HR = HM->GetRefSkeleton();
+			int32 Shared = 0;
+			for (int32 i = 0; i < HR.GetNum(); ++i) { if (GetMesh()->GetBoneIndex(HR.GetBoneName(i)) != INDEX_NONE) ++Shared; }
+			UE_LOG(LogKeeper, Display, TEXT("[HEAD] %s: %d huesos, %d compartidos con el cuerpo (leader pose)"), *HM->GetName(), HR.GetNum(), Shared);
+		}
+	}
 	// Mapas con World Partition (proto): todas las zonas cargadas desde el principio. Si no, cada zona nueva frenaba el juego
 	// 120-550 ms esperando sus texturas (grabación de Ghost 2026-11-29). cg_loadWholeMap 0 = streaming normal (mapas grandes).
 	if (CVarLoadWholeMap.GetValueOnGameThread() != 0 && GetWorld() && GetWorld()->GetWorldPartition() && GEngine)
@@ -3615,7 +3655,7 @@ void AMW19Character::LogFireFrame(float DeltaTime)
 		RHandArms = FirstPersonArmsMesh->GetSocketTransform(TEXT("j_wrist_ri"), RTS_Component).GetLocation();
 		LHand = Arms.TransformPosition(LHandArms);
 	}
-	UE_LOG(LogKeeper, Display, TEXT("[FIRELOG] F t=%.4f dt=%.4f since=%.3f shot=%d ads=%.2f pitch=%.3f yaw=%.3f aimd=(%.4f,%.4f) kick=(%.4f,%.4f) pend=(%.3f,%.3f) shake=(%.3f,%.3f,%.3f) tip=(%.2f,%.2f) ang=%.2f arms=(%.2f,%.2f,%.2f|%.2f,%.2f,%.2f) act=%d at=%.3f aw=%.2f lh=(%.2f,%.2f,%.2f) lha=(%.2f,%.2f,%.2f) rha=(%.2f,%.2f,%.2f) gk=%.2f wr=%.2f vz=%.2f foco=%.2f ref=%.3f,%.3f,%.3f play=(%.2f,%.2f,%.2f)"),
+	UE_LOG(LogKeeper, Display, TEXT("[FIRELOG] F t=%.4f dt=%.4f since=%.3f shot=%d ads=%.2f pitch=%.3f yaw=%.3f aimd=(%.4f,%.4f) kick=(%.4f,%.4f) pend=(%.3f,%.3f) shake=(%.3f,%.3f,%.3f) tip=(%.2f,%.2f) ang=%.2f arms=(%.2f,%.2f,%.2f|%.2f,%.2f,%.2f) act=%d at=%.3f aw=%.2f lh=(%.2f,%.2f,%.2f) lha=(%.2f,%.2f,%.2f) rha=(%.2f,%.2f,%.2f) gk=%.2f wr=%.2f vz=%.2f foco=%.2f ref=%.3f,%.3f,%.3f play=(%.2f,%.2f,%.2f) vkx=%.3f sk=%.3f"),
 		GetWorld()->GetTimeSeconds(), DeltaTime, FireLogTime, FireLogShots, FirstPersonCamera->GetADSAlpha(), Ctrl.Pitch, Ctrl.Yaw,
 		FireLogAimDelta.Y, FireLogAimDelta.X, FireLogKick.Y, FireLogKick.X, PendingAimKick.Y, PendingAimKick.X,
 		Shake.Pitch, Shake.Yaw, Shake.Roll, Tip.X, Tip.Y, Angle,
@@ -3623,7 +3663,7 @@ void AMW19Character::LogFireFrame(float DeltaTime)
 		AnimInst ? (int32)AnimInst->CurrentAction : -1, AnimInst ? AnimInst->ActionTimeElapsed : 0.f, AnimInst ? AnimInst->GetActionWeight() : 0.f,
 		LHand.X, LHand.Y, LHand.Z, LHandArms.X, LHandArms.Y, LHandArms.Z, RHandArms.X, RHandArms.Y, RHandArms.Z, GunKickAngle.Y, HipWristAngle.Y, VmKickPos.Z,
 		CurrentWeapon ? FirstPersonCamera->GetComponentTransform().InverseTransformPosition(CurrentWeapon->GetAimFocusTransform().GetLocation()).X : 0.f,
-		ADSFocusRef.X, ADSFocusRef.Y, ADSFocusRef.Z, GunPlay.X, GunPlay.Y, GunPlay.Z);
+		ADSFocusRef.X, ADSFocusRef.Y, ADSFocusRef.Z, GunPlay.X, GunPlay.Y, GunPlay.Z, VmKickPos.X, ShoulderKick);
 }
 
 // ---------------- Kick visual del arma por tiro ----------------
@@ -4041,7 +4081,7 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	}
 	if (GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
 		&& VmBreathPos.IsNearlyZero(1e-4f) && VmBreathRot.IsNearlyZero(1e-4f) && IdleSwayGunCounter.IsNearlyZero(1e-5f) && VmStanceOffset.Equals(FTransform::Identity, 1e-4f)
-		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f))
+		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f) && FMath::Abs(ShoulderKick) < 1e-4f)
 	{
 		return;
 	}
@@ -4125,10 +4165,22 @@ static TAutoConsoleVariable<float> CVarPlayFrontSwayHip(TEXT("cg_playFrontSwayHi
 static TAutoConsoleVariable<float> CVarPlayFrontSwayADS(TEXT("cg_playFrontSwayADS"), -1.f, TEXT("Juego de la delantera: deriva lenta (grados) en ADS. -1 = stats del arma."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarPlayFrontFreq(TEXT("cg_playFrontFreq"), -1.f, TEXT("Juego de la delantera: frecuencia (Hz) del resorte. -1 = stats del arma."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarPlayFrontDamping(TEXT("cg_playFrontDamping"), -1.f, TEXT("Juego de la delantera: amortiguación del resorte. -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShoulderKickHip(TEXT("cg_shoulderKickHip"), -1.f, TEXT("Golpe al hombro: cm hacia atrás por tiro en cadera. -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShoulderKickADS(TEXT("cg_shoulderKickADS"), -1.f, TEXT("Golpe al hombro: cm hacia atrás por tiro en ADS. -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShoulderKickFreq(TEXT("cg_shoulderKickFreq"), -1.f, TEXT("Golpe al hombro: frecuencia (Hz) del resorte. -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarShoulderKickDamping(TEXT("cg_shoulderKickDamping"), -1.f, TEXT("Golpe al hombro: amortiguación del resorte. -1 = stats del arma."), ECVF_Default);
 
 void AMW19Character::AddGunPlayImpulse()
 {
 	const float A = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+	{
+		// Golpe al hombro: velocidad que da un pico de Amp cm en su resorte; reemplaza la que quedaba (no se acumula).
+		const float WS = 2.f * PI * FMath::Max(FeelOv(CVarShoulderKickFreq, CurrentFeel.ShoulderKickFreqHz), 0.1f);
+		const float ZS = FMath::Clamp(FeelOv(CVarShoulderKickDamping, CurrentFeel.ShoulderKickDamping), 0.05f, 0.95f);
+		const float Amp = FMath::Lerp(FeelOv(CVarShoulderKickHip, CurrentFeel.ShoulderKickHip), FeelOv(CVarShoulderKickADS, CurrentFeel.ShoulderKickADS), A);
+		// Sin sorteo: no corre las secuencias al azar del juego de la mano ni de la trepada.
+		ShoulderKickVel = Amp * WS * FMath::Exp(ZS / FMath::Sqrt(1.f - ZS * ZS) * FMath::Acos(ZS));
+	}
 	{
 		const float WF = 2.f * PI * FMath::Max(FeelOv(CVarPlayFrontFreq, CurrentFeel.PlayFrontFreqHz), 0.1f);
 		const float ZF = FMath::Clamp(FeelOv(CVarPlayFrontDamping, CurrentFeel.PlayFrontDamping), 0.05f, 0.95f);
@@ -4193,12 +4245,23 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 		GunFrontVel += ((FrontTarget - GunFront) * (WF * WF) - GunFrontVel * (2.f * ZF * WF)) * H;
 		GunFront += GunFrontVel * H;
 	}
+
+	// Golpe al hombro: resorte rápido hacia 0 (12 Hz: pico a ~20 ms, de vuelta antes del tiro siguiente a 800 RPM).
+	const float WS = 2.f * PI * FMath::Max(FeelOv(CVarShoulderKickFreq, CurrentFeel.ShoulderKickFreqHz), 0.1f);
+	const float ZS = FMath::Clamp(FeelOv(CVarShoulderKickDamping, CurrentFeel.ShoulderKickDamping), 0.05f, 0.95f);
+	for (int32 i = 0; i < Steps; ++i)
+	{
+		ShoulderKickVel += (-ShoulderKick * (WS * WS) - ShoulderKickVel * (2.f * ZS * WS)) * H;
+		ShoulderKick += ShoulderKickVel * H;
+	}
 }
 
 void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 {
 	const float Scale = FMath::Max(CVarGunPlay.GetValueOnGameThread(), 0.f) * (1.f - InspectProcWeight);
-	if (Scale <= 0.f || GunPlay.IsNearlyZero(1e-4f))
+	// El golpe al hombro no depende de cg_gunPlay (es parte del retroceso, no del juego de la mano).
+	const float Shoulder = ShoulderKick * (1.f - InspectProcWeight);
+	if ((Scale <= 0.f || GunPlay.IsNearlyZero(1e-4f)) && FMath::Abs(Shoulder) < 1e-4f)
 	{
 		return;
 	}
@@ -4207,7 +4270,8 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 	{
 		return;
 	}
-	// Punto que no se mueve en pantalla: la boca en cadera, el poste de la mira en ADS (de ahí sale la bala).
+	// Punto que no se mueve en pantalla: la boca en cadera, el poste de la mira en ADS (de ahí sale la bala). Ir hacia
+	// atrás por la línea ojo -> ese punto (juego X y golpe al hombro) no lo corre en pantalla.
 	const float A = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
 	const FTransform& ArmsWorld = FirstPersonArmsMesh->GetComponentTransform();
 	FVector PivotArms = ArmsWorld.InverseTransformPosition(FrontComp->GetSocketLocation(Front));
@@ -4222,7 +4286,7 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 		return;
 	}
 	const FQuat Q = FQuat(Line, FMath::DegreesToRadians(-GunPlay.Z * Scale)) * FRotator(GunPlay.Y * Scale, 0.f, 0.f).Quaternion();
-	InOutArmsRel.SetLocation(Pivot + Q.RotateVector(InOutArmsRel.GetLocation() - Pivot) - Line * (GunPlay.X * Scale));
+	InOutArmsRel.SetLocation(Pivot + Q.RotateVector(InOutArmsRel.GetLocation() - Pivot) - Line * (GunPlay.X * Scale + Shoulder));
 	InOutArmsRel.SetRotation(Q * InOutArmsRel.GetRotation());
 }
 

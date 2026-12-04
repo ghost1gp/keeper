@@ -104,6 +104,8 @@ static TAutoConsoleVariable<float> CVarCrouchMoveYaw(TEXT("cg_crouchMoveYaw"), -
 static TAutoConsoleVariable<float> CVarADSStrideSide(TEXT("cg_adsStrideSide"), 999.f, TEXT("Escala del corrimiento de costado de la mira caminando en ADS (999 = stat del arma)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarADSStrideForward(TEXT("cg_adsStrideForward"), 999.f, TEXT("Escala del corrimiento adelante/atrás de la mira caminando en ADS (999 = stat del arma; puede ser negativo)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarADSStrideUp(TEXT("cg_adsStrideUp"), 999.f, TEXT("Grados que sube el arma caminando en ADS a velocidad máxima de ADS (999 = stat del arma)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarADSBobRate(TEXT("cg_adsBobRate"), 999.f, TEXT("Ritmo del bob caminando en ADS (x la velocidad; 999 = stat del arma)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarADSBobAmp(TEXT("cg_adsBobAmp"), 999.f, TEXT("Amplitud extra del bob caminando en ADS (x; 999 = stat del arma)."), ECVF_Default);
 
 static TAutoConsoleVariable<float> CVarStrideScale(
 	TEXT("cg_weaponStrideScale"), 0.2f,
@@ -332,6 +334,7 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 	// velocidad sin curvas aparte; en sprint el multiplicador es chico porque la animación ya mueve el arma.
 	FVector2D TargetAmplitude = FVector2D::ZeroVector;
 	float TargetRate = 0.f;
+	float ADSBobRateK = 1.f;
 
 	if (CVarWeaponBobEnable.GetValueOnGameThread() != 0 && Move && Move->IsMovingOnGround())
 	{
@@ -351,6 +354,11 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 
 		TargetAmplitude = Mult * SpeedIps * CVarBobAmplitudeBase.GetValueOnGameThread()
 			* CVarWeaponBobScale.GetValueOnGameThread() * ADSScale;
+		// Por arma ("Caminar ADS"): amplitud y ritmo del bob en ADS, medidos en M4-Kastov-ADS-Sway-8dir.mp4 (2026-12-04): el
+		// paso en ADS marca ~0,8 s de lado a lado y ~0,4 s arriba/abajo; con el ritmo de la velocidad de ADS keeper daba el doble.
+		auto FeelOrCVarB = [](const TAutoConsoleVariable<float>& C, float Stat) { const float V = C.GetValueOnGameThread(); return V != 999.f ? V : Stat; };
+		TargetAmplitude *= FMath::Lerp(1.f, FMath::Max(FeelOrCVarB(CVarADSBobAmp, CurrentFeel.ADSBobAmpScale), 0.f), ADSAlpha);
+		ADSBobRateK = FMath::Lerp(1.f, FMath::Max(FeelOrCVarB(CVarADSBobRate, CurrentFeel.ADSBobRateScale), 0.1f), ADSAlpha);
 
 		// Ritmo: la velocidad real, pero nunca por debajo de rate_min a partir de mapped_speed
 		// (caminando muy lento el arma sigue marcando el paso). Por debajo de mapped_speed se apaga.
@@ -368,6 +376,7 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 		{
 			TargetRate *= CVarBobProneADSRateScale.GetValueOnGameThread();
 		}
+		TargetRate *= ADSBobRateK;
 	}
 
 	// ---- Lag: amplitud y ritmo siguen al objetivo con una constante de tiempo (bob_lag) ----

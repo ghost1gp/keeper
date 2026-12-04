@@ -599,6 +599,37 @@ disparo de IW ~11 px, giro del brazo ~9 px, muñeca ~4 px. El clip no se tocó (
   magin 03, magbump 04, charge 05, return 06, mvt2 07) y recarga con 02/03 cambiados (mvt1 / magout). La recarga en vacío
   ya coincidía. `Scripts/m4_foley_sync_1203.py`.
 
+## Pulido del 2026-12-04
+
+- **Juego de la delantera para todas las armas**: los defaults de `PlayFront*` (`WeaponStats.h`) pasan de 0 a
+  0,75 / 0,36 grados por tiro (cadera / ADS) y 0,65 / 0,38 de deriva (plantilla para armas nuevas). M4 con los defaults;
+  Kastov 0,85 / 0,42 / 0,7 / 0,42 (`Scripts/front_shoulder_1204.py`). Consola: `cg_playFront*`.
+- **Golpe al hombro**: desde `d89aff3` el retroceso en X de cadera (`KickBackHip`) usa el resorte lento de la vuelta de
+  cadera (`HipRecoveryOmega` 6,5 rad/s, ~1 Hz) y además la rigidez baja durante la espera: llegaba al pico en ~150 ms y en
+  ráfaga quedaba como un corrimiento fijo. Antes usaba el resorte de posición (7 Hz). En vez de tocar ese techo de
+  cadera (calibrado), hay un golpe aparte: `ShoulderKickHip/ADS` (cm), `ShoulderKickFreqHz` 12, `ShoulderKickDamping`
+  0,55 (`cg_shoulderKick*`), por la línea ojo -> boca (cadera) u ojo -> poste (ADS), así el punto de mira no se corre.
+  Cada tiro reemplaza la velocidad (no se acumula). M4 1,3 / 0,65, Kastov 1,6 / 0,8. Medido con `fire_recoil_log.ps1`
+  (`vkx`/`sk` en `[FIRELOG]`): Kastov cadera -1,25 cm extra en el cuadro del tiro y de vuelta en ~50 ms, ADS -0,62; el
+  recoil por tiro queda idéntico (0,975 / 0,344 grados, misma semilla).
+- **Sway caminando en ADS, 8 direcciones** (`M4-Kastov-ADS-Sway-8dir.mp4`, 30 cuadros/s, `[Sway]::Run` sobre el poste y
+  el alza; keeper con `Scripts/video/sway8_keeper.ps1` + `sway8.awk`, px a 1080p):
+
+  | | Video M4 | keeper M4 antes -> ahora | Video Kastov | keeper Kastov antes -> ahora |
+  |---|---|---|---|---|
+  | Período x / y (s) | 0,73-0,83 / 0,37-0,40 | sin período / 0,77 -> 0,77 / 0,38 | 0,77-0,83 / 0,40 | sin período / 1,0 -> 0,80 / 0,40 |
+  | Poste osc x / y | 17,5-23,6 / 8-9,4 | 5-13 / 4-5,5 -> 14-22 / 8,4-10 | 5-6,5 / 3-3,8 | 6-10 / 3-4,7 -> 6,4-7,2 / 3-3,3 |
+  | Desfase alza-poste osc x / y | 12-19 / 9-14 | 21-31 / 9-12 -> 9-25 / 4,5-9 | 4,1-4,6 / 1,2 | 2,1-3,2 / 1,0-1,4 -> 3,3 / 1,5 |
+
+  - El ritmo del bob estaba atado a la velocidad de ADS: la mitad que en MW19. Nuevo `ADSBobRateScale` (`cg_adsBobRate`):
+    M4 2, Kastov 2,5 (camina más lento en ADS). `ADSBobAmpScale` (`cg_adsBobAmp`): M4 2, Kastov 1.
+  - El desfase de más de la M4 no venía del bloqueo sino del tope del poste (`ADSFrontPostMaxPx` 10): al llegar al tope el
+    arma gira alrededor del alza. Con bloqueo entero y tope 40 el desfase era 0,2 px. M4: tope 14 y `ADSSightLockMoving` 0,94.
+  - La Kastov tiene el alza pegada al poste: en MW19 el desfase es ~4 px, no los 17-20 de la M4 que se usaron el 03.
+    Medido con su alza real (`rear` de `[POSELOG]`, no `rear2`): `ADSSightLockMoving` 0 da 3,3 / 1,5.
+  - Pendiente: el tramo "adelante" de `sway8_keeper.ps1` sale roto (cientos de px; algún cuadro proyecta el poste detrás
+    de la cámara). Se usa "calent" (también adelante). `Scripts/sway8_calib_1204.py`.
+
 ## Martillazo en ADS (2026-12-02)
 
 Ghost: "no se aprecia que retroceda el martillazo". `[SIGHTLOG]` ahora trae como ultima columna `VmKickPos.X` (cm, negativo =

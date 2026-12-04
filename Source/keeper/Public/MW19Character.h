@@ -101,6 +101,16 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19")
 	TObjectPtr<USkeletalMeshComponent> FirstPersonArmsMesh;
 
+	// Cabeza del cuerpo de tercera persona (los agentes de IW vienen en cuerpo + cabeza). Hija del mesh del cuerpo y con su
+	// pose (SetLeaderPoseComponent). El dueño no la ve (OwnerNoSee): no tapa la cámara ni el ADS, pero proyecta sombra y
+	// cuenta para la luz indirecta / reflejos de Lumen. Los demás jugadores la ven normal.
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Cuerpo")
+	TObjectPtr<USkeletalMeshComponent> HeadMesh;
+
+	// Malla de la cabeza si el Blueprint no le asigna una (white_dummy).
+	UPROPERTY(EditDefaultsOnly, Category = "MW19|Cuerpo")
+	TSoftObjectPtr<USkeletalMesh> DefaultHeadMesh;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19")
 	TObjectPtr<UMW19WeaponComponent> WeaponComponent;
 
@@ -681,6 +691,9 @@ private:
 	FVector2D GunFrontVel = FVector2D::ZeroVector;
 	FRandomStream GunFrontRand{104729};
 	void ApplyGunFront(FTransform& InOutArmsRel) const;
+	// Golpe al hombro: cm hacia atrás por el eje ojo -> boca (cadera) / ojo -> poste (ADS), con resorte propio rápido.
+	float ShoulderKick = 0.f;
+	float ShoulderKickVel = 0.f;
 	void UpdateStanceAnims(float DeltaTime);
 public:
 	// Impulso externo al viewmodel (flinch, golpes): velocidad en cm/s (cámara) y grados/s (pitch, yaw, roll).

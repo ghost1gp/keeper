@@ -620,12 +620,24 @@ struct FWeaponFeelStats
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayMoveADSScale = 0.35f; // cuánto queda del movimiento (caminar y girar) en ADS. cg_playMoveADS
 	// Juego de la parte delantera (guardamanos, poste, boca): gira alrededor del agarre en cadera y del alza en ADS, con la
 	// mano izquierda pegada al arma. En ADS la bala sigue al poste tal como se ve. 0 = delantera fija (default).
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontHip = 0.f; // grados de pico por tiro, dirección al azar. cg_playFrontHip
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontADS = 0.f; // cg_playFrontADS
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayHip = 0.f; // grados de deriva lenta sin disparar. cg_playFrontSwayHip
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayADS = 0.f; // cg_playFrontSwayADS
+	// Defaults de plantilla (2026-12-04): un poco más de vida que la Kastov aprobada (0,6 / 0,3 / 0,5 / 0,3).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontHip = 0.75f; // grados de pico por tiro, dirección al azar. cg_playFrontHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontADS = 0.36f; // cg_playFrontADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayHip = 0.65f; // grados de deriva lenta sin disparar. cg_playFrontSwayHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayADS = 0.38f; // cg_playFrontSwayADS
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontFreqHz = 8.f; // cg_playFrontFreq
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontDamping = 0.35f; // cg_playFrontDamping
+
+	// --- Golpe al hombro (empuje axial hacia atrás por tiro) ---
+	// Desde d89aff3 el retroceso en X de cadera (KickBackHip) usa el resorte lento de la vuelta de cadera (HipRecoveryOmega
+	// ~1 Hz): llega al pico en ~150 ms y en ráfaga queda como un corrimiento fijo, sin golpe. Este es un golpe aparte, seco,
+	// por el eje ojo -> boca en cadera y ojo -> poste en ADS: el punto de mira no se corre en pantalla (no cambia la altura
+	// ni la trepada), solo el arma y los brazos van hacia el hombro y vuelven. Cada tiro reemplaza la velocidad que quedaba
+	// (en ráfaga no se acumula ni entra en resonancia). cg_shoulderKickHip / ADS / Freq / Damping
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float ShoulderKickHip = 1.4f; // cm de pico por tiro
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float ShoulderKickADS = 0.7f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float ShoulderKickFreqHz = 12.f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float ShoulderKickDamping = 0.55f;
 
 	// --- Cargador vacío ---
 	// Segundos desde la última bala hasta la recarga automática (o el clic), sin esperar a que termine el clip de disparo.
@@ -708,4 +720,9 @@ struct FWeaponFeelStats
 	// el lado del giro y vuelve con un rebote al frenar; el poste y la bala no se mueven). cg_adsTurnGap / cg_adsTurnGapMax
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSTurnGapDeg = 0.13f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSTurnGapMaxDeg = 0.2f;
+	// Bob caminando en ADS (2026-12-04, M4-Kastov-ADS-Sway-8dir.mp4 cuadro a cuadro): en MW19 la mira marca el paso cada
+	// ~0,8 s de lado a lado y ~0,4 s arriba/abajo en las 8 direcciones. Con el ritmo atado a la velocidad de ADS keeper daba
+	// ~1,6 s y ~0,8 s. Ritmo = x la velocidad (solo en ADS); amplitud = x el bob de ADS del arma. cg_adsBobRate / cg_adsBobAmp
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSBobRateScale = 2.f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSBobAmpScale = 1.f;
 };
