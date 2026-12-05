@@ -138,6 +138,7 @@ void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, cons
 		L->PointLightComponent->SetAttenuationRadius(350.f);
 		L->PointLightComponent->SetLightColor(FLinearColor(1.f, 0.7f, 0.4f));
 		L->PointLightComponent->SetCastShadows(false);
+		L->PointLightComponent->SetLightingChannels(true, true, false); // canal 1 = viewmodel (ver UpdateViewmodelLighting)
 		L->SetLifeSpan(0.04f);
 	}
 

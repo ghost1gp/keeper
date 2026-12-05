@@ -39,6 +39,8 @@ static TAutoConsoleVariable<float> CVarInertiaHalfLife(TEXT("cg_inertiaHalfLife"
 static TAutoConsoleVariable<float> CVarInertiaMaxVel(TEXT("cg_inertiaMaxVel"), 150.f, TEXT("Mezcla inercial: velocidad máxima prolongada (cm/s, motor: 500)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarInertiaMaxRot(TEXT("cg_inertiaMaxRot"), 180.f, TEXT("Mezcla inercial: giro máximo prolongado (grados/s, motor: 360)."), ECVF_Default);
 
+static TAutoConsoleVariable<float> CVarLandSprintHold(TEXT("cg_landSprintHold"), 0.6f, TEXT("Segundos que se sostiene la pose de sprint al aterrizar esprintando mientras la velocidad se recupera (evita sprint -> jog -> sprint). 0 = apagado."), ECVF_Default);
+
 void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 {
 	Super::NativeUpdateAnimation(DeltaSeconds);
@@ -63,6 +65,7 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 				if (CurrentAction == EMW19WeaponAction::LocomotionTransition) { if (IsActionRunning()) bPendingActionInertia = true; CurrentAction = EMW19WeaponAction::None; }
 			}
 			LocomotionStateTime += DeltaSeconds;
+			TimeSinceLanded = (Move->MovementMode == MOVE_Falling) ? 0.f : TimeSinceLanded + DeltaSeconds;
 			AirTime = (Move->MovementMode == MOVE_Falling) ? AirTime + DeltaSeconds : 0.f;
 
 			// En el aire (saltando o cayendo) no hay animación de correr/caminar/super sprint:
@@ -81,6 +84,17 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			else
 			{
 				NewState = ComputeLocomotionState(GroundSpeed);
+				// Aterrizaje esprintando (2026-12-04): en el salto la velocidad horizontal baja de ~610 a ~400 y al tocar el piso
+				// vuelve a subir en ~0,4 s con el movimiento todavía en Sprinting. Por velocidad salían dos clips seguidos: sprint -> jog
+				// al tocar el piso y jog -> sprint al recuperar la velocidad (el "doble aterrizaje"). Mientras se siga esprintando
+				// (estado Sprinting y con input), la pose de sprint se sostiene cg_landSprintHold segundos después de aterrizar.
+				const bool bSprintPose = LogicLocoState == EMW19LocomotionAnimState::Sprint || LogicLocoState == EMW19LocomotionAnimState::SuperSprint;
+				const UMW19MovementComponent* MWMove = Cast<UMW19MovementComponent>(Move);
+				if (bSprintPose && NewState != LogicLocoState && MWMove && MWMove->GetMovementState() == EMW19MovementState::Sprinting
+					&& !Move->GetCurrentAcceleration().IsNearlyZero() && TimeSinceLanded < CVarLandSprintHold.GetValueOnGameThread())
+				{
+					NewState = LogicLocoState;
+				}
 			}
 
 			// Frenar del todo a Idle es inmediato; el resto de cambios respeta un tiempo mínimo.

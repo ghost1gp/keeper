@@ -6,6 +6,7 @@
 #include "GameFramework/Character.h"
 #include "InputActionValue.h"
 #include "WeaponStats.h"
+#include "MW19BodyAnimInstance.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
@@ -217,6 +218,11 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|WallObstruction")
 	float RetractExitAlpha = 0.3f;
 
+	// Apuntando contra la pared no se recoge el arma (se puede entrar a ADS pegado a la pared, como en MW): en su lugar el
+	// viewmodel se acerca al ojo por el eje de la vista (el poste no se corre en pantalla) hasta estos cm con la pared pegada.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|WallObstruction", meta = (ClampMin = "0"))
+	float WallADSPullBackDistance = 6.f;
+
 	// Velocidad de entrada/salida del retroceso.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|WallObstruction", meta = (ClampMin = "0"))
 	float WallObstructionInterpSpeed = 10.f;
@@ -338,6 +344,34 @@ protected:
 	void Server_SwitchWeapon(int32 NewSlot, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo);
 
 	void Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo);
+
+	// ---------------- Tercera persona (cuerpo que ven los demás + sombra propia) ----------------
+	// Lo arma el dueño cada cuadro (acciones de los brazos, disparos, ADS, sprint), lo manda al servidor y el servidor lo
+	// replica a los demás. Lo lee UMW19BodyAnimInstance.
+	UPROPERTY(Replicated)
+	FMW19TPAnimState TPAnimState;
+	FMW19TPAnimState LastSentTPAnimState;
+	float TPAnimStateResendTimer = 0.f;
+	uint8 LastArmsActionForTP = 0;
+	UFUNCTION(Server, Unreliable)
+	void Server_SetTPAnimState(FMW19TPAnimState NewState);
+	void UpdateTPAnimState(float DeltaTime);
+
+	// Sombra del cuerpo fuera del viewmodel: el VM (brazos + arma) va solo en el canal de luz 1, con un sol propio que copia
+	// al del mapa; el cuerpo y la cabeza quedan en el canal 0 (proyectan sombra en el mundo pero nunca sobre el VM).
+	UPROPERTY(Transient)
+	TObjectPtr<class UDirectionalLightComponent> ViewmodelSun;
+	TWeakObjectPtr<class UDirectionalLightComponent> WorldSun;
+	float ViewmodelSunAlpha = 1.f;
+	float ViewmodelLightScanTimer = 0.f;
+	void UpdateViewmodelLighting(float DeltaTime);
+
+public:
+	const FMW19TPAnimState& GetTPAnimState() const { return TPAnimState; }
+	UWeaponReceiverDataAsset* GetActiveWeaponData() const;
+	// Multiplicador de daño del arma actual para una zona (1 si no hay arma).
+	float GetHitZoneMultiplier(EWeaponHitZone Zone) const;
+protected:
 	void Auth_SwitchWeapon(int32 NewSlot, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo);
 
 	// Esta máquina lleva la cuenta real de la munición de este personaje (el jugador local o un bot en el servidor).
@@ -401,10 +435,10 @@ public:
 	UFUNCTION(BlueprintImplementableEvent, Category = "MW19|Weapon|Fire")
 	void OnWeaponFired(const FVector& MuzzleWorldLocation, const FVector& HitLocation, const FHitResult& HitResult);
 
-	// Canal de colisión usado para el trace de disparo — Visibility por default, cambialo si
-	// tenés un canal custom para "cosas que las balas pueden pegar".
+	// Canal de colisión del trace de disparo: Bullet (ECC_GameTraceChannel1, DefaultEngine.ini). La cápsula lo ignora y la
+	// malla del cuerpo lo bloquea con su Physics Asset, así cada impacto trae el hueso real (zona de daño).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Weapon|Fire")
-	TEnumAsByte<ECollisionChannel> FireTraceChannel = ECC_Visibility;
+	TEnumAsByte<ECollisionChannel> FireTraceChannel = ECC_GameTraceChannel1;
 
 	// Largo MÁXIMO del trace de disparo (cm). Antes el trace medía exactamente EffectiveRange
 	// (20 m), así que más allá de eso las balas no pegaban en nada. 30000 = 300 m.
@@ -960,6 +994,8 @@ private:
 
 	// Retrae/baja el viewmodel cuando hay una pared delante — se aplica DESPUÉS del sway.
 	void UpdateWallObstruction(float DeltaTime);
+	// Saca el arma del retraído contra la pared para entrar a ADS (sin esperar el RetractedOut).
+	void ExitRetractForADS();
 	float WallObstructionAlpha = 0.f;
 
 	// Suma recoil (grados; X = yaw, Y = pitch, positivo = arriba) directo a la Control Rotation.

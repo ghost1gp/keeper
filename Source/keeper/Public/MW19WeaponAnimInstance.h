@@ -606,6 +606,8 @@ private:
 	float ActionWeight = 0.f;
 	float LocomotionStateTime = 0.f;
 	float AirTime = 0.f;
+	// Segundos desde que se tocó el piso (para sostener la pose de sprint al aterrizar esprintando).
+	float TimeSinceLanded = 100.f;
 
 	void TriggerAction(EMW19WeaponAction NewAction);
 	EMW19LocomotionAnimState ComputeLocomotionState(float Speed) const;

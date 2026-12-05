@@ -157,6 +157,8 @@ static TAutoConsoleVariable<int32> CVarImportRotMode(TEXT("cg_importRotMode"), 4
 
 static TAutoConsoleVariable<int32> CVarImportRaw(TEXT("cg_importRaw"), 0,
 	TEXT("1 = importar como IWToUE (claves crudas, sin bakear RefPoseConvert, todos los huesos): para clips de brazos que pasan por MDA/RefPoseConvert en el ABP."));
+static TAutoConsoleVariable<int32> CVarImportKeepGun(TEXT("cg_importKeepGun"), 0,
+	TEXT("1 = también anima j_gun y la raíz (tag_origin) al bakear: clips del cuerpo de tercera persona (j_gun es el socket del arma; la raíz trae el avance del clip, que el cuerpo usa para la velocidad de reproducción y no aplica)."));
 static TAutoConsoleVariable<FString> CVarImportOnly(TEXT("cg_importOnly"), TEXT(""),
 	TEXT("Si no está vacío, solo se importan los .seanim con estos nombres (sin extensión, separados por coma)."));
 
@@ -256,7 +258,8 @@ static void ImportWeaponAnims(const TArray<FString>& Args)
 			const int32 BoneIndex = RefSkel.FindBoneIndex(FName(*Bone.Name));
 			// j_gun (raíz del arma) y la raíz ya los mueve la mano a la que está pegada el arma: si los
 			// animáramos acá también, el arma se movería dos veces. Quedan en la pose de referencia.
-			if (BoneIndex <= 0 || Bone.Name == TEXT("j_gun") || KeepAtRef.Contains(Bone.Name))
+			// En el cuerpo de tercera persona (cg_importKeepGun 1) j_gun SÍ se anima: es el socket del arma TP.
+			if (BoneIndex < 0 || (BoneIndex == 0 && CVarImportKeepGun.GetValueOnGameThread() == 0) || (Bone.Name == TEXT("j_gun") && CVarImportKeepGun.GetValueOnGameThread() == 0) || KeepAtRef.Contains(Bone.Name))
 			{
 				continue;
 			}
@@ -821,5 +824,121 @@ static void AbpBlendPolish(const TArray<FString>& Args)
 }
 static FAutoConsoleCommand GAbpBlendPolishCommand(TEXT("cg_abpBlendPolish"), TEXT("Transiciones de ABP_Arms a inercialización con curva ease y tiempos por contexto. cg_abpBlendPolish [rápido=0.15] [largo=0.25]"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&AbpBlendPolish));
+
+// ---------------- Esqueleto y hitboxes del cuerpo de tercera persona ----------------
+#include "PhysicsEngine/PhysicsAsset.h"
+#include "PhysicsEngine/SkeletalBodySetup.h"
+#include "AnimationRuntime.h"
+#include "HAL/PlatformFileManager.h"
+
+// cg_dumpSkel <malla>: lista los huesos (índice, padre, posición en espacio de componente de la referencia) y los cuerpos
+// del Physics Asset en el log ([SKEL]).
+static void DumpSkel(const TArray<FString>& Args)
+{
+	USkeletalMesh* Mesh = Args.Num() > 0 ? LoadObject<USkeletalMesh>(nullptr, *Args[0]) : nullptr;
+	if (!Mesh) { UE_LOG(LogKeeper, Error, TEXT("[SKEL] no encontré la malla")); return; }
+	const FReferenceSkeleton& R = Mesh->GetRefSkeleton();
+	TArray<FTransform> CS;
+	FAnimationRuntime::FillUpComponentSpaceTransforms(R, R.GetRefBonePose(), CS);
+	for (int32 i = 0; i < R.GetNum(); ++i)
+	{
+		const int32 P = R.GetParentIndex(i);
+		UE_LOG(LogKeeper, Display, TEXT("[SKEL] %3d %-28s padre=%-24s cs=(%.1f %.1f %.1f) local=(%.1f %.1f %.1f)"), i, *R.GetBoneName(i).ToString(),
+			P >= 0 ? *R.GetBoneName(P).ToString() : TEXT("-"), CS[i].GetLocation().X, CS[i].GetLocation().Y, CS[i].GetLocation().Z,
+			R.GetRefBonePose()[i].GetLocation().X, R.GetRefBonePose()[i].GetLocation().Y, R.GetRefBonePose()[i].GetLocation().Z);
+	}
+	if (UPhysicsAsset* PA = Mesh->GetPhysicsAsset())
+	{
+		for (USkeletalBodySetup* BS : PA->SkeletalBodySetups)
+		{
+			if (!BS) continue;
+			UE_LOG(LogKeeper, Display, TEXT("[SKEL] cuerpo %-24s esferas=%d capsulas=%d cajas=%d convexos=%d"), *BS->BoneName.ToString(),
+				BS->AggGeom.SphereElems.Num(), BS->AggGeom.SphylElems.Num(), BS->AggGeom.BoxElems.Num(), BS->AggGeom.ConvexElems.Num());
+		}
+	}
+}
+static FAutoConsoleCommand GDumpSkelCommand(TEXT("cg_dumpSkel"), TEXT("Lista huesos y cuerpos de física de una malla: cg_dumpSkel <malla>"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&DumpSkel));
+
+// cg_addHitBodies <malla>: agrega al Physics Asset de la malla los cuerpos de impacto que falten: j_head (esfera arriba de la
+// cabeza), j_neck (cápsula cuello -> cabeza) y j_ankle_le/ri (cápsula tobillo -> j_ball). Las medidas salen de la pose de
+// referencia (cm, agente de IW). Guarda el Physics Asset.
+static void AddHitBodies(const TArray<FString>& Args)
+{
+	USkeletalMesh* Mesh = Args.Num() > 0 ? LoadObject<USkeletalMesh>(nullptr, *Args[0]) : nullptr;
+	UPhysicsAsset* PA = Mesh ? Mesh->GetPhysicsAsset() : nullptr;
+	if (!PA) { UE_LOG(LogKeeper, Error, TEXT("[HITBOX] sin malla o sin Physics Asset")); return; }
+	const FReferenceSkeleton& R = Mesh->GetRefSkeleton();
+	TArray<FTransform> CS;
+	FAnimationRuntime::FillUpComponentSpaceTransforms(R, R.GetRefBonePose(), CS);
+
+	auto Has = [PA](FName Bone) { return PA->FindBodyIndex(Bone) != INDEX_NONE; };
+	auto NewBody = [PA](FName Bone) -> USkeletalBodySetup*
+	{
+		USkeletalBodySetup* BS = NewObject<USkeletalBodySetup>(PA, NAME_None, RF_Transactional);
+		BS->BoneName = Bone;
+		BS->PhysicsType = PhysType_Kinematic;
+		BS->CollisionReponse = EBodyCollisionResponse::BodyCollision_Enabled;
+		PA->SkeletalBodySetups.Add(BS);
+		return BS;
+	};
+	// Cápsula del hueso A hacia el punto B (espacio de componente), en el espacio local de A.
+	auto AddCapsule = [&](FName Bone, const FVector& ToCS, float Radius) -> bool
+	{
+		const int32 I = R.FindBoneIndex(Bone);
+		if (I == INDEX_NONE || Has(Bone)) return false;
+		const FVector A = FVector::ZeroVector;
+		const FVector B = CS[I].InverseTransformPosition(ToCS);
+		const FVector Axis = (B - A).GetSafeNormal();
+		const float Len = FMath::Max(float((B - A).Size()) - 2.f * Radius, 1.f);
+		FKSphylElem E(Radius, Len);
+		E.Center = (A + B) * 0.5f;
+		E.Rotation = FRotationMatrix::MakeFromZ(Axis).Rotator();
+		NewBody(Bone)->AggGeom.SphylElems.Add(E);
+		UE_LOG(LogKeeper, Display, TEXT("[HITBOX] %s: capsula r=%.1f largo=%.1f centro=%s"), *Bone.ToString(), Radius, Len, *E.Center.ToCompactString());
+		return true;
+	};
+	int32 Added = 0;
+	const int32 Head = R.FindBoneIndex(TEXT("j_head"));
+	if (Head != INDEX_NONE && !Has(TEXT("j_head")))
+	{
+		// Esfera de la cabeza: el hueso j_head está en la base del cráneo; el centro va ~9 cm más arriba (+Z de la referencia de pie).
+		FKSphereElem S(11.5f);
+		S.Center = CS[Head].InverseTransformPosition(CS[Head].GetLocation() + FVector(0, 0, 9.f));
+		NewBody(TEXT("j_head"))->AggGeom.SphereElems.Add(S);
+		UE_LOG(LogKeeper, Display, TEXT("[HITBOX] j_head: esfera r=11.5 centro=%s"), *S.Center.ToCompactString());
+		++Added;
+	}
+	if (Head != INDEX_NONE) Added += AddCapsule(TEXT("j_neck"), CS[Head].GetLocation(), 6.5f);
+	for (const TCHAR* Side : { TEXT("le"), TEXT("ri") })
+	{
+		const int32 Ball = R.FindBoneIndex(*FString::Printf(TEXT("j_ball_%s"), Side));
+		if (Ball != INDEX_NONE) Added += AddCapsule(*FString::Printf(TEXT("j_ankle_%s"), Side), CS[Ball].GetLocation(), 5.5f);
+	}
+	// Las balas trazan "complex" (para pegar en la malla exacta del mundo). Un cuerpo del Physics Asset solo tiene formas
+	// simples: con el flag por defecto una traza complex lo atraviesa. Simple-as-complex = las cápsulas cuentan para las dos.
+	int32 Flagged = 0;
+	for (USkeletalBodySetup* BS : PA->SkeletalBodySetups)
+	{
+		if (BS && BS->CollisionTraceFlag != CTF_UseSimpleAsComplex)
+		{
+			BS->CollisionTraceFlag = CTF_UseSimpleAsComplex;
+			++Flagged;
+		}
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[HITBOX] %d cuerpos pasados a simple-as-complex"), Flagged);
+	PA->UpdateBodySetupIndexMap();
+	PA->UpdateBoundsBodiesArray();
+	PA->InvalidateAllPhysicsMeshes();
+	PA->MarkPackageDirty();
+	UPackage* Pkg = PA->GetOutermost();
+	const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+	FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*File, false); // los .uasset commiteados quedan de solo lectura (LFS lockable)
+	FSavePackageArgs SaveArgs; SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+	const bool bOk = UPackage::SavePackage(Pkg, PA, *File, SaveArgs);
+	UE_LOG(LogKeeper, Display, TEXT("[HITBOX] %s: %d cuerpos agregados, %d en total. Guardado=%d"), *PA->GetName(), Added, PA->SkeletalBodySetups.Num(), bOk);
+}
+static FAutoConsoleCommand GAddHitBodiesCommand(TEXT("cg_addHitBodies"), TEXT("Agrega j_head, j_neck y tobillos al Physics Asset de una malla: cg_addHitBodies <malla>"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&AddHitBodies));
 
 #endif

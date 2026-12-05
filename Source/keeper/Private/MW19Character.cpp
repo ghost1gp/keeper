@@ -36,6 +36,10 @@
 #include "InputAction.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/DirectionalLightComponent.h"
+#include "Components/LocalLightComponent.h"
+#include "UObject/UObjectIterator.h"
+#include "MW19BodyAnimInstance.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Sound/SoundAttenuation.h"
@@ -249,6 +253,49 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	HeadMesh->bReceivesDecals = false;
 	DefaultHeadMesh = TSoftObjectPtr<USkeletalMesh>(FSoftObjectPath(TEXT("/Game/_main/placeholder/agents/white_dummy/head_c_jup_mp_mike_28_LOD0/head_c_jup_mp_mike_28_LOD0.head_c_jup_mp_mike_28_LOD0")));
 
+	// Impactos por hueso: las balas van por el canal Bullet. La cápsula lo ignora (si no, todo tiro pegaría en la cápsula y
+	// no habría hueso) y el cuerpo lo bloquea con los cuerpos de su Physics Asset.
+	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Ignore);
+	GetMesh()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	GetMesh()->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Block);
+	// El cuerpo TP anima aunque el dueño no lo vea (su sombra y reflejo tienen que moverse).
+	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
+
+	// Huesos de los agentes de IW -> zona de daño (los dos lados). Lo que no esté acá lo resuelve ResolveHitZone por nombre.
+	{
+		struct FZ { const TCHAR* Bone; EWeaponHitZone Zone; bool bSided; };
+		const FZ Zones[] = {
+			{ TEXT("j_head"), EWeaponHitZone::Head, false },
+			{ TEXT("j_neck"), EWeaponHitZone::Neck, false },
+			{ TEXT("j_spine4"), EWeaponHitZone::UpperTorso, false },
+			{ TEXT("j_proc_spine4"), EWeaponHitZone::UpperTorso, false },
+			{ TEXT("j_proc_spineupperlift"), EWeaponHitZone::UpperTorso, false },
+			{ TEXT("j_spineupper"), EWeaponHitZone::UpperTorso, false },
+			{ TEXT("j_proc_spinelower"), EWeaponHitZone::LowerTorso, false },
+			{ TEXT("j_spinelower"), EWeaponHitZone::LowerTorso, false },
+			{ TEXT("j_mainroot"), EWeaponHitZone::LowerTorso, false },
+			{ TEXT("j_shoulder"), EWeaponHitZone::UpperArms, true },
+			{ TEXT("j_elbow"), EWeaponHitZone::LowerArms, true },
+			{ TEXT("j_wrist"), EWeaponHitZone::LowerArms, true },
+			{ TEXT("j_hip"), EWeaponHitZone::UpperLegs, true },
+			{ TEXT("j_hiptwist"), EWeaponHitZone::UpperLegs, true },
+			{ TEXT("j_knee"), EWeaponHitZone::LowerLegs, true },
+			{ TEXT("j_ankle"), EWeaponHitZone::LowerLegs, true },
+		};
+		for (const FZ& Z : Zones)
+		{
+			if (Z.bSided)
+			{
+				BoneToHitZone.Add(*FString::Printf(TEXT("%s_le"), Z.Bone), Z.Zone);
+				BoneToHitZone.Add(*FString::Printf(TEXT("%s_ri"), Z.Bone), Z.Zone);
+			}
+			else
+			{
+				BoneToHitZone.Add(Z.Bone, Z.Zone);
+			}
+		}
+	}
+
 	WeaponComponent = CreateDefaultSubobject<UMW19WeaponComponent>(TEXT("WeaponComponent"));
 
 	// Loadout de prueba: la primaria la da el Blueprint (EquipWeapon); la secundaria, esta (se puede cambiar en el BP).
@@ -311,6 +358,13 @@ static void PreloadGameplayAssets()
 	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] %d assets de efectos, sonido y animaciones cargados en %.2f s"), N, FPlatformTime::Seconds() - T0);
 }
 
+static TAutoConsoleVariable<int32> CVarTPBodyAnim(TEXT("cg_tpBodyAnim"), 1,
+	TEXT("1 = el cuerpo de tercera persona usa UMW19BodyAnimInstance (clips iw9_mp_ de /Game/_main/placeholder/anim/tp); 0 = el AnimClass del BP."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarVMLightChannel(TEXT("cg_vmLightChannel"), 1,
+	TEXT("1 = el viewmodel va en el canal de luz 1 con un sol propio (el cuerpo/cabeza TP no le proyectan sombra). 0 = todo en el canal 0."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVMSunShadowDistance(TEXT("cg_vmSunShadowDistance"), 300.f,
+	TEXT("Distancia (cm) de la sombra del sol del viewmodel (solo brazos y arma)."), ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarOwnerBodyShadow(TEXT("cg_ownerBodyShadow"), 1,
 	TEXT("1 = el cuerpo y la cabeza propios (ocultos para el dueño) proyectan sombra; 0 = la cabeza hace lo que diga el BP para el cuerpo (CastHiddenShadow)."), ECVF_Default);
 
@@ -341,6 +395,16 @@ void AMW19Character::BeginPlay()
 			for (int32 i = 0; i < HR.GetNum(); ++i) { if (GetMesh()->GetBoneIndex(HR.GetBoneName(i)) != INDEX_NONE) ++Shared; }
 			UE_LOG(LogKeeper, Display, TEXT("[HEAD] %s: %d huesos, %d compartidos con el cuerpo (leader pose)"), *HM->GetName(), HR.GetNum(), Shared);
 		}
+	}
+	// Cuerpo de tercera persona: ABP_Body apuntaba al esqueleto de otro agente (ghost) y solo tenía un idle, por eso el cuerpo
+	// y su sombra quedaban quietos. Lo anima UMW19BodyAnimInstance (locomoción, ADS, acciones replicadas, pitch).
+	if (GetMesh() && CVarTPBodyAnim.GetValueOnGameThread() != 0)
+	{
+		GetMesh()->SetAnimInstanceClass(UMW19BodyAnimInstance::StaticClass());
+	}
+	if (FireTraceChannel != ECC_GameTraceChannel1 && IsLocallyControlled())
+	{
+		UE_LOG(LogKeeper, Warning, TEXT("[HITZONE] FireTraceChannel = %d, no Bullet: los tiros no van a traer el hueso de los cuerpos"), (int32)FireTraceChannel.GetValue());
 	}
 	// Mapas con World Partition (proto): todas las zonas cargadas desde el principio. Si no, cada zona nueva frenaba el juego
 	// 120-550 ms esperando sus texturas (grabación de Ghost 2026-11-29). cg_loadWholeMap 0 = streaming normal (mapas grandes).
@@ -599,6 +663,8 @@ void AMW19Character::Tick(float DeltaTime)
 
 	TickAutoTest(DeltaTime);
 	TickWeaponSwitch(DeltaTime);
+	UpdateTPAnimState(DeltaTime);
+	UpdateViewmodelLighting(DeltaTime);
 	UpdateSlideAnimation();
 	if (bSlideCancelJump && GetCharacterMovement() && GetCharacterMovement()->IsFalling()) bSlideCancelJump = false;
 	UpdatePickupFocus(DeltaTime);
@@ -747,7 +813,14 @@ void AMW19Character::Tick(float DeltaTime)
 			const float Left = (AimAnim->GetActionDuration() - AimAnim->ActionTimeElapsed) / FMath::Max(AimAnim->ActionPlayRate, 0.01f);
 			bRaiseBlocksADS = bAimHeld && !bCommittedAimState && Left > CVarAdsAfterRaiseLead.GetValueOnGameThread();
 		}
-		if ((!WeaponComponent->IsReloading() || IsReloadADSEnabled()) && !bWeaponRetracted && !bSwitchingWeapon && !bRetractOutPlaying && !bRaiseBlocksADS && bAimHeld != bCommittedAimState)
+		// Pegado a la pared se puede apuntar (2026-12-04): apuntar saca el arma del retraído (o corta el RetractedOut) con
+		// mezcla inercial y entra a ADS; mientras se apunta no se vuelve a recoger (UpdateWallObstruction).
+		if (bAimHeld && !bCommittedAimState && (bWeaponRetracted || bRetractOutPlaying) && !bSwitchingWeapon
+			&& (!WeaponComponent->IsReloading() || IsReloadADSEnabled()))
+		{
+			ExitRetractForADS();
+		}
+		if ((!WeaponComponent->IsReloading() || IsReloadADSEnabled()) && !bWeaponRetracted && !bSwitchingWeapon && !bRaiseBlocksADS && bAimHeld != bCommittedAimState)
 		{
 			CommitAimState(bAimHeld);
 		}
@@ -915,6 +988,9 @@ void AMW19Character::UpdateArmsADSAlignment(float DeltaTime)
 	{
 		const float DepthOverride = CVarAdsDepthOverride.GetValueOnGameThread();
 		DepthCm = (DepthOverride > -900.f ? DepthOverride : DepthData->ADSViewmodelDepthCm) * FMath::SmoothStep(0.f, 1.f, ADSAlpha);
+		// Apuntando pegado a la pared: el arma se acerca al ojo por el eje de la vista (no atraviesa la pared y el poste sigue
+		// centrado). Va en DepthCm para que no entre en la referencia del foco.
+		DepthCm -= WallADSPullBackDistance * WallObstructionAlpha * FMath::SmoothStep(0.f, 1.f, ADSAlpha);
 		Offset.X += DepthCm;
 	}
 
@@ -1701,10 +1777,14 @@ void AMW19Character::Input_AimStart()
 	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-DEBUG] Input_AimStart en t=%.3f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
 	bAimHeld = true;
 
-	// Con el arma recogida contra la pared tampoco (el Tick entra a ADS apenas se despega).
-	if (bWeaponRetracted || bSwitchingWeapon)
+	if (bSwitchingWeapon)
 	{
 		return;
+	}
+	// Con el arma recogida contra la pared se apunta igual: sale del retraído con mezcla inercial.
+	if (bWeaponRetracted && (!WeaponComponent || !WeaponComponent->IsReloading() || IsReloadADSEnabled()))
+	{
+		ExitRetractForADS();
 	}
 	// Durante la recarga no se entra a ADS (salvo con recarga en ADS) — el Tick lo aplica apenas termina.
 	if (WeaponComponent && WeaponComponent->IsReloading() && !IsReloadADSEnabled())
@@ -1869,6 +1949,7 @@ void AMW19Character::Input_Fire()
 	bPendingEmptyReload = bLastRoundInMag;
 	PlayFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine());
 	++ShotsThisTriggerPull;
+	++TPAnimState.FireCount; // disparo del cuerpo de tercera persona (se replica en UpdateTPAnimState)
 
 	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] Disparo. Recoil=(%.2f, %.2f) Balas=%d/%d"),
 		ShotRecoil.X, ShotRecoil.Y, WeaponComponent->GetAmmoInMagazine(), WeaponComponent->GetReserveAmmo());
@@ -2068,9 +2149,35 @@ EWeaponHitZone AMW19Character::ResolveHitZone(FName BoneName) const
 		return *Mapped;
 	}
 
+	const FString Name = BoneName.ToString().ToLower();
+
+	// Agentes de IW (j_*, j_proc_*, con _le/_ri): se compara la base sin el lado. Va antes que la heurística del Mannequin
+	// porque ahí "hip" es pelvis y en IW j_hip es el muslo.
+	if (Name.StartsWith(TEXT("j_")))
+	{
+		FString Base = Name;
+		if (Base.EndsWith(TEXT("_le")) || Base.EndsWith(TEXT("_ri"))) Base.LeftChopInline(3);
+		Base.RemoveFromStart(TEXT("j_proc_"));
+		Base.RemoveFromStart(TEXT("j_"));
+		if (Base.Contains(TEXT("head")) || Base.Contains(TEXT("helmet")) || Base.Contains(TEXT("jaw")) || Base.Contains(TEXT("eye"))
+			|| Base.Contains(TEXT("brow")) || Base.Contains(TEXT("cheek")) || Base.Contains(TEXT("lip")) || Base.Contains(TEXT("nose")))
+																			return EWeaponHitZone::Head;
+		if (Base.StartsWith(TEXT("neck")))									return EWeaponHitZone::Neck;
+		if (Base.StartsWith(TEXT("spinelower")) || Base.StartsWith(TEXT("mainroot")) || Base.StartsWith(TEXT("pelvis")))
+																			return EWeaponHitZone::LowerTorso;
+		if (Base.StartsWith(TEXT("spine")) || Base.StartsWith(TEXT("chest")) || Base.StartsWith(TEXT("clavicle")) || Base.StartsWith(TEXT("shield")))
+																			return EWeaponHitZone::UpperTorso;
+		if (Base.StartsWith(TEXT("shoulder")) || Base.StartsWith(TEXT("bicep")))	return EWeaponHitZone::UpperArms;
+		if (Base.StartsWith(TEXT("elbow")) || Base.StartsWith(TEXT("wrist")) || Base.StartsWith(TEXT("forearm"))
+			|| Base.StartsWith(TEXT("index")) || Base.StartsWith(TEXT("mid")) || Base.StartsWith(TEXT("ring")) || Base.StartsWith(TEXT("pinky"))
+			|| Base.StartsWith(TEXT("thumb")) || Base.StartsWith(TEXT("meta")))	return EWeaponHitZone::LowerArms;
+		if (Base.StartsWith(TEXT("hip")) || Base.StartsWith(TEXT("thigh")))	return EWeaponHitZone::UpperLegs;
+		if (Base.StartsWith(TEXT("knee")) || Base.StartsWith(TEXT("ankle")) || Base.StartsWith(TEXT("ball")) || Base.StartsWith(TEXT("toe")))
+																			return EWeaponHitZone::LowerLegs;
+	}
+
 	// Heurística por nombre (Mannequin de UE: head, neck_01, spine_01..05, pelvis, upperarm_l,
 	// lowerarm_l, hand_l, thigh_l, calf_l, foot_l). El orden importa: "upperarm" antes que "arm".
-	const FString Name = BoneName.ToString().ToLower();
 	if (Name.Contains(TEXT("head")))										return EWeaponHitZone::Head;
 	if (Name.Contains(TEXT("neck")))										return EWeaponHitZone::Neck;
 	if (Name.Contains(TEXT("upperarm")) || Name.Contains(TEXT("clavicle")) || Name.Contains(TEXT("shoulder")))
@@ -2392,9 +2499,30 @@ void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir,
 	if (Hit.GetActor())
 	{
 		const float Damage = ComputeShotDamage(DistanceCm, Hit.BoneName);
+		if (!Hit.BoneName.IsNone())
+		{
+			const EWeaponHitZone Zone = ResolveHitZone(Hit.BoneName);
+			UE_LOG(LogKeeper, Display, TEXT("[HIT] %s hueso %s -> %s x%.2f = %.1f de dano a %.1f m"), *GetNameSafe(Hit.GetActor()), *Hit.BoneName.ToString(),
+				*StaticEnum<EWeaponHitZone>()->GetNameStringByValue((int64)Zone), GetHitZoneMultiplier(Zone), Damage, DistanceCm / 100.f);
+		}
 		UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage, Dir, Hit, GetController(), this, nullptr);
 	}
 	OnBulletImpact(Hit);
+}
+
+void AMW19Character::ExitRetractForADS()
+{
+	UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+	const bool bRetractClip = AnimInst && (AnimInst->CurrentAction == EMW19WeaponAction::RetractedIn
+		|| AnimInst->CurrentAction == EMW19WeaponAction::RetractedIdle || AnimInst->CurrentAction == EMW19WeaponAction::RetractedOut);
+	if (!bWeaponRetracted && !(bRetractClip && AnimInst->IsActionRunningPublic()))
+	{
+		return;
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[RETRACT] sale para apuntar (pared %.2f)"), WallObstructionAlpha);
+	bWeaponRetracted = false;
+	// El ADSUp que dispara CommitAimState reemplaza el clip de la pared con la mezcla inercial normal de cambio de acción
+	// (TriggerAction). La subida desde la pose de pared (~75 cm más abajo) tarda ~0,17 s, sin cortes de pose.
 }
 
 void AMW19Character::UpdateWallObstruction(float DeltaTime)
@@ -2446,11 +2574,13 @@ void AMW19Character::UpdateWallObstruction(float DeltaTime)
 			const bool bInRetractAnim = Cur == EMW19WeaponAction::RetractedIn || Cur == EMW19WeaponAction::RetractedIdle || Cur == EMW19WeaponAction::RetractedOut;
 			const bool bReloading = WeaponComponent && WeaponComponent->IsReloading();
 			UE_LOG(LogKeeper, VeryVerbose, TEXT("[RETRACT] pared %.2f retraida %d ocupado %d accion %d"), TargetAlpha, bWeaponRetracted, bBusy, (int32)Cur);
-			if (!bWeaponRetracted && TargetAlpha > RetractEnterAlpha && !bReloading && (!bBusy || bInRetractAnim))
+			// Apuntando (o con apuntar apretado) no se recoge: el ADS manda y el arma solo se acerca al ojo (ver
+			// WallADSPullBackDistance en UpdateArmsADSAlignment). Antes la pared sacaba del ADS y lo bloqueaba.
+			const bool bAimingNow = bCommittedAimState || bAimHeld;
+			if (!bWeaponRetracted && !bAimingNow && TargetAlpha > RetractEnterAlpha && !bReloading && (!bBusy || bInRetractAnim))
 			{
 				bWeaponRetracted = true;
 				UE_LOG(LogKeeper, Display, TEXT("[RETRACT] entra (pared %.2f)"), TargetAlpha);
-				CommitAimState(false);
 				AnimInst->PlayAction(EMW19WeaponAction::RetractedIn);
 			}
 			else if (bWeaponRetracted && TargetAlpha < RetractExitAlpha)
@@ -2466,12 +2596,15 @@ void AMW19Character::UpdateWallObstruction(float DeltaTime)
 			return;
 		}
 	}
-	if (WallObstructionAlpha <= KINDA_SMALL_NUMBER) return;
+	// Sin clips de retraído: empuje procedural, solo desde la cadera (en ADS lo resuelve WallADSPullBackDistance sin bajar
+	// ni inclinar el arma, que correría la mira).
+	const float HipWall = WallObstructionAlpha * (1.f - FirstPersonCamera->GetADSAlpha());
+	if (HipWall <= KINDA_SMALL_NUMBER) return;
 
 	// Se suma encima de la transform que ya dejó el sway este frame (espacio de la cámara:
 	// X = adelante, Z = arriba). Retrae, baja e inclina el cañón hacia abajo.
-	const FVector Offset(-WallPullBackDistance * WallObstructionAlpha, 0.f, -WallDropDistance * WallObstructionAlpha);
-	const FQuat Tilt(FRotator(-WallPitchDown * WallObstructionAlpha, 0.f, 0.f));
+	const FVector Offset(-WallPullBackDistance * HipWall, 0.f, -WallDropDistance * HipWall);
+	const FQuat Tilt(FRotator(-WallPitchDown * HipWall, 0.f, 0.f));
 
 	FirstPersonArmsMesh->SetRelativeLocation(FirstPersonArmsMesh->GetRelativeLocation() + Offset);
 	FirstPersonArmsMesh->SetRelativeRotation(Tilt * FirstPersonArmsMesh->GetRelativeRotation().Quaternion());
@@ -3099,6 +3232,7 @@ void AMW19Character::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AMW19Character, WeaponSlots);
 	DOREPLIFETIME(AMW19Character, ActiveWeaponSlot);
+	DOREPLIFETIME_CONDITION(AMW19Character, TPAnimState, COND_SkipOwner);
 }
 
 void AMW19Character::EnsureWeaponSlots()
@@ -4762,4 +4896,176 @@ void AMW19Character::ClampADSFrontPost()
 	Rel.SetLocation(Pr + Q.RotateVector(Rel.GetLocation() - Pr));
 	Rel.SetRotation(Q * Rel.GetRotation());
 	FirstPersonArmsMesh->SetRelativeTransform(Rel);
+}
+
+// ---------------- Tercera persona: estado replicado ----------------
+
+UWeaponReceiverDataAsset* AMW19Character::GetActiveWeaponData() const
+{
+	return WeaponSlots.IsValidIndex(ActiveWeaponSlot) ? WeaponSlots[ActiveWeaponSlot].Weapon.Get() : nullptr;
+}
+
+float AMW19Character::GetHitZoneMultiplier(EWeaponHitZone Zone) const
+{
+	return CurrentWeapon ? CurrentWeapon->GetAggregatedStats().Full.HitZoneMultipliers.Get(Zone) : 1.f;
+}
+
+void AMW19Character::UpdateTPAnimState(float DeltaTime)
+{
+	if (!IsLocallyControlled())
+	{
+		return;
+	}
+	TPAnimState.bAiming = bCommittedAimState;
+	const UMW19MovementComponent* Move = GetMW19Movement();
+	TPAnimState.bSprinting = Move && Move->GetMovementState() == EMW19MovementState::Sprinting;
+	if (const UMW19WeaponAnimInstance* A = GetArmsAnimInstance())
+	{
+		const uint8 Cur = (uint8)A->CurrentAction;
+		if (Cur != LastArmsActionForTP)
+		{
+			LastArmsActionForTP = Cur;
+			EMW19TPAction TP = EMW19TPAction::None;
+			switch (A->CurrentAction)
+			{
+			case EMW19WeaponAction::Reload:			TP = EMW19TPAction::Reload; break;
+			case EMW19WeaponAction::ReloadEmpty:	TP = EMW19TPAction::ReloadEmpty; break;
+			case EMW19WeaponAction::Inspect:		TP = EMW19TPAction::Inspect; break;
+			case EMW19WeaponAction::Raise:
+			case EMW19WeaponAction::RaiseFirst:
+			case EMW19WeaponAction::RaiseQuick:		TP = EMW19TPAction::Raise; break;
+			case EMW19WeaponAction::Drop:
+			case EMW19WeaponAction::DropQuick:		TP = EMW19TPAction::Lower; break;
+			default: break;
+			}
+			if (TP != EMW19TPAction::None)
+			{
+				TPAnimState.Action = TP;
+				++TPAnimState.ActionSeq;
+			}
+		}
+	}
+	// Se manda al cambiar y cada 0,5 s (el RPC no es confiable: si se pierde uno, el siguiente lo corrige).
+	TPAnimStateResendTimer += DeltaTime;
+	if (TPAnimState != LastSentTPAnimState || TPAnimStateResendTimer > 0.5f)
+	{
+		LastSentTPAnimState = TPAnimState;
+		TPAnimStateResendTimer = 0.f;
+		if (!HasAuthority())
+		{
+			Server_SetTPAnimState(TPAnimState);
+		}
+	}
+}
+
+void AMW19Character::Server_SetTPAnimState_Implementation(FMW19TPAnimState NewState)
+{
+	TPAnimState = NewState;
+}
+
+// ---------------- Viewmodel en su propio canal de luz ----------------
+// UE 5.5 no tiene un tipo "WorldSpaceRepresentation" (EFirstPersonPrimitiveType solo trae None/FirstPerson) ni una forma de
+// excluir sombras por primitiva receptora. Los canales de luz sí: una primitiva proyecta sombra de una luz solo si comparten
+// canal, y solo la ilumina una luz de su canal. Entonces:
+//   - VM (brazos + piezas del arma): solo canal 1, iluminado por ViewmodelSun (copia dirección, intensidad y color del sol
+//     del mapa) que tampoco lo sombrea nadie del canal 0. Sombra propia del VM sí (brazos sobre el arma).
+//   - Cuerpo, cabeza y arma TP: canal 0. Siguen sombreando el mundo y saliendo en reflejos/Lumen.
+//   - El sol del VM se apaga a la sombra (traza de la cámara hacia el sol), porque el mundo (canal 0) no lo tapa.
+//   - Las luces locales del mapa (y el fogonazo) se pasan a canales 0+1 para que sigan iluminando el VM.
+void AMW19Character::UpdateViewmodelLighting(float DeltaTime)
+{
+	UWorld* World = GetWorld();
+	if (!World || !IsLocallyControlled() || GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+	const bool bOn = CVarVMLightChannel.GetValueOnGameThread() != 0;
+	auto SetVM = [bOn](UPrimitiveComponent* P)
+	{
+		if (P && (P->LightingChannels.bChannel0 != !bOn || P->LightingChannels.bChannel1 != bOn))
+		{
+			P->SetLightingChannels(!bOn, bOn, false);
+		}
+	};
+	SetVM(FirstPersonArmsMesh);
+	if (CurrentWeapon)
+	{
+		TInlineComponentArray<UPrimitiveComponent*> Comps(CurrentWeapon.Get());
+		for (UPrimitiveComponent* P : Comps) SetVM(P);
+	}
+
+	// Sol del mapa: la luz direccional más fuerte (preferentemente la del cielo).
+	ViewmodelLightScanTimer -= DeltaTime;
+	if (!WorldSun.IsValid() || ViewmodelLightScanTimer <= 0.f)
+	{
+		UDirectionalLightComponent* Best = nullptr;
+		for (TObjectIterator<UDirectionalLightComponent> It; It; ++It)
+		{
+			UDirectionalLightComponent* L = *It;
+			if (L == ViewmodelSun || L->GetWorld() != World || !L->IsRegistered() || !L->bAffectsWorld || !L->IsVisible()) continue;
+			if (!Best || (L->IsUsedAsAtmosphereSunLight() && !Best->IsUsedAsAtmosphereSunLight()) || (L->IsUsedAsAtmosphereSunLight() == Best->IsUsedAsAtmosphereSunLight() && L->Intensity > Best->Intensity))
+			{
+				Best = L;
+			}
+		}
+		if (Best != WorldSun.Get())
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[VMLIGHT] sol del mapa: %s (%.1f lux)"), Best ? *GetNameSafe(Best->GetOwner()) : TEXT("(ninguno)"), Best ? Best->Intensity : 0.f);
+		}
+		WorldSun = Best;
+		// Luces locales (lámparas, fogonazos ya creados): también al canal 1 para que iluminen el VM.
+		if (bOn)
+		{
+			for (TObjectIterator<ULocalLightComponent> It; It; ++It)
+			{
+				ULocalLightComponent* L = *It;
+				if (L->GetWorld() == World && L->LightingChannels.bChannel0 && !L->LightingChannels.bChannel1)
+				{
+					L->SetLightingChannels(true, true, L->LightingChannels.bChannel2);
+				}
+			}
+		}
+		ViewmodelLightScanTimer = 2.f;
+	}
+
+	if (!ViewmodelSun)
+	{
+		ViewmodelSun = NewObject<UDirectionalLightComponent>(this, TEXT("ViewmodelSun"));
+		ViewmodelSun->SetMobility(EComponentMobility::Movable);
+		ViewmodelSun->SetLightingChannels(false, true, false);
+		ViewmodelSun->SetAtmosphereSunLight(false);
+		ViewmodelSun->SetCastShadows(true);
+		ViewmodelSun->SetDynamicShadowCascades(1);
+		ViewmodelSun->SetIndirectLightingIntensity(0.f);   // Lumen ya recibe la luz del sol real
+		ViewmodelSun->SetVolumetricScatteringIntensity(0.f);
+		ViewmodelSun->bAffectTranslucentLighting = true;
+		ViewmodelSun->RegisterComponent();
+		UE_LOG(LogKeeper, Display, TEXT("[VMLIGHT] viewmodel en el canal de luz 1 con sol propio"));
+	}
+	UDirectionalLightComponent* Sun = WorldSun.Get();
+	const bool bSunOn = bOn && Sun;
+	if (ViewmodelSun->IsVisible() != bSunOn)
+	{
+		ViewmodelSun->SetVisibility(bSunOn);
+	}
+	if (!bSunOn)
+	{
+		return;
+	}
+	// A la sombra (techo, pared entre la cámara y el sol) el sol del VM se apaga.
+	const FVector Eye = FirstPersonCamera ? FirstPersonCamera->GetComponentLocation() : GetActorLocation();
+	const FVector ToSun = -Sun->GetDirection();
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19VMSun), false, this);
+	if (CurrentWeapon) Q.AddIgnoredActor(CurrentWeapon);
+	if (ThirdPersonWeapon) Q.AddIgnoredActor(ThirdPersonWeapon);
+	FHitResult Hit;
+	const bool bShade = World->LineTraceSingleByChannel(Hit, Eye, Eye + ToSun * 20000.f, ECC_Visibility, Q);
+	ViewmodelSunAlpha = FMath::FInterpConstantTo(ViewmodelSunAlpha, bShade ? 0.f : 1.f, DeltaTime, 4.f);
+	ViewmodelSun->SetWorldRotation(Sun->GetComponentRotation());
+	ViewmodelSun->SetIntensity(Sun->Intensity * ViewmodelSunAlpha);
+	ViewmodelSun->SetLightColor(Sun->GetLightColor(), false);
+	ViewmodelSun->SetUseTemperature(Sun->bUseTemperature);
+	ViewmodelSun->SetTemperature(Sun->Temperature);
+	ViewmodelSun->SetLightSourceAngle(Sun->LightSourceAngle);
+	ViewmodelSun->SetDynamicShadowDistanceMovableLight(CVarVMSunShadowDistance.GetValueOnGameThread());
 }

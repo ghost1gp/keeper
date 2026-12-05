@@ -22,6 +22,7 @@ AMW19WeaponPickup::AMW19WeaponPickup()
 	CollisionBox->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 	CollisionBox->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 	CollisionBox->SetCollisionResponseToChannel(ECC_Visibility, ECR_Ignore);
+	CollisionBox->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Ignore); // Bullet: las balas no frenan en armas tiradas
 	CollisionBox->SetSimulatePhysics(false);
 	CollisionBox->SetHiddenInGame(true);
 	CollisionBox->SetLinearDamping(0.3f);
