@@ -7,6 +7,7 @@
 #include "InputActionValue.h"
 #include "WeaponStats.h"
 #include "MW19BodyAnimInstance.h"
+#include "MW19Ragdoll.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
@@ -107,6 +108,23 @@ public:
 	// cuenta para la luz indirecta / reflejos de Lumen. Los demás jugadores la ven normal.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Cuerpo")
 	TObjectPtr<USkeletalMeshComponent> HeadMesh;
+
+	// Cuerpo en primera persona (truco de MW19): la misma malla del cuerpo, visible SOLO para el dueño y sin sombra. Copia la
+	// pose del cuerpo de tercera persona (sin el pitch de la mira) y arquea hacia atrás la columna de arriba, el cuello y los
+	// brazos (UMW19BodyAnimInstance::ApplyFPArch, cg_fpArch*), así al mirar abajo se ven piernas, abdomen y pecho continuos y ni
+	// los brazos ni el cuello entran en cámara. La sombra y los reflejos los sigue dando GetMesh() entero (oculto al dueño,
+	// bCastHiddenShadow).
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Cuerpo")
+	TObjectPtr<USkeletalMeshComponent> FPBodyMesh;
+
+	// Corrimiento de la malla de primera persona respecto del cuerpo (cm, ejes del actor: X adelante, Z arriba). Negativo en X =
+	// más atrás: se ve menos torso y los pies quedan donde caen al mirar abajo.
+	UPROPERTY(EditDefaultsOnly, Category = "MW19|Cuerpo")
+	FVector FPBodyOffset = FVector(-6.f, 0.f, 0.f);
+
+	void UpdateFPBody();
+	bool IsFPBodyProne() const;
+	bool bFPBodyLinked = false;
 
 	// Malla de la cabeza si el Blueprint no le asigna una (white_dummy).
 	UPROPERTY(EditDefaultsOnly, Category = "MW19|Cuerpo")
@@ -357,14 +375,6 @@ protected:
 	void Server_SetTPAnimState(FMW19TPAnimState NewState);
 	void UpdateTPAnimState(float DeltaTime);
 
-	// Sombra del cuerpo fuera del viewmodel: el VM (brazos + arma) va solo en el canal de luz 1, con un sol propio que copia
-	// al del mapa; el cuerpo y la cabeza quedan en el canal 0 (proyectan sombra en el mundo pero nunca sobre el VM).
-	UPROPERTY(Transient)
-	TObjectPtr<class UDirectionalLightComponent> ViewmodelSun;
-	TWeakObjectPtr<class UDirectionalLightComponent> WorldSun;
-	float ViewmodelSunAlpha = 1.f;
-	float ViewmodelLightScanTimer = 0.f;
-	void UpdateViewmodelLighting(float DeltaTime);
 
 public:
 	const FMW19TPAnimState& GetTPAnimState() const { return TPAnimState; }
@@ -1048,6 +1058,39 @@ public:
 	void ClientFlinch(float Damage);
 	// Público para cg_testFlinch (probar el flinch sin que nadie dispare).
 	void ApplyFlinch(float Damage);
+
+	// ---- Vida y muerte ----
+	// La vida la lleva el servidor. Al llegar a 0, Multicast_Die: cada máquina reproduce el clip de muerte (postura, zona,
+	// dirección del tiro) y suelta el ragdoll con el impulso de la bala; el dueño ve su cuerpo desde una cámara de muerte. A
+	// los RespawnDelay s el servidor reaparece al jugador (RestartPlayer) y el cuerpo queda unos segundos más.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Vida")
+	float MaxHealth = 100.f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Vida")
+	float RespawnDelay = 5.f;
+	UPROPERTY(Replicated, BlueprintReadOnly, Category = "MW19|Vida")
+	float Health = 100.f;
+	bool IsDead() const { return bDead; }
+	// Servidor: mata al personaje (también cg_killSelf). ShotDir = hacia donde iba la bala.
+	void Die(EWeaponHitZone Zone, FName HitBone, const FVector& ShotDir, const FVector& HitPoint);
+	UFUNCTION(NetMulticast, Reliable)
+	void Multicast_Die(const FMW19DeathInfo& Info);
+	// Un cliente que simula su bala y pega en un actor replicado (otro jugador) le pide al servidor que aplique el daño.
+	UFUNCTION(Server, Reliable)
+	void Server_ApplyBulletDamage(AActor* Victim, float Damage, FVector_NetQuantizeNormal Dir, const FHitResult& Hit);
+private:
+	bool bDead = false;
+	bool bRagdolled = false;
+	float DeathTimer = 0.f;
+	float DeathAnimTime = 0.f;
+	FMW19DeathInfo DeathInfo;
+	FMW19RagdollTracker DeathTracker;
+	UPROPERTY(Transient)
+	TObjectPtr<class ACameraActor> DeathCamera;
+	FTimerHandle RespawnTimer;
+	void HandleDeath(const FMW19DeathInfo& Info);
+	void TickDeath(float DeltaTime);
+	void Respawn();
+public:
 private:
 	void PlayDryFireSound();
 	void PlayReflections(const struct FMW19WeaponReflections& R, float Volume);

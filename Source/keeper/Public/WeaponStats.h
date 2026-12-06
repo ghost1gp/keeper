@@ -62,6 +62,9 @@ struct FWeaponDamageRangeBracket
 	// Daño BASE en este tramo (sin multiplicador de zona = el valor de "torso inferior" del panel).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage", meta = (ClampMin = "0.0"))
 	float Damage = 25.f;
+
+	FWeaponDamageRangeBracket() {}
+	FWeaponDamageRangeBracket(float InStartMeters, float InDamage) : StartMeters(InStartMeters), Damage(InDamage) {}
 };
 
 // Multiplicadores de daño por zona, sobre el daño del tramo de distancia. En el panel de MW el
@@ -423,9 +426,13 @@ struct FWeaponBaseStats
 	GENERATED_BODY()
 
 	// ---- Daño ----
-	// Si hay tramos, mandan sobre BaseDamage / BaseEffectiveRange del Data Asset.
+	// Caída de daño por distancia: tramos (metros, daño base). El daño de un tiro = daño del tramo en que cae la distancia
+	// recorrida por la bala x multiplicador de la zona del cuerpo (AMW19Character::ComputeShotDamage). Si hay tramos, mandan
+	// sobre BaseDamage / BaseEffectiveRange del Data Asset; vaciar la lista vuelve a la caída lineal vieja.
+	// Por defecto, un fusil de asalto genérico de MW (30 hasta 37 m, 24 hasta 58 m, 21 después). Cada arma pone los de su panel
+	// (M4: 34/31/26 a 0/40/58 m; Kastov 762: 34/27/25 a 0/41/53 m).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")
-	TArray<FWeaponDamageRangeBracket> DamageRanges;
+	TArray<FWeaponDamageRangeBracket> DamageRanges = { FWeaponDamageRangeBracket(0.f, 30.f), FWeaponDamageRangeBracket(37.f, 24.f), FWeaponDamageRangeBracket(58.f, 21.f) };
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Damage")
 	FWeaponHitZoneMultipliers HitZoneMultipliers;

@@ -828,6 +828,7 @@ static FAutoConsoleCommand GAbpBlendPolishCommand(TEXT("cg_abpBlendPolish"), TEX
 // ---------------- Esqueleto y hitboxes del cuerpo de tercera persona ----------------
 #include "PhysicsEngine/PhysicsAsset.h"
 #include "PhysicsEngine/SkeletalBodySetup.h"
+#include "PhysicsEngine/PhysicsConstraintTemplate.h"
 #include "AnimationRuntime.h"
 #include "HAL/PlatformFileManager.h"
 
@@ -877,7 +878,8 @@ static void AddHitBodies(const TArray<FString>& Args)
 	{
 		USkeletalBodySetup* BS = NewObject<USkeletalBodySetup>(PA, NAME_None, RF_Transactional);
 		BS->BoneName = Bone;
-		BS->PhysicsType = PhysType_Kinematic;
+		// Default (no Kinematic): en un ragdoll (dummy abatido) estos cuerpos tienen que simular con el resto.
+		BS->PhysicsType = PhysType_Default;
 		BS->CollisionReponse = EBodyCollisionResponse::BodyCollision_Enabled;
 		PA->SkeletalBodySetups.Add(BS);
 		return BS;
@@ -928,6 +930,44 @@ static void AddHitBodies(const TArray<FString>& Args)
 	}
 	UE_LOG(LogKeeper, Display, TEXT("[HITBOX] %d cuerpos pasados a simple-as-complex"), Flagged);
 	PA->UpdateBodySetupIndexMap();
+
+	// Uniones para el ragdoll: todo cuerpo (menos la raíz) tiene que colgar de una restricción hacia el cuerpo del ancestro más
+	// cercano. Sin esto, al soltar el ragdoll la cabeza y el cuello que agregamos caen sueltos.
+	TSet<FName> Constrained;
+	for (const UPhysicsConstraintTemplate* CT : PA->ConstraintSetup)
+	{
+		if (CT) Constrained.Add(CT->DefaultInstance.ConstraintBone1);
+	}
+	int32 Joints = 0;
+	for (USkeletalBodySetup* BS : PA->SkeletalBodySetups)
+	{
+		if (!BS || Constrained.Contains(BS->BoneName)) continue;
+		const int32 Child = R.FindBoneIndex(BS->BoneName);
+		int32 Parent = Child != INDEX_NONE ? R.GetParentIndex(Child) : INDEX_NONE;
+		while (Parent != INDEX_NONE && !Has(R.GetBoneName(Parent))) Parent = R.GetParentIndex(Parent);
+		if (Parent == INDEX_NONE) continue; // cuerpo raíz
+		if (BS->PhysicsType == PhysType_Kinematic) BS->PhysicsType = PhysType_Default;
+		UPhysicsConstraintTemplate* CT = NewObject<UPhysicsConstraintTemplate>(PA, NAME_None, RF_Transactional);
+		FConstraintInstance& CI = CT->DefaultInstance;
+		CI.JointName = BS->BoneName;
+		CI.ConstraintBone1 = BS->BoneName;            // hijo
+		CI.ConstraintBone2 = R.GetBoneName(Parent);   // padre
+		CI.SetRefFrame(EConstraintFrame::Frame1, FTransform::Identity);
+		CI.SetRefFrame(EConstraintFrame::Frame2, CS[Child].GetRelativeTransform(CS[Parent]));
+		CI.SetLinearXMotion(ELinearConstraintMotion::LCM_Locked);
+		CI.SetLinearYMotion(ELinearConstraintMotion::LCM_Locked);
+		CI.SetLinearZMotion(ELinearConstraintMotion::LCM_Locked);
+		const bool bHead = BS->BoneName == TEXT("j_head") || BS->BoneName == TEXT("j_neck");
+		CI.SetAngularSwing1Limit(EAngularConstraintMotion::ACM_Limited, bHead ? 35.f : 25.f);
+		CI.SetAngularSwing2Limit(EAngularConstraintMotion::ACM_Limited, bHead ? 35.f : 25.f);
+		CI.SetAngularTwistLimit(EAngularConstraintMotion::ACM_Limited, bHead ? 30.f : 10.f);
+		CT->SetDefaultProfile(CI);
+		PA->ConstraintSetup.Add(CT);
+		PA->DisableCollision(PA->FindBodyIndex(BS->BoneName), PA->FindBodyIndex(R.GetBoneName(Parent)));
+		UE_LOG(LogKeeper, Display, TEXT("[HITBOX] restriccion %s -> %s"), *BS->BoneName.ToString(), *R.GetBoneName(Parent).ToString());
+		++Joints;
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[HITBOX] %d restricciones nuevas, %d en total"), Joints, PA->ConstraintSetup.Num());
 	PA->UpdateBoundsBodiesArray();
 	PA->InvalidateAllPhysicsMeshes();
 	PA->MarkPackageDirty();
@@ -940,5 +980,200 @@ static void AddHitBodies(const TArray<FString>& Args)
 }
 static FAutoConsoleCommand GAddHitBodiesCommand(TEXT("cg_addHitBodies"), TEXT("Agrega j_head, j_neck y tobillos al Physics Asset de una malla: cg_addHitBodies <malla>"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&AddHitBodies));
+
+// cg_tuneRagdoll <malla>: calibra el Physics Asset para un ragdoll con peso (no "plastilina"):
+//   - Masa por segmento (~80 kg en total, proporciones de un adulto) y amortiguación lineal/angular baja: la caída la manda la
+//     gravedad, no el aire espeso.
+//   - Límites anatómicos por articulación. Codos y rodillas son bisagras: el eje sale de la referencia (codo: plano brazo /
+//     antebrazo; rodilla: el pie va hacia atrás) y el marco de la restricción se gira al centro del rango, así el límite
+//     simétrico de Swing1 cubre 0..145° hacia un solo lado. Cadera: flexión -15..110°.
+//   - Fricción articular: drive de velocidad angular (SLERP) con objetivo 0, que frena el movimiento relativo entre huesos
+//     sin frenar la caída del cuerpo entero. Proyección activada (sin estiramientos) y sin colisión entre vecinos.
+// Guarda el Physics Asset.
+static void TuneRagdoll(const TArray<FString>& Args)
+{
+	USkeletalMesh* Mesh = Args.Num() > 0 ? LoadObject<USkeletalMesh>(nullptr, *Args[0]) : nullptr;
+	UPhysicsAsset* PA = Mesh ? Mesh->GetPhysicsAsset() : nullptr;
+	if (!PA) { UE_LOG(LogKeeper, Error, TEXT("[RAGDOLL] sin malla o sin Physics Asset")); return; }
+	const FReferenceSkeleton& R = Mesh->GetRefSkeleton();
+	TArray<FTransform> CS;
+	FAnimationRuntime::FillUpComponentSpaceTransforms(R, R.GetRefBonePose(), CS);
+	auto CSOf = [&](const TCHAR* N) { const int32 I = R.FindBoneIndex(N); return I != INDEX_NONE ? CS[I] : FTransform::Identity; };
+
+	// --- Masa y amortiguación por cuerpo ---
+	struct FMass { const TCHAR* Prefix; float Kg; };
+	static const FMass Masses[] = {
+		{ TEXT("j_mainroot"), 11.f }, { TEXT("j_proc_spinelower"), 8.f }, { TEXT("j_proc_spine4"), 8.f }, { TEXT("j_proc_spineupperlift"), 9.f },
+		{ TEXT("j_spine4"), 10.f }, { TEXT("j_neck"), 1.5f }, { TEXT("j_head"), 5.f }, { TEXT("j_shoulder"), 2.2f }, { TEXT("j_elbow"), 1.4f },
+		{ TEXT("j_wrist"), 0.5f }, { TEXT("j_hiptwist"), 2.f }, { TEXT("j_hip"), 7.f }, { TEXT("j_knee"), 3.5f }, { TEXT("j_ankle"), 1.f } };
+	float Total = 0.f;
+	for (USkeletalBodySetup* BS : PA->SkeletalBodySetups)
+	{
+		if (!BS) continue;
+		const FString N = BS->BoneName.ToString();
+		float Kg = 3.f;
+		for (const FMass& M : Masses) { if (N.StartsWith(M.Prefix)) { Kg = M.Kg; break; } }
+		BS->DefaultInstance.bOverrideMass = true;
+		BS->DefaultInstance.SetMassOverride(Kg, true);
+		BS->DefaultInstance.LinearDamping = 0.05f;
+		BS->DefaultInstance.AngularDamping = 0.35f;
+		// Un cuerpo que arranca metido en el piso (cuerpo a tierra) sale despacio, no disparado.
+		BS->DefaultInstance.SetOverrideMaxDepenetrationVelocity(true);
+		BS->DefaultInstance.SetMaxDepenetrationVelocity(80.f);
+		if (BS->PhysicsType == PhysType_Kinematic) BS->PhysicsType = PhysType_Default;
+		Total += Kg;
+	}
+
+	// --- Articulaciones ---
+	const FVector Fwd(1.f, 0.f, 0.f), Down(0.f, 0.f, -1.f);
+	int32 Tuned = 0;
+	for (UPhysicsConstraintTemplate* CT : PA->ConstraintSetup)
+	{
+		if (!CT) continue;
+		FConstraintInstance& CI = CT->DefaultInstance;
+		const FName ChildName = CI.ConstraintBone1, ParentName = CI.ConstraintBone2;
+		const int32 C = R.FindBoneIndex(ChildName), P = R.FindBoneIndex(ParentName);
+		if (C == INDEX_NONE || P == INDEX_NONE) continue;
+		const FString N = ChildName.ToString();
+		const FTransform ChildRel = CS[C].GetRelativeTransform(CS[P]);
+		const bool bLeft = N.EndsWith(TEXT("_le"));
+		const TCHAR* Sfx = bLeft ? TEXT("le") : TEXT("ri");
+
+		// Bisagra: eje (espacio de componente) y rango [Lo, Hi] respecto de la referencia.
+		bool bHinge = false;
+		FVector AxisCS = FVector::ZeroVector;
+		float Lo = 0.f, Hi = 0.f, Swing2 = 5.f, Twist = 10.f, S1 = 20.f, S2 = 20.f, Friction = 3.f;
+		if (N.StartsWith(TEXT("j_elbow")))
+		{
+			const FVector Sh = CSOf(*FString::Printf(TEXT("j_shoulder_%s"), Sfx)).GetLocation(), El = CS[C].GetLocation();
+			const FVector Wr = CSOf(*FString::Printf(TEXT("j_wrist_%s"), Sfx)).GetLocation();
+			const FVector Upper = (El - Sh).GetSafeNormal(), Fore = (Wr - El).GetSafeNormal();
+			AxisCS = FVector::CrossProduct(Fore, -Upper).GetSafeNormal();
+			const float RefBend = FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Upper, Fore), -1.f, 1.f)));
+			bHinge = !AxisCS.IsNearlyZero();
+			Lo = -RefBend - 3.f; Hi = 145.f - RefBend; Swing2 = 4.f; Twist = 15.f; Friction = 1.5f;
+		}
+		else if (N.StartsWith(TEXT("j_knee")))
+		{
+			AxisCS = FVector::CrossProduct(Down, -Fwd); // el pie va hacia atrás
+			bHinge = true; Lo = -3.f; Hi = 145.f; Swing2 = 3.f; Twist = 5.f;
+		}
+		else if (N.StartsWith(TEXT("j_hiptwist")))
+		{
+			S1 = S2 = 3.f; Twist = 25.f;
+		}
+		else if (N.StartsWith(TEXT("j_hip")))
+		{
+			AxisCS = FVector::CrossProduct(Down, Fwd); // flexión: el muslo va hacia adelante
+			bHinge = true; Lo = -15.f; Hi = 110.f; Swing2 = 40.f; Twist = 30.f;
+		}
+		else if (N.StartsWith(TEXT("j_ankle"))) { S1 = 35.f; S2 = 25.f; Twist = 20.f; Friction = 2.f; }
+		// La muñeca de IW lleva la pronación (giro del antebrazo) en el twist.
+		else if (N.StartsWith(TEXT("j_wrist"))) { S1 = 55.f; S2 = 35.f; Twist = 60.f; Friction = 1.f; }
+		else if (N.StartsWith(TEXT("j_shoulder"))) { S1 = 85.f; S2 = 80.f; Twist = 75.f; Friction = 1.5f; }
+		else if (N == TEXT("j_head")) { S1 = 30.f; S2 = 30.f; Twist = 35.f; Friction = 2.f; }
+		else if (N == TEXT("j_neck")) { S1 = 35.f; S2 = 35.f; Twist = 30.f; Friction = 2.f; }
+		else
+		{
+			// Columna: si la restricción salta un nivel (hueso intermedio sin cuerpo) se le da más rango.
+			const bool bSkip = R.GetParentIndex(C) != P && R.GetParentIndex(R.GetParentIndex(C)) != P;
+			S1 = S2 = bSkip ? 30.f : 22.f; Twist = bSkip ? 25.f : 15.f; Friction = 4.f;
+		}
+
+		FQuat Q = FQuat::Identity;
+		float Center = 0.f;
+		if (bHinge)
+		{
+			const FVector AxisLocal = CS[C].InverseTransformVectorNoScale(AxisCS).GetSafeNormal();
+			Q = FRotationMatrix::MakeFromXZ(FVector::ForwardVector, AxisLocal).ToQuat(); // X = hueso, Z = eje de la bisagra
+			Center = (Lo + Hi) * 0.5f;
+			S1 = (Hi - Lo) * 0.5f;
+			S2 = Swing2;
+			const FQuat Rb(Q.RotateVector(FVector::UpVector), FMath::DegreesToRadians(Center));
+			CI.SetRefFrame(EConstraintFrame::Frame1, FTransform(Q, FVector::ZeroVector));
+			CI.SetRefFrame(EConstraintFrame::Frame2, FTransform(ChildRel.GetRotation() * Rb * Q, ChildRel.GetLocation()));
+		}
+		else
+		{
+			CI.SetRefFrame(EConstraintFrame::Frame1, FTransform::Identity);
+			CI.SetRefFrame(EConstraintFrame::Frame2, ChildRel);
+		}
+		CI.SetLinearXMotion(ELinearConstraintMotion::LCM_Locked);
+		CI.SetLinearYMotion(ELinearConstraintMotion::LCM_Locked);
+		CI.SetLinearZMotion(ELinearConstraintMotion::LCM_Locked);
+		CI.SetAngularSwing1Limit(EAngularConstraintMotion::ACM_Limited, S1);
+		CI.SetAngularSwing2Limit(EAngularConstraintMotion::ACM_Limited, S2);
+		CI.SetAngularTwistLimit(EAngularConstraintMotion::ACM_Limited, Twist);
+		CI.ProfileInstance.ConeLimit.bSoftConstraint = false;
+		CI.ProfileInstance.TwistLimit.bSoftConstraint = false;
+		CI.SetDisableCollision(true);
+		CI.SetProjectionParams(true, 0.8f, 0.8f, 1.f, 10.f);
+		// Fricción articular (frena el movimiento relativo, no la caída del cuerpo).
+		CI.SetAngularDriveMode(EAngularDriveMode::SLERP);
+		CI.SetAngularVelocityDriveSLERP(true);
+		CI.SetOrientationDriveTwistAndSwing(false, false);
+		CI.SetOrientationDriveSLERP(false);
+		CI.SetAngularVelocityTarget(FVector::ZeroVector);
+		CI.SetAngularDriveParams(0.f, Friction, 0.f);
+		CT->SetDefaultProfile(CI);
+		PA->DisableCollision(PA->FindBodyIndex(ChildName), PA->FindBodyIndex(ParentName));
+		UE_LOG(LogKeeper, Display, TEXT("[RAGDOLL] %-22s -> %-22s %s swing %.0f/%.0f twist %.0f%s friccion %.1f"), *N, *ParentName.ToString(),
+			bHinge ? TEXT("bisagra") : TEXT("cono   "), S1, S2, Twist, bHinge ? *FString::Printf(TEXT(" (centro %.0f, rango %.0f..%.0f)"), Center, Lo, Hi) : TEXT(""), Friction);
+		++Tuned;
+	}
+	// Sin colisión entre cuerpos del mismo ragdoll: los brazos debajo del pecho (cuerpo a tierra, arma en las manos) se
+	// repelían con el torso y lanzaban el cuerpo un metro. Los límites de las articulaciones ya impiden las poses imposibles.
+	int32 Pairs = 0;
+	for (int32 i = 0; i < PA->SkeletalBodySetups.Num(); ++i)
+	{
+		for (int32 j = i + 1; j < PA->SkeletalBodySetups.Num(); ++j) { PA->DisableCollision(i, j); ++Pairs; }
+	}
+	PA->UpdateBoundsBodiesArray();
+	PA->InvalidateAllPhysicsMeshes();
+	PA->MarkPackageDirty();
+	UPackage* Pkg = PA->GetOutermost();
+	const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+	FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*File, false);
+	FSavePackageArgs SaveArgs; SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+	const bool bOk = UPackage::SavePackage(Pkg, PA, *File, SaveArgs);
+	UE_LOG(LogKeeper, Display, TEXT("[RAGDOLL] %s: %d cuerpos (%.1f kg), %d articulaciones calibradas, %d pares sin colisión. Guardado=%d"), *PA->GetName(),
+		PA->SkeletalBodySetups.Num(), Total, Tuned, Pairs, bOk);
+}
+static FAutoConsoleCommand GTuneRagdollCommand(TEXT("cg_tuneRagdoll"), TEXT("Masa, amortiguación y límites anatómicos del ragdoll en el Physics Asset de una malla: cg_tuneRagdoll <malla>"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&TuneRagdoll));
+
+// cg_probeDeathDir: para cada clip de muerte importado, cuánto se mueve j_mainroot (respecto de tag_origin, ejes del clip: X
+// adelante) entre el primer y el último cuadro. Sirve para confirmar la convención de dirección (_8 / _2) de los nombres.
+static void ProbeDeathDir(const TArray<FString>& Args)
+{
+	const FString Folder = TEXT("/Game/_main/placeholder/anim/tp");
+	for (const TCHAR* Name : { TEXT("sdr_mp_exposed_stand_death01_torso_med_8_center"), TEXT("sdr_mp_exposed_stand_death01_torso_med_2_center"),
+		TEXT("sdr_mp_exposed_stand_death01_torso_med_4"), TEXT("sdr_mp_exposed_stand_death01_torso_med_6"), TEXT("sdr_mp_exposed_stand_death01_head_med_8"),
+		TEXT("sdr_mp_exposed_stand_death01_head_med_2"), TEXT("sdr_mp_exposed_crouch_death01_torso_med_8_center"), TEXT("sdr_mp_exposed_crouch_death01_torso_med_2_center") })
+	{
+		UAnimSequence* Seq = LoadObject<UAnimSequence>(nullptr, *(Folder / Name + TEXT(".") + Name));
+		USkeleton* Sk = Seq ? Seq->GetSkeleton() : nullptr;
+		if (!Sk) { UE_LOG(LogKeeper, Display, TEXT("[DEATHDIR] %s: no está"), Name); continue; }
+		const FReferenceSkeleton& R = Sk->GetReferenceSkeleton();
+		auto CSAt = [&](const TCHAR* Bone, double T) -> FVector
+		{
+			FTransform Acc = FTransform::Identity;
+			for (int32 I = R.FindBoneIndex(Bone); I != INDEX_NONE; I = R.GetParentIndex(I))
+			{
+				FTransform L; Seq->GetBoneTransform(L, FSkeletonPoseBoneIndex(I), T, true);
+				Acc = Acc * L;
+			}
+			return Acc.GetLocation();
+		};
+		const double Len = Seq->GetPlayLength();
+		const FVector A = CSAt(TEXT("j_mainroot"), 0.0), B = CSAt(TEXT("j_mainroot"), Len);
+		const FVector H0 = CSAt(TEXT("j_head"), 0.0), H1 = CSAt(TEXT("j_head"), Len);
+		const FVector O0 = CSAt(TEXT("tag_origin"), 0.0), O1 = CSAt(TEXT("tag_origin"), Len);
+		UE_LOG(LogKeeper, Display, TEXT("[DEATHDIR] %-52s %.2f s cadera %s -> %s | cabeza %s -> %s | tag_origin %s -> %s"), Name, Len,
+			*A.ToCompactString(), *B.ToCompactString(), *H0.ToCompactString(), *H1.ToCompactString(), *O0.ToCompactString(), *O1.ToCompactString());
+	}
+}
+static FAutoConsoleCommand GProbeDeathDirCommand(TEXT("cg_probeDeathDir"), TEXT("Desplazamiento de cadera y cabeza en clips de muerte (convención de dirección)."),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&ProbeDeathDir));
 
 #endif

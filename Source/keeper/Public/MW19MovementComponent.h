@@ -341,6 +341,14 @@ private:
 	// ya no los llamamos, solo togglear el flag bIsCrouched.
 	void TickCapsuleHeight(float DeltaTime);
 
+	// La malla del cuerpo cuelga de la cápsula: al achicarse (agachado / cuerpo a tierra) el centro del actor baja y la malla
+	// se hundía en el piso. Sube la malla (y BaseTranslationOffset, que usa el suavizado de red) lo que bajó el centro, así los
+	// pies quedan en la base de la cápsula en cualquier postura. Corre en todos los roles (la cápsula también cambia en proxies).
+	void SyncMeshToCapsule();
+	float InitialMeshOffsetZ = 0.f;
+	float AppliedMeshLift = 0.f;
+	bool bMeshOffsetCached = false;
+
 	// Estado de la transición/acomodo — ver comentarios en TickCapsuleHeight().
 	bool bIsCapsuleTransitioning = false;
 	// Transición de/a agachado con curva S: altura de partida, objetivo y tiempo transcurrido.

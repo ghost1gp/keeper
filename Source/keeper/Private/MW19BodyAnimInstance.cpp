@@ -5,6 +5,7 @@
 #include "MW19MovementComponent.h"
 #include "WeaponReceiverDataAsset.h"
 #include "WeaponAnimSet.h"
+#include "WeaponStats.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -16,6 +17,20 @@ static TAutoConsoleVariable<int32> CVarTPAnimLog(TEXT("cg_tpAnimLog"), 0,
 	TEXT("1 = escribe [TPANIM] una vez por segundo (velocidad, dirección, pesos de andar, ADS, acción) del cuerpo de tercera persona."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPPitchSign(TEXT("cg_tpPitchSign"), -1.f,
 	TEXT("Signo del giro de la columna con el pitch de la mira en el cuerpo de tercera persona."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPArchUpper(TEXT("cg_fpArchUpper"), 15.f,
+	TEXT("Cuerpo en primera persona: arco hacia atrás en j_spineupper (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPArchChest(TEXT("cg_fpArchChest"), 65.f,
+	TEXT("Cuerpo en primera persona: arco hacia atrás en j_spine4 y sus ayudantes j_proc_* (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPArchNeck(TEXT("cg_fpArchNeck"), 45.f,
+	TEXT("Cuerpo en primera persona: arco hacia atrás en j_neck (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPArmDown(TEXT("cg_fpArmDown"), 35.f,
+	TEXT("Cuerpo en primera persona: los brazos van hacia atrás, inclinados hacia abajo estos grados (-1 = brazos sin tocar)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPArmSpread(TEXT("cg_fpArmSpread"), 0.25f,
+	TEXT("Cuerpo en primera persona: apertura lateral de los brazos hacia atrás (0 = pegados al eje del cuerpo)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPClavBack(TEXT("cg_fpClavBack"), 0.8f,
+	TEXT("Cuerpo en primera persona: cuánto se llevan las clavículas (los hombros) hacia atrás (0 = sin tocar, 1 = 45°)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarDeathDirFlip(TEXT("cg_deathDirFlip"), 0,
+	TEXT("1 = invierte la convención de dirección de los clips de muerte (_8 = tiro desde adelante)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPPitchScale(TEXT("cg_tpPitchScale"), 1.f,
 	TEXT("Escala del pitch de la mira repartido en columna/cuello del cuerpo de tercera persona (1 = todo el ángulo)."), ECVF_Default);
 
@@ -23,10 +38,10 @@ namespace
 {
 	// Numpad de IW: 8 adelante, 9 adelante-derecha, 6 derecha, 3 atrás-derecha, 2 atrás, 1 atrás-izquierda, 4 izquierda, 7 adelante-izquierda.
 	const int32 GNumpad[8] = { 8, 9, 6, 3, 2, 1, 4, 7 };
-	const TCHAR* GGaitFormat[3] = { TEXT("iw9_mp_strafe_walk"), TEXT("iw9_mp_strafe_run"), TEXT("iw9_mp_strafe_sprint_ar") };
-	const TCHAR* GGaitName[3] = { TEXT("walk"), TEXT("run"), TEXT("sprint") };
 	// Velocidad de cada andar (cm/s) si el clip no trae el avance de tag_origin (medido en los .seanim: walk 228, run 475, sprint 677).
-	const float GGaitFallbackSpeed[3] = { 228.6f, 475.f, 677.f };
+	const float GStandFallbackSpeed[3] = { 228.6f, 475.f, 677.f };
+	const float GCrouchFallbackSpeed[3] = { 120.f, 220.f, 0.f };
+	const float GProneFallbackSpeed[3] = { 90.f, 0.f, 0.f };
 
 	bool IsFingerBone(const FString& N)
 	{
@@ -222,7 +237,7 @@ const TArray<int32>& UMW19BodyAnimInstance::GetBoneMap(const FMW19BakedClip* Cli
 	return Map;
 }
 
-void UMW19BodyAnimInstance::ApplyClip(const FMW19BakedClip* Clip, float Time, float Weight, bool bFingersOnly)
+void UMW19BodyAnimInstance::ApplyClip(const FMW19BakedClip* Clip, float Time, float Weight, bool bFingersOnly, bool bUpperOnly)
 {
 	if (!Clip || Weight <= 0.001f || Clip->NumFrames == 0) return;
 	const TArray<int32>& Map = GetBoneMap(Clip);
@@ -236,6 +251,7 @@ void UMW19BodyAnimInstance::ApplyClip(const FMW19BakedClip* Clip, float Time, fl
 		const int32 M = Map[B];
 		if (M < 0 || !Pose.IsValidIndex(M)) continue;
 		if (bFingersOnly && !FingerBones.Contains(Clip->Bones[B])) continue;
+		if (bUpperOnly && !(UpperBody.IsValidIndex(M) && UpperBody[M])) continue;
 		FTransform T;
 		T.Blend(Clip->Frames[F0 * NB + B], Clip->Frames[F1 * NB + B], A);
 		if (Weight >= 0.999f) Pose[M] = T;
@@ -336,9 +352,367 @@ void UMW19BodyAnimInstance::StartFire(bool bADS, const FString& K)
 FString UMW19BodyAnimInstance::DescribeState() const
 {
 	return FString::Printf(TEXT("vel %.0f dir (%.2f %.2f) ads %.2f sprint %.2f fase %.2f accion %d (%s %.2f/%.2f peso %.2f) disparo %s %.2f"),
-		SmoothedSpeed, SmoothedDir.X, SmoothedDir.Y, ADSAlpha, SprintAlpha, LocoPhase, (int32)CurrentAction,
+		SmoothedSpeed, SmoothedDir.X, SmoothedDir.Y, ADSAlpha, SprintAlpha, Stances[0].Phase, (int32)CurrentAction,
 		Action.Clip ? *Action.Clip->Name : TEXT("-"), Action.Time, Action.Clip ? Action.Clip->GetLength() : 0.f, Action.Weight,
 		FireLayers.Num() ? *FireLayers.Last().Clip->Name : TEXT("-"), (float)FireLayers.Num());
+}
+
+void UMW19BodyAnimInstance::SetPoseSource(UMW19BodyAnimInstance* Source)
+{
+	PoseSource = Source;
+	bInitialized = false;
+}
+
+FTransform UMW19BodyAnimInstance::GetComponentTransformCS(int32 Bone) const
+{
+	FTransform T = FTransform::Identity;
+	for (int32 B = Bone; B >= 0 && Pose.IsValidIndex(B); B = Parents[B])
+	{
+		T = T * Pose[B];
+	}
+	return T;
+}
+
+// Gira el hueso (en espacio de componente, sobre su propio pivote) para que apunte hacia DirCS su hijo.
+void UMW19BodyAnimInstance::AimBone(int32 Bone, int32 Child, const FVector& DirCS)
+{
+	if (Bone <= 0 || Child <= 0) return;
+	const FVector From = GetComponentTransformCS(Bone).GetLocation();
+	const FVector Cur = (GetComponentTransformCS(Child).GetLocation() - From).GetSafeNormal();
+	if (Cur.IsNearlyZero()) return;
+	const FQuat Delta = FQuat::FindBetweenNormals(Cur, DirCS.GetSafeNormal());
+	const FQuat Parent = GetComponentRotation(Parents[Bone]);
+	Pose[Bone].SetRotation((Parent.Inverse() * Delta * Parent * Pose[Bone].GetRotation()).GetNormalized());
+}
+
+// Truco de IW para ver el cuerpo propio: en vez de encoger el torso (dejaba un corte hueco al mirar abajo), la columna de
+// arriba se arquea hacia atrás de forma progresiva (j_spineupper un poco, j_spine4 mucho, j_neck más) y los brazos se llevan
+// hacia atrás y abajo. Mirando abajo queda el abdomen y el pecho continuos; el cuello y los hombros quedan detrás y por debajo
+// de la cámara (fuera del cono de visión) y los brazos cuelgan detrás de la espalda. La cabeza es otra malla (oculta al dueño).
+void UMW19BodyAnimInstance::ApplyFPArch()
+{
+	const USkeletalMeshComponent* Mesh = GetSkelMeshComponent();
+	const AActor* Owner = GetOwningActor();
+	if (!Mesh || !Owner) return;
+	const FTransform& CT = Mesh->GetComponentTransform();
+	const FVector Right = CT.InverseTransformVectorNoScale(Owner->GetActorRightVector()).GetSafeNormal();
+	const FVector Fwd = CT.InverseTransformVectorNoScale(Owner->GetActorForwardVector()).GetSafeNormal();
+	const FVector Up = CT.InverseTransformVectorNoScale(Owner->GetActorUpVector()).GetSafeNormal();
+	// Signo para que un ángulo positivo lleve "arriba" hacia "atrás".
+	const float Sign = FVector::DotProduct(FQuat(Right, 0.5f).RotateVector(Up), Fwd) < 0.f ? 1.f : -1.f;
+	auto Bend = [&](int32 I, float Deg)
+	{
+		if (I <= 0 || FMath::Abs(Deg) < 0.01f) return;
+		const FQuat Parent = GetComponentRotation(Parents[I]);
+		const FQuat R(Right, Sign * FMath::DegreesToRadians(Deg));
+		Pose[I].SetRotation((Parent.Inverse() * R * Parent * Pose[I].GetRotation()).GetNormalized());
+	};
+	const float Chest = CVarFPArchChest.GetValueOnGameThread();
+	Bend(ArchSpineUpper, CVarFPArchUpper.GetValueOnGameThread());
+	Bend(ArchSpine4, Chest);
+	for (const int32 H : ArchHelpers) Bend(H, Chest);
+	Bend(ArchNeck, CVarFPArchNeck.GetValueOnGameThread());
+
+	// Clavículas hacia atrás: los hombros (y con ellos los brazos) salen del cono de la cámara al mirar abajo.
+	const float Clav = CVarFPClavBack.GetValueOnGameThread();
+	for (int32 Side = 0; Side < 2 && Clav > 0.f; ++Side)
+	{
+		const int32 C = ClavBones[Side], S = ArmBones[Side][0];
+		if (C <= 0 || S <= 0) continue;
+		const FVector Cur = (GetComponentTransformCS(S).GetLocation() - GetComponentTransformCS(C).GetLocation()).GetSafeNormal();
+		AimBone(C, S, Cur - Fwd * Clav);
+	}
+
+	const float Down = CVarFPArmDown.GetValueOnGameThread();
+	if (Down >= 0.f)
+	{
+		const float Rad = FMath::DegreesToRadians(Down);
+		const float Spread = CVarFPArmSpread.GetValueOnGameThread();
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const FVector Dir = (-Fwd * FMath::Cos(Rad) - Up * FMath::Sin(Rad) + Right * (Side == 0 ? -Spread : Spread)).GetSafeNormal();
+			AimBone(ArmBones[Side][0], ArmBones[Side][1], Dir); // hombro -> codo
+			AimBone(ArmBones[Side][1], ArmBones[Side][2], Dir); // codo -> muñeca (brazo estirado)
+		}
+	}
+}
+
+EMW19DeathZone FMW19DeathInfo::ZoneFromHit(uint8 WeaponHitZone, FName Bone)
+{
+	const FString B = Bone.ToString();
+	const bool bLeft = B.EndsWith(TEXT("_le"));
+	switch ((EWeaponHitZone)WeaponHitZone)
+	{
+	case EWeaponHitZone::Head:
+	case EWeaponHitZone::Neck:		return EMW19DeathZone::Head;
+	case EWeaponHitZone::UpperArms:
+	case EWeaponHitZone::LowerArms:	return bLeft ? EMW19DeathZone::ArmLeft : EMW19DeathZone::ArmRight;
+	case EWeaponHitZone::UpperLegs:
+	case EWeaponHitZone::LowerLegs:	return bLeft ? EMW19DeathZone::LegLeft : EMW19DeathZone::LegRight;
+	default:						return EMW19DeathZone::Torso;
+	}
+}
+
+// Clips de muerte de la librería (no hay iw9_mp_ ni iw8 de cuerpo entero: los iw9 son de vehículos). Nombres:
+//   de pie:    sdr_mp_exposed_stand_deathNN_{head_med_D | torso_med_D[_center] | lleg_med_D | rleg_med_D}
+//   agachado:  sdr_mp_exposed_crouch_deathNN_{head_med_D | torso_med_D[_center] | leg_D | leg_left | leg_right}
+//   tirado:    sdr_mp_exposed_prone_deathNN_{head_med_D | torso_med_D[_center] | leg_med}
+//   corriendo: sdr_mp_strafe_jog_R_deathNN_{torso_med_D[_center] | lleg_med[_D] | rleg_med[_D]}  (R = dirección de la carrera)
+//   en el aire: sdr_mp_death_inair_{head | torso}_D
+// D = numpad de la dirección del tiro respecto del cuerpo. Si no hay de esa dirección se prueba la más cercana, después el torso.
+const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo& Info, int32 HitNumpad, int32 RunNumpad)
+{
+	auto DirOrder = [](int32 D) -> TArray<int32>
+	{
+		switch (D)
+		{
+		case 8: return { 8, 4, 6, 2 };
+		case 2: return { 2, 4, 6, 8 };
+		case 4: return { 4, 8, 2, 6 };
+		default: return { 6, 8, 2, 4 };
+		}
+	};
+	const bool bLegL = Info.Zone == EMW19DeathZone::LegLeft, bLegR = Info.Zone == EMW19DeathZone::LegRight;
+	const bool bHead = Info.Zone == EMW19DeathZone::Head;
+	// Nombres para una dirección (sin el prefijo de variante); la zona pedida, y si bTorso la de torso.
+	auto Suffixes = [&](int32 D, bool bTorso, const TCHAR* Kind) -> TArray<FString>
+	{
+		TArray<FString> S;
+		const FString K = Kind;
+		if (!bTorso && bHead && K != TEXT("jog"))
+		{
+			S.Add(K == TEXT("air") ? FString::Printf(TEXT("head_%d"), D) : FString::Printf(TEXT("head_med_%d"), D));
+		}
+		else if (!bTorso && (bLegL || bLegR))
+		{
+			const TCHAR* L = bLegL ? TEXT("lleg") : TEXT("rleg");
+			if (K == TEXT("stand") || K == TEXT("jog")) { S.Add(FString::Printf(TEXT("%s_med_%d"), L, D)); if (K == TEXT("jog")) S.Add(FString::Printf(TEXT("%s_med"), L)); }
+			else if (K == TEXT("crouch")) { S.Add(bLegL ? TEXT("leg_left") : TEXT("leg_right")); S.Add(FString::Printf(TEXT("leg_%d"), D)); }
+			else if (K == TEXT("prone")) S.Add(TEXT("leg_med"));
+		}
+		else
+		{
+			if (K == TEXT("air")) S.Add(FString::Printf(TEXT("torso_%d"), D));
+			else { S.Add(FString::Printf(TEXT("torso_med_%d_center"), D)); S.Add(FString::Printf(TEXT("torso_med_%d"), D)); }
+		}
+		return S;
+	};
+	auto Try = [&](const TCHAR* Kind, const FString& Prefix, bool bVariants) -> const FMW19BakedClip*
+	{
+		for (int32 Pass = 0; Pass < 2; ++Pass) // 0 = la zona pedida, 1 = torso
+		{
+			if (Pass == 1 && Info.Zone == EMW19DeathZone::Torso) break;
+			for (const int32 D : DirOrder(HitNumpad))
+			{
+				TArray<const FMW19BakedClip*> Found;
+				for (const FString& Suf : Suffixes(D, Pass == 1 || Info.Zone == EMW19DeathZone::ArmLeft || Info.Zone == EMW19DeathZone::ArmRight, Kind))
+				{
+					for (int32 V = 1; V <= (bVariants ? 5 : 1); ++V)
+					{
+						const FString Name = bVariants ? FString::Printf(TEXT("%s_death%02d_%s"), *Prefix, V, *Suf) : FString::Printf(TEXT("%s_%s"), *Prefix, *Suf);
+						if (const FMW19BakedClip* C = FindClip({ Name })) Found.AddUnique(C);
+					}
+				}
+				if (Found.Num() > 0) return Found[Info.Variant % Found.Num()];
+			}
+		}
+		return nullptr;
+	};
+	const FMW19BakedClip* Clip = nullptr;
+	if (Info.bInAir) Clip = Try(TEXT("air"), TEXT("sdr_mp_death_inair"), false);
+	if (!Clip && Info.Stance == EMW19TPStance::Prone) Clip = Try(TEXT("prone"), TEXT("sdr_mp_exposed_prone"), true);
+	if (!Clip && Info.Stance == EMW19TPStance::Crouch) Clip = Try(TEXT("crouch"), TEXT("sdr_mp_exposed_crouch"), true);
+	if (!Clip && RunNumpad > 0) Clip = Try(TEXT("jog"), FString::Printf(TEXT("sdr_mp_strafe_jog_%d"), RunNumpad), true);
+	if (!Clip) Clip = Try(TEXT("stand"), TEXT("sdr_mp_exposed_stand"), true);
+	return Clip;
+}
+
+FString UMW19BodyAnimInstance::PlayDeath(const FMW19DeathInfo& Info)
+{
+	const AActor* Owner = GetOwningActor();
+	if (!Owner) return FString();
+	// Numpad desde donde vino el tiro (8 = de adelante del cuerpo, 6 = de su derecha).
+	const FVector From = -FVector(Info.ShotDir);
+	const float Fx = FVector::DotProduct(From, Owner->GetActorForwardVector()), Fy = FVector::DotProduct(From, Owner->GetActorRightVector());
+	auto Quant = [](float X, float Y) { return FMath::Abs(X) >= FMath::Abs(Y) ? (X >= 0.f ? 8 : 2) : (Y >= 0.f ? 6 : 4); };
+	int32 HitNumpad = Quant(Fx, Fy);
+	if (CVarDeathDirFlip.GetValueOnGameThread() != 0) HitNumpad = 10 - HitNumpad;
+	const FVector V = Info.Velocity;
+	const float Speed = V.Size2D();
+	const int32 RunNumpad = Speed > 250.f && Info.Stance == EMW19TPStance::Stand
+		? Quant(FVector::DotProduct(V, Owner->GetActorForwardVector()), FVector::DotProduct(V, Owner->GetActorRightVector())) : 0;
+	Death = FLayer();
+	Death.Clip = PickDeathClip(Info, HitNumpad, RunNumpad);
+	Death.FadeIn = 0.1f;
+	DeathOriginTrack = Death.Clip ? Death.Clip->Bones.IndexOfByKey(FName(TEXT("tag_origin"))) : INDEX_NONE;
+	Action = FLayer();
+	CurrentAction = EMW19TPAction::None;
+	FireLayers.Reset();
+	Land = FLayer();
+	UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s: postura %d zona %d tiro desde %d corriendo %d aire %d -> %s (%.2f s)"), *GetNameSafe(Owner), (int32)Info.Stance,
+		(int32)Info.Zone, HitNumpad, RunNumpad, Info.bInAir, Death.Clip ? *Death.Clip->Name : TEXT("(sin clip)"), Death.Clip ? Death.Clip->GetLength() : 0.f);
+	return Death.Clip ? Death.Clip->Name : FString();
+}
+
+void UMW19BodyAnimInstance::StopDeath()
+{
+	Death = FLayer();
+	DeathOriginTrack = INDEX_NONE;
+}
+
+const FMW19BakedClip* UMW19BodyAnimInstance::FindDirClip(const TArray<FString>& Prefixes, int32 Numpad)
+{
+	TArray<FString> C;
+	for (const FString& P : Prefixes)
+	{
+		C.Add(FString::Printf(TEXT("%s_%d"), *P, Numpad));
+		// iw9 no trae algunos despegues "limpios" (iw9_mp_strafe_jog_jump_takeoff_6 solo existe como _6_l, pie izquierdo).
+		C.Add(FString::Printf(TEXT("%s_%d_l"), *P, Numpad));
+	}
+	return FindClip(C);
+}
+
+void UMW19BodyAnimInstance::LoadStance(FStanceSet& Set, const TArray<FString>& IdleNames, const TArray<FString>& GaitPrefixes, const float* FallbackSpeeds)
+{
+	Set = FStanceSet();
+	Set.Idle = FindClip(IdleNames);
+	// GaitPrefixes: un andar por entrada, con sus prefijos alternativos separados por '|' en orden de prioridad (iw9|iw8|sdr).
+	Set.NumGaits = FMath::Min(GaitPrefixes.Num(), 3);
+	for (int32 G = 0; G < Set.NumGaits; ++G)
+	{
+		TArray<FString> Prefixes;
+		GaitPrefixes[G].ParseIntoArray(Prefixes, TEXT("|"), true);
+		for (int32 D = 0; D < 8; ++D)
+		{
+			Set.Gaits[G][D] = FindDirClip(Prefixes, GNumpad[D]);
+			Set.Speed[G][D] = FallbackSpeeds[G];
+			if (const FMW19BakedClip* C = Set.Gaits[G][D])
+			{
+				const float Len = C->GetLength();
+				const float Dist = FVector(C->RootMotion.X, C->RootMotion.Y, 0.f).Size();
+				if (Len > 0.f && Dist > 10.f) Set.Speed[G][D] = Dist / Len;
+			}
+		}
+	}
+}
+
+void UMW19BodyAnimInstance::InitClips()
+{
+	// Prioridad estricta por prefijo: wm_ -> iw9_ -> iw8_ -> sdr_ (MWIII trae casi todo lo de pie en iw9; agachado y cuerpo a
+	// tierra solo existen como sdr_mp_ en la librería).
+	LoadStance(Stances[0], { TEXT("wm_stand_idle"), TEXT("iw9_mp_stand_idle_pose"), TEXT("iw8_mp_stand_idle"), TEXT("sdr_mp_stand_idle01") },
+		{ TEXT("iw9_mp_strafe_walk|iw8_mp_strafe_walk|sdr_mp_strafe_walk"), TEXT("iw9_mp_strafe_run|iw8_mp_strafe_run|sdr_mp_strafe_jog"),
+		  TEXT("iw9_mp_strafe_sprint_ar|iw8_mp_strafe_sprint_ar|sdr_mp_strafe_sprint_ar") }, GStandFallbackSpeed);
+	LoadStance(Stances[1], { TEXT("wm_crouch_idle"), TEXT("iw9_mp_crouch_idle"), TEXT("iw8_mp_crouch_idle"), TEXT("sdr_mp_crouch_idle") },
+		{ TEXT("iw9_mp_strafe_crouch_walk|iw8_mp_strafe_crouch_walk|sdr_mp_strafe_crouch_walk"),
+		  TEXT("iw9_mp_strafe_crouch_jog|iw8_mp_strafe_crouch_jog|sdr_mp_strafe_crouch_jog") }, GCrouchFallbackSpeed);
+	LoadStance(Stances[2], { TEXT("wm_prone_idle"), TEXT("iw9_mp_prone_idle"), TEXT("iw8_mp_prone_idle"), TEXT("sdr_mp_prone_idle_1") },
+		{ TEXT("iw9_mp_prone_strafe_fast|iw8_mp_prone_strafe_fast|sdr_mp_prone_strafe_fast") }, GProneFallbackSpeed);
+
+	for (int32 D = 0; D < 8; ++D)
+	{
+		JumpTakeoff[D] = FindDirClip({ TEXT("iw9_mp_strafe_jog_jump_takeoff"), TEXT("iw8_mp_strafe_jog_jump_takeoff"), TEXT("sdr_mp_strafe_jog_jump_takeoff") }, GNumpad[D]);
+		JumpAir[D] = FindDirClip({ TEXT("iw9_mp_strafe_jog_jump_air"), TEXT("iw8_mp_strafe_jog_jump_air"), TEXT("sdr_mp_strafe_jog_jump_air") }, GNumpad[D]);
+		JumpLand[D] = FindDirClip({ TEXT("iw9_mp_strafe_jog_jump_land"), TEXT("iw8_mp_strafe_jog_jump_land"), TEXT("sdr_mp_strafe_jog_jump_land") }, GNumpad[D]);
+	}
+	JumpTakeoff[8] = FindClip({ TEXT("iw9_mp_stand_jump_takeoff"), TEXT("iw8_mp_stand_jump_takeoff"), TEXT("sdr_mp_stand_jump_takeoff") });
+	JumpAir[8] = FindClip({ TEXT("iw9_mp_stand_jump_air"), TEXT("iw8_mp_stand_jump_air"), TEXT("sdr_mp_stand_jump_air") });
+	JumpLand[8] = FindClip({ TEXT("iw9_mp_stand_jump_land"), TEXT("iw8_mp_stand_jump_land"), TEXT("sdr_mp_stand_jump_land") });
+
+	auto Count = [](const FStanceSet& Set)
+	{
+		int32 N = 0;
+		for (int32 G = 0; G < Set.NumGaits; ++G) for (int32 D = 0; D < 8; ++D) N += Set.Gaits[G][D] ? 1 : 0;
+		return N;
+	};
+	int32 Jumps = 0;
+	for (int32 D = 0; D < 9; ++D) Jumps += (JumpTakeoff[D] ? 1 : 0) + (JumpAir[D] ? 1 : 0) + (JumpLand[D] ? 1 : 0);
+	UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: de pie idle=%s %d clips (walk %.0f, run %.0f, sprint %.0f cm/s) | agachado idle=%s %d clips (walk %.0f, jog %.0f) | cuerpo a tierra idle=%s %d clips (%.0f) | salto %d/27 (%s, %s, %s)"),
+		*GetNameSafe(GetOwningActor()),
+		Stances[0].Idle ? *Stances[0].Idle->Name : TEXT("-"), Count(Stances[0]), Stances[0].Speed[0][0], Stances[0].Speed[1][0], Stances[0].Speed[2][0],
+		Stances[1].Idle ? *Stances[1].Idle->Name : TEXT("-"), Count(Stances[1]), Stances[1].Speed[0][0], Stances[1].Speed[1][0],
+		Stances[2].Idle ? *Stances[2].Idle->Name : TEXT("-"), Count(Stances[2]), Stances[2].Speed[0][0], Jumps,
+		JumpTakeoff[8] ? *JumpTakeoff[8]->Name : TEXT("-"), JumpAir[8] ? *JumpAir[8]->Name : TEXT("-"), JumpLand[8] ? *JumpLand[8]->Name : TEXT("-"));
+}
+
+void UMW19BodyAnimInstance::ApplyStance(FStanceSet& Set, float Dt, float SprintW, bool bAdvancePhase)
+{
+	const bool bStand = SprintW >= 0.f;
+	struct FW { const FMW19BakedClip* Clip; float W; float Speed; };
+	TArray<FW, TInlineAllocator<8>> Moving;
+	const float MoveAlpha = FMath::Clamp(SmoothedSpeed / (&Set == &Stances[2] ? 30.f : 80.f), 0.f, 1.f);
+	const float Angle = FMath::RadiansToDegrees(FMath::Atan2(SmoothedDir.Y, SmoothedDir.X)); // 0 adelante, +90 derecha
+	const float Slot = FMath::Fmod(Angle + 360.f, 360.f) / 45.f;
+	const int32 D0 = FMath::FloorToInt(Slot) % 8;
+	const int32 D1 = (D0 + 1) % 8;
+	const float DA = Slot - FMath::FloorToFloat(Slot);
+	// Andares por velocidad (los dos primeros; de pie el tercero es el sprint y lo pesa SprintW).
+	const int32 NS = FMath::Min(Set.NumGaits, bStand ? 2 : 3);
+	float GaitW[3] = { 0.f, 0.f, 0.f };
+	if (NS == 1)
+	{
+		GaitW[0] = 1.f;
+	}
+	else if (NS >= 2)
+	{
+		const float S0 = Set.Speed[0][0], S1 = FMath::Max(Set.Speed[1][0], S0 + 1.f);
+		const float T = FMath::Clamp((SmoothedSpeed - S0) / (S1 - S0), 0.f, 1.f);
+		GaitW[0] = 1.f - T;
+		GaitW[1] = T;
+	}
+	if (bStand && Set.NumGaits >= 3)
+	{
+		GaitW[0] *= 1.f - SprintW;
+		GaitW[1] *= 1.f - SprintW;
+		GaitW[2] = SprintW;
+	}
+	for (int32 G = 0; G < Set.NumGaits; ++G)
+	{
+		if (GaitW[G] <= 0.001f) continue;
+		int32 A = D0, B = D1;
+		// El sprint solo tiene 7/8/9: las otras direcciones usan el de adelante.
+		if (!Set.Gaits[G][A]) A = 0;
+		if (!Set.Gaits[G][B]) B = 0;
+		if (Set.Gaits[G][A]) Moving.Add({ Set.Gaits[G][A], GaitW[G] * (1.f - DA), Set.Speed[G][A] });
+		if (Set.Gaits[G][B]) Moving.Add({ Set.Gaits[G][B], GaitW[G] * DA, Set.Speed[G][B] });
+	}
+	float SumW = 0.f, SumLen = 0.f, SumSpeed = 0.f;
+	for (const FW& M : Moving) { SumW += M.W; SumLen += M.W * M.Clip->GetLength(); SumSpeed += M.W * M.Speed; }
+	if (SumW > 0.f && bAdvancePhase)
+	{
+		const float Len = FMath::Max(SumLen / SumW, 0.1f);
+		const float Rate = FMath::Clamp(SmoothedSpeed / FMath::Max(SumSpeed / SumW, 1.f), 0.5f, 1.6f);
+		Set.Phase = FMath::Fmod(Set.Phase + Dt * Rate / Len, 1.f);
+	}
+	// Idle en bucle (el de cuerpo a tierra dura 19 s: respira y se acomoda).
+	if (Set.Idle)
+	{
+		Set.IdleTime = Set.Idle->GetLength() > 0.f ? FMath::Fmod(Set.IdleTime + Dt, Set.Idle->GetLength()) : 0.f;
+	}
+	ApplyClip(Set.Idle, Set.Idle && Set.Idle->Name.Contains(TEXT("pose")) ? 0.f : Set.IdleTime, 1.f);
+	float Acc = 1.f - MoveAlpha;
+	for (const FW& M : Moving)
+	{
+		const float W = M.W / FMath::Max(SumW, 0.001f) * MoveAlpha;
+		if (W <= 0.001f) continue;
+		Acc += W;
+		ApplyClip(M.Clip, Set.Phase * M.Clip->GetLength(), W / Acc);
+	}
+}
+
+bool UMW19BodyAnimInstance::UpdateFromSource()
+{
+	const UMW19BodyAnimInstance* Src = PoseSource.Get();
+	if (!Src)
+	{
+		return false;
+	}
+	const TArray<FTransform>& SP = Src->GetPoseWithoutPitch();
+	Pose = SP.Num() == RefPose.Num() ? SP : RefPose;
+	// Truco de IW: columna de arriba, cuello y brazos arqueados hacia atrás (la sombra y los reflejos los da la otra malla, entera).
+	ApplyFPArch();
+	GetProxyOnGameThread<FMW19BodyAnimInstanceProxy>().Pose = Pose;
+	return true;
 }
 
 void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
@@ -354,32 +728,48 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		RefPose = R.GetRefBonePose();
 		Parents.SetNum(R.GetNum());
 		FingerBones.Reset();
+		UpperBody.Init(false, R.GetNum());
+		const int32 UpperRoot = R.FindBoneIndex(TEXT("j_spineupper"));
 		for (int32 i = 0; i < R.GetNum(); ++i)
 		{
 			Parents[i] = R.GetParentIndex(i);
 			if (IsFingerBone(R.GetBoneName(i).ToString())) FingerBones.Add(R.GetBoneName(i));
+			// Los padres van antes que los hijos en la referencia: alcanza con mirar al padre.
+			UpperBody[i] = i == UpperRoot || (Parents[i] >= 0 && UpperBody[Parents[i]]);
+		}
+		ArchSpineUpper = R.FindBoneIndex(TEXT("j_spineupper"));
+		ArchSpine4 = R.FindBoneIndex(TEXT("j_spine4"));
+		ArchNeck = R.FindBoneIndex(TEXT("j_neck"));
+		ArchHelpers.Reset();
+		auto IsUnder = [this](int32 I, int32 Anc) { for (int32 B = I; B >= 0; B = Parents[B]) { if (B == Anc) return true; } return false; };
+		for (const TCHAR* H : { TEXT("j_proc_spineupperlift"), TEXT("j_proc_dummy_spinelift"), TEXT("j_sling_clavicle") })
+		{
+			const int32 I = R.FindBoneIndex(H);
+			if (I > 0 && ArchSpine4 > 0 && !IsUnder(I, ArchSpine4)) ArchHelpers.Add(I);
+		}
+		for (int32 Side = 0; Side < 2; ++Side)
+		{
+			const TCHAR* Sfx = Side == 0 ? TEXT("le") : TEXT("ri");
+			ArmBones[Side][0] = R.FindBoneIndex(*FString::Printf(TEXT("j_shoulder_%s"), Sfx));
+			ArmBones[Side][1] = R.FindBoneIndex(*FString::Printf(TEXT("j_elbow_%s"), Sfx));
+			ArmBones[Side][2] = R.FindBoneIndex(*FString::Printf(TEXT("j_wrist_%s"), Sfx));
+			ClavBones[Side] = R.FindBoneIndex(*FString::Printf(TEXT("j_clavicle_%s"), Sfx));
+		}
+		if (PoseSource.IsValid())
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[FPBODY] arco: spineupper %d spine4 %d neck %d, %d ayudantes, brazos (%d %d %d) (%d %d %d)"), ArchSpineUpper, ArchSpine4, ArchNeck,
+				ArchHelpers.Num(), ArmBones[0][0], ArmBones[0][1], ArmBones[0][2], ArmBones[1][0], ArmBones[1][1], ArmBones[1][2]);
 		}
 		BoneMaps.Reset();
-		Idle = FindClip({ TEXT("wm_stand_idle"), TEXT("iw9_mp_stand_idle_pose"), TEXT("sdr_mp_stand_idle01") });
-		int32 Found = 0;
-		for (int32 G = 0; G < 3; ++G)
+		if (!PoseSource.IsValid())
 		{
-			for (int32 D = 0; D < 8; ++D)
-			{
-				Gaits[G][D] = FindClip({ FString::Printf(TEXT("%s_%d"), GGaitFormat[G], GNumpad[D]) });
-				GaitSpeed[G][D] = GGaitFallbackSpeed[G];
-				if (const FMW19BakedClip* C = Gaits[G][D])
-				{
-					++Found;
-					const float Len = C->GetLength();
-					const float Dist = FVector(C->RootMotion.X, C->RootMotion.Y, 0.f).Size();
-					if (Len > 0.f && Dist > 10.f) GaitSpeed[G][D] = Dist / Len;
-				}
-			}
+			InitClips();
 		}
-		UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: idle=%s, %d clips de locomocion (walk %.0f, run %.0f, sprint %.0f cm/s adelante)"),
-			*GetNameSafe(GetOwningActor()), Idle ? *Idle->Name : TEXT("(ninguno)"), Found, GaitSpeed[0][0], GaitSpeed[1][0], GaitSpeed[2][0]);
 		bInitialized = true;
+	}
+	if (UpdateFromSource())
+	{
+		return;
 	}
 	Pose = RefPose;
 	const float Dt = FMath::Max(DeltaSeconds, 0.f);
@@ -396,6 +786,12 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		bFalling = Character->GetMovementComponent() && Character->GetMovementComponent()->IsFalling();
 		Pitch = FRotator::NormalizeAxis(Character->GetBaseAimRotation().Pitch);
 	}
+	else if (bStaticIdle && GetOwningActor())
+	{
+		S = DebugState;
+		Vel = GetOwningActor()->GetActorTransform().TransformVectorNoScale(DebugVelocity);
+		bFalling = bDebugFalling;
+	}
 	const FTransform& CT = Mesh->GetComponentTransform();
 	FVector VelCS = CT.InverseTransformVectorNoScale(Vel);
 	VelCS.Z = 0.f;
@@ -411,46 +807,105 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		if (SmoothedDir.IsNearlyZero()) SmoothedDir = Rel;
 	}
 	ADSAlpha = FMath::FInterpConstantTo(ADSAlpha, S.bAiming ? 1.f : 0.f, Dt, 1.f / 0.2f);
-	SprintAlpha = FMath::FInterpConstantTo(SprintAlpha, S.bSprinting && Speed > 100.f ? 1.f : 0.f, Dt, 1.f / 0.2f);
+	SprintAlpha = FMath::FInterpConstantTo(SprintAlpha, S.bSprinting && Speed > 100.f && S.Stance == EMW19TPStance::Stand ? 1.f : 0.f, Dt, 1.f / 0.2f);
 	SmoothedPitch = FMath::FInterpTo(SmoothedPitch, FMath::Clamp(Pitch, -80.f, 80.f), Dt, 20.f);
 
-	// --- Locomoción ---
-	struct FW { const FMW19BakedClip* Clip; float W; float Speed; };
-	TArray<FW, TInlineAllocator<8>> Moving;
-	const float MoveAlpha = FMath::Clamp(SmoothedSpeed / 80.f, 0.f, 1.f);
-	const float Angle = FMath::RadiansToDegrees(FMath::Atan2(SmoothedDir.Y, SmoothedDir.X)); // 0 adelante, +90 derecha
-	const float Slot = FMath::Fmod(Angle + 360.f, 360.f) / 45.f;
-	const int32 D0 = FMath::FloorToInt(Slot) % 8;
-	const int32 D1 = (D0 + 1) % 8;
-	const float DA = Slot - FMath::FloorToFloat(Slot);
-	const float WalkW = FMath::Clamp((GGaitFallbackSpeed[1] - SmoothedSpeed) / (GGaitFallbackSpeed[1] - GGaitFallbackSpeed[0]), 0.f, 1.f);
-	const float GaitW[3] = { WalkW * (1.f - SprintAlpha), (1.f - WalkW) * (1.f - SprintAlpha), SprintAlpha };
-	for (int32 G = 0; G < 3; ++G)
+	// --- Postura: de pie / agachado / cuerpo a tierra, fundidas (tirarse o levantarse del piso tarda más) ---
+	const int32 TargetStance = FMath::Clamp((int32)S.Stance, 0, 2);
+	const float StanceRate = 1.f / ((TargetStance == 2 || StanceW[2] > 0.01f) ? 0.45f : 0.22f);
+	float SumStance = 0.f;
+	for (int32 i = 0; i < 3; ++i)
 	{
-		if (GaitW[G] <= 0.001f) continue;
-		int32 A = D0, B = D1;
-		// El sprint solo tiene 7/8/9: las otras direcciones usan el de adelante.
-		if (!Gaits[G][A]) A = 0;
-		if (!Gaits[G][B]) B = 0;
-		if (Gaits[G][A]) Moving.Add({ Gaits[G][A], GaitW[G] * (1.f - DA), GaitSpeed[G][A] });
-		if (Gaits[G][B]) Moving.Add({ Gaits[G][B], GaitW[G] * DA, GaitSpeed[G][B] });
+		StanceW[i] = FMath::FInterpConstantTo(StanceW[i], i == TargetStance ? 1.f : 0.f, Dt, StanceRate);
+		SumStance += StanceW[i];
 	}
-	float SumW = 0.f, SumLen = 0.f, SumSpeed = 0.f;
-	for (const FW& M : Moving) { SumW += M.W; SumLen += M.W * M.Clip->GetLength(); SumSpeed += M.W * M.Speed; }
-	if (SumW > 0.f && !bFalling)
+	for (int32 i = 0; i < 3; ++i) StanceW[i] = SumStance > 0.f ? StanceW[i] / SumStance : (i == 0 ? 1.f : 0.f);
+
+	// --- Locomoción de cada postura con peso, mezclada ---
+	float AccW = 0.f;
+	for (int32 i = 0; i < 3; ++i)
 	{
-		const float Len = FMath::Max(SumLen / SumW, 0.1f);
-		const float Rate = FMath::Clamp(SmoothedSpeed / FMath::Max(SumSpeed / SumW, 1.f), 0.5f, 1.6f);
-		LocoPhase = FMath::Fmod(LocoPhase + Dt * Rate / Len, 1.f);
-	}
-	ApplyClip(Idle, 0.f, 1.f);
-	float Acc = 1.f - MoveAlpha;
-	for (const FW& M : Moving)
-	{
-		const float W = M.W / FMath::Max(SumW, 0.001f) * MoveAlpha;
+		const float W = StanceW[i];
 		if (W <= 0.001f) continue;
-		Acc += W;
-		ApplyClip(M.Clip, LocoPhase * M.Clip->GetLength(), W / Acc);
+		// Si una postura no tiene clips, usa la de pie (mejor eso que la pose en T).
+		FStanceSet& Set = (Stances[i].Idle || Stances[i].NumGaits > 0) ? Stances[i] : Stances[0];
+		Pose = RefPose;
+		ApplyStance(Set, Dt, &Set == &Stances[0] ? SprintAlpha : -1.f, !bFalling);
+		if (AccW <= 0.f)
+		{
+			StanceAcc = Pose;
+		}
+		else
+		{
+			const float A = W / (AccW + W);
+			for (int32 b = 0; b < Pose.Num(); ++b) StanceAcc[b].BlendWith(Pose[b], A);
+		}
+		AccW += W;
+	}
+	if (AccW > 0.f) Pose = StanceAcc;
+
+	// --- Salto: despegue -> aire (bucle) -> aterrizaje ---
+	if (bFalling && !bWasFalling)
+	{
+		AirTime = 0.f;
+		bJumped = Vel.Z > 50.f || bStaticIdle; // el maniquí (cg_dummyAir) siempre despega
+		// Dirección del salto: la del movimiento si venía corriendo, si no el salto quieto.
+		if (SmoothedSpeed > 150.f)
+		{
+			const float Angle = FMath::RadiansToDegrees(FMath::Atan2(SmoothedDir.Y, SmoothedDir.X));
+			AirDir = FMath::RoundToInt(FMath::Fmod(Angle + 360.f, 360.f) / 45.f) % 8;
+		}
+		else
+		{
+			AirDir = 8;
+		}
+		Land = FLayer();
+	}
+	if (!bFalling && bWasFalling && AirTime > 0.12f)
+	{
+		Land = FLayer();
+		Land.Clip = JumpLand[AirDir] ? JumpLand[AirDir] : JumpLand[8];
+		Land.FadeIn = 0.04f;
+		Land.FadeOut = 0.25f;
+		if (Land.Clip && CVarTPAnimLog.GetValueOnGameThread() != 0)
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: aterriza (%s) tras %.2f s en el aire"), *GetNameSafe(GetOwningActor()), *Land.Clip->Name, AirTime);
+		}
+	}
+	bWasFalling = bFalling;
+	if (bFalling) AirTime += Dt;
+	AirW = FMath::FInterpConstantTo(AirW, bFalling && StanceW[2] < 0.5f ? 1.f : 0.f, Dt, bFalling ? 1.f / 0.1f : 1.f / 0.06f);
+	if (AirW > 0.001f)
+	{
+		const FMW19BakedClip* Takeoff = bJumped ? (JumpTakeoff[AirDir] ? JumpTakeoff[AirDir] : JumpTakeoff[8]) : nullptr;
+		const FMW19BakedClip* Air = JumpAir[AirDir] ? JumpAir[AirDir] : JumpAir[8];
+		const float TakeoffLen = Takeoff ? Takeoff->GetLength() : 0.f;
+		if (Takeoff && AirTime < TakeoffLen)
+		{
+			ApplyClip(Takeoff, AirTime, AirW);
+		}
+		else if (Air)
+		{
+			const float L = FMath::Max(Air->GetLength(), 0.1f);
+			ApplyClip(Air, FMath::Fmod(AirTime - TakeoffLen, L), AirW);
+		}
+	}
+	if (Land.Clip)
+	{
+		Land.Time += Dt;
+		const float Len = Land.Clip->GetLength();
+		// Corriendo, el aterrizaje del jog trae pasos de salida (1,4 s): se corta a los 0,35 s y vuelve la locomoción.
+		const float End = SmoothedSpeed > 100.f ? FMath::Min(Len, 0.35f + Land.FadeOut) : Len;
+		if (Land.Time >= End)
+		{
+			Land = FLayer();
+		}
+		else
+		{
+			const float In = FMath::Clamp(Land.Time / Land.FadeIn, 0.f, 1.f);
+			const float Out = FMath::Clamp((End - Land.Time) / Land.FadeOut, 0.f, 1.f);
+			ApplyClip(Land.Clip, Land.Time, FMath::Min(In, Out) * (1.f - StanceW[2]) * (1.f - AirW));
+		}
 	}
 
 	// --- ADS (aditivo del arma) ---
@@ -498,7 +953,9 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	};
 	TickLayer(Action);
 	if (!Action.Clip) CurrentAction = EMW19TPAction::None;
-	ApplyClip(Action.Clip, Action.Time, Action.Weight * (1.f - SprintAlpha * 0.5f), Action.bFingersOnly);
+	// Las acciones son de pie: solo mandan de j_spineupper para arriba (piernas y cadera siguen la postura y el andar). Cuerpo a
+	// tierra no se aplican (los brazos de una recarga de pie sobre un torso acostado quedan en el aire).
+	ApplyClip(Action.Clip, Action.Time, Action.Weight * (1.f - SprintAlpha * 0.5f) * (1.f - StanceW[2]), Action.bFingersOnly, true);
 	for (int32 i = FireLayers.Num() - 1; i >= 0; --i)
 	{
 		TickLayer(FireLayers[i]);
@@ -507,11 +964,36 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	for (const FLayer& L : FireLayers)
 	{
 		if (L.Clip->bAdditive) ApplyAdditive(L.Clip, L.Weight * (1.f - Action.Weight), L.Time);
-		else ApplyClip(L.Clip, L.Time, L.Weight * (1.f - Action.Weight), L.bFingersOnly);
+		else ApplyClip(L.Clip, L.Time, L.Weight * (1.f - Action.Weight), L.bFingersOnly, true);
 	}
 
-	// --- Pitch de la mira ---
-	ApplyPitch(SmoothedPitch * CVarTPPitchScale.GetValueOnGameThread());
+	// --- Muerte: el clip manda sobre todo el cuerpo (con el desplazamiento de tag_origin) y se queda en su último cuadro ---
+	float DeathW = 0.f;
+	if (Death.Clip)
+	{
+		Death.Time += Dt;
+		const float T = FMath::Min(Death.Time, Death.Clip->GetLength());
+		DeathW = FMath::Clamp(Death.Time / FMath::Max(Death.FadeIn, 0.01f), 0.f, 1.f);
+		ApplyClip(Death.Clip, T, DeathW);
+		const int32 Origin = Mesh->GetBoneIndex(TEXT("tag_origin"));
+		if (DeathOriginTrack != INDEX_NONE && Pose.IsValidIndex(Origin) && Death.Clip->NumFrames > 1)
+		{
+			const int32 NB = Death.Clip->Bones.Num();
+			const float F = FMath::Clamp(T * Death.Clip->FrameRate, 0.f, float(Death.Clip->NumFrames - 1));
+			const int32 F0 = FMath::FloorToInt(F), F1 = FMath::Min(F0 + 1, Death.Clip->NumFrames - 1);
+			FTransform Cur;
+			Cur.Blend(Death.Clip->Frames[F0 * NB + DeathOriginTrack], Death.Clip->Frames[F1 * NB + DeathOriginTrack], F - F0);
+			const FTransform& First = Death.Clip->Frames[DeathOriginTrack];
+			FTransform O = RefPose[Origin];
+			O.SetRotation((First.GetRotation().Inverse() * Cur.GetRotation() * O.GetRotation()).GetNormalized());
+			O.AddToTranslation((Cur.GetLocation() - First.GetLocation()) * DeathW);
+			Pose[Origin] = O;
+		}
+	}
+
+	// --- Pitch de la mira (la malla de primera persona copia la pose de antes de este paso) ---
+	PoseNoPitch = Pose;
+	ApplyPitch(SmoothedPitch * CVarTPPitchScale.GetValueOnGameThread() * (1.f - 0.6f * StanceW[2]) * (1.f - DeathW));
 
 	GetProxyOnGameThread<FMW19BodyAnimInstanceProxy>().Pose = Pose;
 
@@ -526,7 +1008,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			for (int32 P = Parents[Gun]; P >= 0; P = Parents[P]) T = T * Pose[P];
 			GunCS = T.GetLocation();
 		}
-		UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: %s pitch %.1f j_gun cs (%.1f %.1f %.1f) adelanteCS (%.2f %.2f)"), *GetNameSafe(GetOwningActor()), *DescribeState(), SmoothedPitch,
-			GunCS.X, GunCS.Y, GunCS.Z, FwdCS.X, FwdCS.Y);
+		UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: %s postura (%.2f %.2f %.2f) aire %.2f pitch %.1f j_gun cs (%.1f %.1f %.1f) adelanteCS (%.2f %.2f)"), *GetNameSafe(GetOwningActor()),
+			*DescribeState(), StanceW[0], StanceW[1], StanceW[2], AirW, SmoothedPitch, GunCS.X, GunCS.Y, GunCS.Z, FwdCS.X, FwdCS.Y);
 	}
 }

@@ -9,6 +9,8 @@ Uso:
 Opciones:
   --origin x,y,z   punto que queda en el origen (p. ej. el hueso j_bullet del cargador); por defecto, el medio del eje
   --keep f         deja sólo la parte de la base hasta la fracción f del largo (cortar la bala y quedarse con la vaina)
+  --all            usa el modelo entero (modelos de munición sueltos de IW: ammo_spent_* / ammo_unspent_*); no hacen
+                   falta semillas
   --casing         eje a +Z con la base en Z=0 (formato del casquillo eyectado); sin esto, eje a +X con la punta
                    hacia +X (formato de los huesos j_ammo, cuyo X apunta hacia adelante)
 Las unidades del archivo son pulgadas (se pasan a cm). Las UV se conservan: se usa la textura del modelo de origen.
@@ -55,13 +57,14 @@ if args[1] == '--list':
     sys.exit(0)
 
 dst = args[1]
-seeds, origin, keep, casing = [], None, 1.0, False
+seeds, origin, keep, casing, whole = [], None, 1.0, False, False
 i = 2
 while i < len(args):
     a = args[i]
     if a == '--origin': origin = [float(x) for x in args[i + 1].split(',')]; i += 2
     elif a == '--keep': keep = float(args[i + 1]); i += 2
     elif a == '--casing': casing = True; i += 1
+    elif a == '--all': whole = True; i += 1
     else: seeds.append([float(x) for x in a.split(',')]); i += 1
 
 tris = []
@@ -69,6 +72,8 @@ for s in seeds:
     best = min(comps.values(), key=lambda ts: sum((a - b) ** 2 for a, b in zip(center(ts), s)))
     if best not in [x for x in tris]: tris.append(best)
 tris = [t for ts in tris for t in ts]
+if whole:
+    tris = list(T)
 vids = sorted({c[0] for t in tris for c in t[2]})
 pts = [V[v][0] for v in vids]
 

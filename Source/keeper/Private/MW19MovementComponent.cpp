@@ -4,6 +4,7 @@
 #include "keeper.h"
 #include "GameFramework/Character.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/Engine.h"
 
@@ -161,6 +162,7 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	// Sin importar el estado, siempre interpolamos la cápsula hacia la altura que corresponda
 	// (de pie/agachado/tumbado) — así las 3 transiciones se sienten parejas entre sí.
 	TickCapsuleHeight(DeltaTime);
+	SyncMeshToCapsule();
 
 	switch (CurrentState)
 	{
@@ -761,6 +763,41 @@ void UMW19MovementComponent::TickCapsuleHeight(float DeltaTime)
 	// los pies se quedan) — sin esto, el personaje "flota" o se hunde en el piso mientras
 	// interpola.
 	Owner->AddActorWorldOffset(FVector(0.f, 0.f, HeightDelta));
+}
+
+void UMW19MovementComponent::SyncMeshToCapsule()
+{
+	ACharacter* Owner = Cast<ACharacter>(GetOwner());
+	USkeletalMeshComponent* Mesh = Owner ? Owner->GetMesh() : nullptr;
+	UCapsuleComponent* Capsule = Owner ? Owner->GetCapsuleComponent() : nullptr;
+	// Con el ragdoll suelto la malla ya no sigue a la cápsula.
+	if (!Mesh || !Capsule || StandingCapsuleHalfHeight <= 0.f || Mesh->IsSimulatingPhysics())
+	{
+		return;
+	}
+	if (!bMeshOffsetCached)
+	{
+		InitialMeshOffsetZ = Owner->GetBaseTranslationOffset().Z;
+		bMeshOffsetCached = true;
+	}
+	// Cuánto bajó el centro respecto de estar de pie (la base de la cápsula no se mueve: TickCapsuleHeight compensa el actor).
+	// Altura absoluta cada cuadro: ACharacter::OnStartCrouch / OnEndCrouch (también al pasar a cuerpo a tierra) vuelven a poner
+	// la Z de la malla y de BaseTranslationOffset en la del CDO.
+	const float Lift = (StandingCapsuleHalfHeight - Capsule->GetUnscaledCapsuleHalfHeight()) * Capsule->GetComponentScale().Z;
+	const float WantZ = InitialMeshOffsetZ + Lift;
+	FVector Base = Owner->GetBaseTranslationOffset();
+	if (FMath::IsNearlyEqual(Base.Z, WantZ, 0.01f))
+	{
+		return;
+	}
+	// La posición relativa actual puede llevar el corrimiento del suavizado de red respecto de la base: se conserva.
+	const float SmoothOffset = Mesh->GetRelativeLocation().Z - Base.Z;
+	Base.Z = WantZ;
+	AppliedMeshLift = Lift;
+	Owner->CacheInitialMeshOffset(Base, Owner->GetBaseRotationOffsetRotator());
+	FVector Rel = Mesh->GetRelativeLocation();
+	Rel.Z = WantZ + SmoothOffset;
+	Mesh->SetRelativeLocation(Rel);
 }
 
 // ---------------- DEBUG ----------------
