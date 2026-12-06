@@ -192,6 +192,9 @@ public:
 	// que están haciendo los brazos, en el mismo tiempo. Las piezas siguen al receiver por Leader Pose.
 	// Lo llama el Character después de evaluar la animación de los brazos.
 	void SyncWeaponAnimation(const class UMW19WeaponAnimInstance* ArmsAnim, const class UWeaponAnimSet* AnimSet);
+	// Igual, a partir del clip de brazos (vm_) y su tiempo: el arma en tercera persona lo usa con la acción que reproduce el
+	// tren superior del cuerpo (UMW19BodyAnimInstance). ArmsClip null = sin acción (arma en reposo).
+	void SyncWeaponAnimationFromClip(UAnimSequence* ArmsClip, float Time, const class UWeaponAnimSet* AnimSet);
 
 protected:
 	UPROPERTY()

@@ -660,17 +660,31 @@ void AMW19WeaponActor::SyncWeaponAnimation(const UMW19WeaponAnimInstance* ArmsAn
 	}
 
 	// Clip "de arma" para la acción actual de los brazos (recarga, disparo, inspect, raise...).
-	UAnimSequence* Clip = nullptr;
+	UAnimSequence* ArmsClip = nullptr;
 	float Time = 0.f;
-	CurrentArmsClipName.Reset();
 	if (ArmsAnim->IsActionPlaying() || ArmsAnim->GetActionWeight() > 0.f)
 	{
 		const FMW19AnimTriplet Triplet = ArmsAnim->GetCurrentActionTriplet();
 		// Usamos el clip que lleva el movimiento: la Base si es un clip de verdad, si no la capa L.
-		UAnimSequence* ArmsClip = (Triplet.Base && Triplet.Base->GetPlayLength() >= 0.1f) ? Triplet.Base.Get() : Triplet.PoseL.Get();
-		CurrentArmsClipName = ArmsClip ? ArmsClip->GetName() : FString();
+		ArmsClip = (Triplet.Base && Triplet.Base->GetPlayLength() >= 0.1f) ? Triplet.Base.Get() : Triplet.PoseL.Get();
+		Time = ArmsAnim->ActionTimeElapsed;
+	}
+	SyncWeaponAnimationFromClip(ArmsClip, Time, AnimSet);
+}
+
+void AMW19WeaponActor::SyncWeaponAnimationFromClip(UAnimSequence* ArmsClip, float Time, const UWeaponAnimSet* AnimSet)
+{
+	if (!ReceiverMeshComp)
+	{
+		return;
+	}
+	UAnimSequence* Clip = nullptr;
+	CurrentArmsClipName.Reset();
+	if (ArmsClip)
+	{
+		CurrentArmsClipName = ArmsClip->GetName();
 		Clip = FindWeaponClip(ArmsClip, AnimSet);
-		Time = FMath::Max(0.f, ArmsAnim->ActionTimeElapsed + CVarWeaponAnimTimeOffset.GetValueOnGameThread());
+		Time = FMath::Max(0.f, Time + CVarWeaponAnimTimeOffset.GetValueOnGameThread());
 	}
 
 	if (Clip)
@@ -826,6 +840,18 @@ void AMW19WeaponActor::SyncPartAnimations(const UWeaponAnimSet* AnimSet, float T
 			// Los cargadores "estacionados" (el viejo después de tirarlo, el nuevo antes de agarrarlo) en IW se
 			// esconden por notetrack; acá se ocultan cuando el hueso está lejos del encastre (si no, flotan en el aire).
 			UpdateParkedMagazineVisibility(Comp);
+		}
+		else if (bWorldModel)
+		{
+			// El arma del mundo no usa Leader Pose: al terminar la acción la pieza vuelve a su referencia y el cargador de
+			// repuesto (j_mag2) se vuelve a esconder.
+			UAnimSingleNodeInstance* SNI = Comp->GetSingleNodeInstance();
+			if (SNI && SNI->GetAnimationAsset())
+			{
+				SNI->SetAnimationAsset(nullptr, false);
+				if (Comp->GetBoneIndex(TEXT("j_mag2")) != INDEX_NONE) Comp->HideBoneByName(TEXT("j_mag2"), PBO_None);
+				if (Comp->GetBoneIndex(TEXT("j_mag1")) != INDEX_NONE) Comp->UnHideBoneByName(TEXT("j_mag1"));
+			}
 		}
 		else if (const TWeakObjectPtr<USkinnedMeshComponent>* Saved = PartSavedLeaders.Find(Comp))
 		{

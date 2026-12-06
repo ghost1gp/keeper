@@ -16,11 +16,28 @@
   - Corriendo (más de 150 cm/s), por dirección: `iw9_mp_strafe_jog_jump_takeoff_N` (el 6 solo existe como `_6_l`) / `sdr_mp_strafe_jog_jump_air_N` / `iw9_mp_strafe_jog_jump_land_N`. Corriendo, el aterrizaje se corta a los 0,35 s.
   - En red se ve por el modo de movimiento replicado (`IsFalling`).
 - Las acciones (recarga, inspect, subir y bajar arma, disparo no aditivo) solo mandan de `j_spineupper` para arriba: las piernas siguen la postura y el andar. Cuerpo a tierra no se aplican.
-- ADS: aditivo `iw9_mp_addoff_ar_mike4_ads`. Pitch repartido en columna, cuello y cabeza (`cg_tpPitchSign`, `cg_tpPitchScale`).
+- ADS (solo con `cg_tpUpperVM 0`): aditivo `iw9_mp_addoff_ar_<arma>_ads`.
+- Pitch repartido en columna (70 %), cuello y cabeza (30 % más, total 100 %) y clavículas (30 % cada una: hombros, brazos y arma siguen el 100 % del pitch). `cg_tpPitchSign`, `cg_tpPitchScale`. Para el jugador local sale de la rotación de control (`GetBaseAimRotation` toma la vista de la cámara activa, que con `cg_debugCam` o la cámara de muerte no es la mira).
+- Pies al piso (`ApplyFootFloor`, `cg_footFloor`): la cápsula de CharacterMovement flota ~2 cm. Se traza el piso y `j_mainroot` sube o baja hasta apoyar la suela más baja (tobillo - 8,78 cm, bola - 1,97 cm, medidos sobre los vértices). Quieto corrige todo; andando usa un mínimo que baja rápido y sube despacio (sin rebote). En el aire o muerto vuelve a 0. Va antes del pitch, así la malla FP también lo toma.
 - Acciones: recarga normal y vacía, inspect, subir y bajar arma, disparo. Disparar o apuntar corta el inspect.
 - **Formato:** `iw9_mp_stand_fire_*` y `iw9_mp_addoff_*` son ADITIVOS aunque el `.seanim` diga "rel". Se importan con `cg_importRaw 1`. Cada tiro arranca una capa nueva y las anteriores se apagan en 0,1 s.
 - Red: `FMW19TPAnimState` (acción, número de secuencia, contador de tiros, ADS, sprint, postura). El dueño lo manda por RPC no confiable cuando cambia y lo reenvía cada 0,5 s. El servidor lo replica con `COND_SkipOwner`.
 - Log: `cg_tpAnimLog 1` → `[TPANIM]`.
+
+## Mitad de arriba desde el viewmodel (`cg_tpUpperVM`, por defecto 1)
+- El esqueleto TP se divide en `j_spine4`: de ahí para abajo (pelvis, piernas, columna baja) manda la locomoción TP compartida por todas las armas; de ahí para arriba (clavículas, brazos, manos, dedos y el arma) mandan **los mismos clips `vm_` del arma equipada** (`UWeaponAnimSet` del Data Asset: idle, ADS idle, sprint, disparo/ADS, recarga normal y vacía, inspect, subir, bajar). Nada de clips TP por arma ni de la M4 por defecto.
+- Los `vm_` son deltas de IW: el ABP de brazos suma Base + PoseL + PoseR (nodo MDA, modo Add) y los convierte con `RefPoseConvert` (traslación = referencia + delta; rotación = la del clip, salvo identidad = la de referencia). `SampleVM` hace lo mismo sobre la pose de referencia de la malla de brazos (`vm_c_jup_mp_mike_28`); muestrear el clip crudo daba el arma a 1,8 m.
+- Mapeo: la `tag_camera` del viewmodel se pone en `j_head` del cuerpo, con el yaw del actor y el pitch de la mira (`cg_tpVMOffX/Y/Z` corren ese anclaje). De ahí salen:
+  - `j_gun` del cuerpo (donde está pegada el arma TP): el arma queda donde la tiene el viewmodel.
+  - Clavículas (rotación del viewmodel, `cg_tpVMClav` 1).
+  - Muñecas por IK de dos huesos hombro-codo-muñeca con el codo del viewmodel como polo. Si el brazo no llega (guardamanos largo de la M4, recarga), la clavícula adelanta el hombro lo que falta (hasta 3 iteraciones).
+  - Mano izquierda: IK al `tag_ik_loc_le` del guardamanos del arma TP (el mismo cálculo que en primera persona, con el `tag_weapon_left` del viewmodel). Durante recarga, inspect y cambio de arma el IK se suelta (0,15 s) y la mano sigue al clip.
+  - Dedos: rotación local del viewmodel (38 huesos, mismo rig).
+- Acciones y disparos replicados (`FMW19TPAnimState`) disparan los clips `vm_`; disparar o apuntar corta el inspect. Muerto se funde a 0 con el clip de muerte.
+- Medido (`cg_tpVMLog 1`, Kastov y M4, idle / ADS / disparo / sprint / recarga / inspect / subir / bajar): error de muñeca ≤ 0,02 cm; mano izquierda contra el guardamanos ≤ 0,02 cm con IK activo; cañón contra la mira 0,4-1,8° en idle, ADS y disparo, de -80° a +80° de pitch. En red el cliente ve lo mismo en el jugador del servidor.
+- `cg_tpVMLog 2` agrega posiciones (viewmodel en espacio de cámara, cabeza y hombros del cuerpo, arma TP y socket).
+- `cg_debugCam` muestra también el arma TP y la cabeza (ocultas al dueño) y apaga la malla FP.
+- Pendiente menor: al cambiar de arma, el "bajar" ya usa el clip del arma nueva (el slot replica antes que la acción).
 
 ## Cuerpo en primera persona (truco de MW19)
 - `FPBodyMesh` es la misma malla del cuerpo, visible solo para el dueño, sin sombra ni colisión.
@@ -33,6 +50,31 @@
 - Cuerpo a tierra (y mientras la cápsula baja o sube de cuerpo a tierra) la malla FP se apaga: el torso queda horizontal bajo la cámara y las piernas detrás.
 - `GetMesh()` y la cabeza siguen enteros, ocultos para el dueño y con `bCastHiddenShadow`: la sombra y los reflejos tienen brazos y cabeza.
 - `FPBodyOffset` (-6 cm en X) corre la malla hacia atrás. `cg_fpBody 0` lo apaga.
+- Piernas inclinadas hacia atrás `cg_fpBodyPitchOffset` (10°) desde la cadera: los tobillos se corren H·tan(ángulo) hacia atrás a la misma altura y con la planta igual, y el IK dobla la rodilla hacia adelante (si la pierna no llega, la pelvis baja lo que falta). Medido: tobillos 14,2 cm más atrás que con 0 (-21,6 -> -35,8 cm de la cápsula), suela a 0,0 cm. Mirando recto abajo los pies quedan debajo de la cadera.
+- Slide: la malla FP se corre 45 cm adelante (`cg_slideFPBodyForward`) y gira -24° (`cg_slideFPBodyYaw`), con fundido de 0,15 s / 0,3 s. Con la cámara a -8° la pierna estirada entra por abajo a la izquierda, al costado del arma del gesto de slide (sin el corrimiento la punta del pie quedaba 8° por debajo del borde, y sin el giro, detrás del arma).
+- `cg_fpBodyLog 2`: cada 0,1 s, grados bajo el centro y a la derecha de rodillas, tobillos y puntas, contra el borde de la pantalla. `cg_drawGun 0` oculta brazos y arma para mirar el cuerpo.
+- Salto: la malla FP copia la pose del salto TP en el mismo cuadro (rodillas flexionadas). Se ven mirando bien abajo (-70° o más): a -30/-50° los pies quedan 58-70° bajo el centro, fuera de cuadro.
+
+## Giro en el sitio (pies anclados)
+- Quieto en el piso (de pie o agachado; no cuerpo a tierra, en el aire, deslizando ni muerto), los pies guardan su ángulo en el mundo (`FeetYaw`) mientras la cámara gira. `TurnOffset` = actor - pies.
+- `ApplyFootLock` (después de acciones y disparos, antes del pitch):
+  1. Gira todo el cuerpo -TurnOffset alrededor del eje de la cápsula (los pies quedan donde estaban).
+  2. La pelvis (`j_mainroot`) vuelve el 30 % hacia la cámara (`cg_turnPelvisShare`) y la columna el resto (`j_spinelower` 40 %, `j_spineupper` 30 %, `j_spine4` 30 %): el torso queda alineado con la cámara.
+  3. IK de dos huesos (`AnimationCore::SolveTwoBoneIK`) cadera-rodilla-tobillo hacia el tobillo anclado, con la rodilla hacia donde apunta el pie; el tobillo recupera su rotación anclada.
+- Medido con `cg_turnLog 1`: girando 0 -> 63° los tobillos no se mueven (0,0 cm en el mundo).
+- Umbral `cg_turnThreshold` 67,5°: se reproduce el clip de giro (90°, 0,83 s, a `cg_turnRate` 1,15). Los pies siguen la curva de giro del clip escalada a lo que faltaba al empezar (terminan alineados con la cámara). Si la cámara sigue girando se encadenan; `cg_turnMaxOffset` 100° arrastra los pies girando muy rápido. Caminando, saltando, etc. los pies vuelven con el cuerpo (exponencial 10/s).
+- Clips (prioridad iw9_ -> iw8_ -> sdr_): no hay giro de rifle iw9_mp_ ni iw8_mp_ en la librería; se usan `sdr_mp_stand_turn_{l,r}_90` y `sdr_mp_crouch_turn_{l,r}_90`. El giro va entero en `tag_origin` (90°, `j_mainroot` 0°), que no se aplica: la pose del clip pisa sin girar y la orientación la pone `TurnOffset`. Solo se aplica de `j_spineupper` para abajo. `iw9_mp_me_*_turn_*_90` (cuerpo a cuerpo, MWIII) quedan importados como último recurso.
+- Malla FP: la copia corrige el pivote (está corrida `FPBodyOffset`) y devuelve la pelvis a la cámara (si no, con el cuerpo torcido entraban las cartucheras); los pies siguen anclados con el mismo IK. Girado ~60° mirando abajo se ve el muslo derecho con la funda: es la pierna que queda adelante.
+- `cg_turnInPlace 0` lo apaga.
+
+## Slide (cuerpo TP)
+- `FMW19TPAnimState.bSliding` (replicado). Clip `sdr_mp_strafe_slide_{7,8,9}` (0,87 s, se queda en el último cuadro) según la dirección, fundido 0,1 / 0,2 s, sobre todo el cuerpo. `cg_slideBody 0` vuelve a la pose de agachado.
+- Pitch de la cámara al empezar el slide (`TickSlidePitchCenter`): si está a más de 5° (`cg_slidePitchCenterMin`) del objetivo `cg_slidePitchCenterTarget` (-8°), en 0,28 s (`cg_slidePitchCenterTime`) se le suma una curva smoothstep hasta el objetivo. Se suma, no se fija: el mouse sigue moviendo la cámara encima. Medido: -31,6° -> -22,2° (0,1 s) -> -6° (0,2 s) -> objetivo (0,3 s).
+
+## Depuración
+- `cg_feetLog 1`: `[FEET]` TP y FP cada 0,1 s (suela sobre el piso, tobillos y bolas, postura, velocidad, giro, corrección, tobillos adelante de la cápsula). Medido con la corrección: mediana del apoyo (mínimo cada 0,4 s) de -0,20 a +0,01 cm de pie, agachado, andando, corriendo y girando en el sitio (antes +2,1 cm quieto, +1,4 andando, +0,4 agachado).
+- `cg_debugCam [dist] [ángulo] [altura] [follow]`: cámara fija (o que sigue al jugador) mirando el cuerpo TP propio. 0 vuelve a primera persona.
+- Autotest `face_other`: apunta al otro jugador más cercano (prueba de red: el cliente le dispara al del servidor; el servidor escribe `[NETDMG] Server_ApplyBulletDamage` y `[LIFE]`).
 
 ## Malla y cápsula al agacharse
 - La cápsula se achica (de pie 90, agachado 40, cuerpo a tierra 34) y `TickCapsuleHeight` baja el actor para dejar la base en el piso. La malla cuelga de la cápsula y se hundía lo mismo.
@@ -72,7 +114,14 @@
   - Columna 22-30° de cono, cuello 35°, cabeza 30°, hombro 85/80, muñeca 55/35 con 60° de giro, tobillo 35/25.
   - Fricción articular: drive de velocidad SLERP con objetivo 0 (amortiguación 1-4). Proyección activada.
   - Sin colisión entre cuerpos del mismo ragdoll: cuerpo a tierra, los brazos bajo el pecho se repelían con el torso y lo lanzaban un metro.
-- Diagnóstico: `cg_ragdollLog 1` (dummy: altura de cadera y cabeza cada 0,1 s) y `cg_ragdollLimitLog 1` (ángulo de cada articulación contra su límite al soltar).
+- Al morir la cápsula pasa a `NoCollision` en el primer cuadro (ni bloquea a los vivos ni sostiene el cuerpo en el aire).
+- Cápsulas del torso ajustadas a la espalda (`cg_fitTorsoBack <malla> [margen=1.5] [huesos...]`, "mochila invisible"): busca la piel de la espalda en los vértices de referencia dentro de la franja de cada cápsula y la achica por detrás (radio -D/2, centro +D/2) hasta quedar 1,5 cm adentro. Aplicado:
+  - white_dummy: `j_proc_spineupperlift` sobresalía 10,4 cm (radio 22,6 -> 16,7), `j_proc_spine4` 9,9 cm (21,2 -> 15,5), `j_mainroot` 7,1 cm (17,0 -> 12,7). `j_spine4` ya estaba 4 cm adentro.
+  - red_dummy: `j_spine4` 12,0 cm (23,3 -> 16,6), `j_proc_spineupperlift` 11,2 cm (22,0 -> 15,6), `j_proc_spinelower` 5,4 cm (16,1 -> 12,5), `j_mainroot` 7,4 cm (16,9 -> 12,5).
+  - Mismos clips de muerte, boca arriba, asentado: pecho (`j_spine4`) del jugador 28,4 -> 19,9 cm sobre el piso y cadera 18,4 -> 13,4; dummy 29,0 -> 20,3. Hueco entre la cápsula más baja y el piso: 0,0-0,1 cm.
+  - Como el canal Bullet usa los mismos cuerpos, los tiros que rozaban el aire detrás de la espalda ya no cuentan.
+- El arma cae al morir (`DropWeaponOnDeath`, servidor): pickup físico (`AMW19WeaponPickup`) donde estaba el arma TP, con la munición que tenía (-1 = lleno), la inercia del cuerpo y un empujón en la dirección del tiro; el slot queda vacío y el arma TP se destruye en todas las máquinas. Cualquiera la recoge con la interacción de siempre (probado: el jugador reaparecido levantó la Kastov del muerto con sus 5 + 90 balas). El dummy no tiene arma.
+- Diagnóstico: `cg_ragdollLog 1` (dummy y jugador: `[RAGDOLL]` cada 0,25 s con cadera, pecho y cabeza sobre el piso, hueco mínimo de las cápsulas, boca arriba/abajo, velocidad máxima) y `cg_ragdollLimitLog 1` (ángulo de cada articulación contra su límite al soltar).
 - Dummy: el clip sale de `cg_dummyStance` / `cg_dummyMove` / `cg_dummyAir`, la zona y la dirección del tiro.
 - Jugador:
   - Vida en el servidor (`Health`, replicada). Al llegar a 0: `Multicast_Die` con `FMW19DeathInfo` (postura, aire, zona, dirección, punto, hueso, velocidad, variante).
@@ -93,3 +142,71 @@ Reimportar sobre un `.uasset` que ya existe crashea ("partially loaded"): borrar
 - Conversión: `Scripts/weapon_import/extract_round.py <modelo.XMODEL_EXPORT> <salida.obj> --all`, con `--casing` para la vaina (eje Z, base en 0). Va a `Saved/AmmoImport`.
 - Importados en `/Game/_main/fx/rounds`: `SM_AmmoUnspent_*`, `SM_AmmoSpent_*`, `MI_Ammo_*` (padre `M_Round`) y `T_Ammo_*_c`.
 - En el Data Asset: `MagRoundMesh` = unspent (un cartucho en cada `j_ammo_NN` del cargador y en la recámara); `CasingMesh` = spent (casquillo que sale de `tag_brass`).
+
+## 2026-12-06 (2) — muñecas TP, cambio de dirección, torso FP y cabeza
+
+### Muñecas retorcidas en TP (cg_tpVMArmRoll, cg_tpVMLeftIKRot, cg_tpVMElbowRollShare)
+Causas medidas con `cg_tpVMLog 1` (twist puro del antebrazo, codo→muñeca, contra el viewmodel):
+1. **Mano izquierda: 103° de torsión.** El IK tomaba la rotación del socket `tag_ik_loc_le` del guardamanos, que no tiene los
+   ejes de `tag_weapon_left` del viewmodel (118,6° de diferencia). Ahora del guardamanos sale solo la posición; la rotación de la
+   muñeca es la del viewmodel (el arma TP está donde la pone el viewmodel). Twist en idle: 103° → 2,0°.
+2. **Hombro y codo con el roll del clip de locomoción.** `AimBone` solo hacía swing mínimo; ahora arrancan con la rotación completa
+   del viewmodel y el IK los apunta. Los ayudantes del brazo (`j_shouldertwist`, `j_wristfronttwist1`, `j_elbowdq`, `j_proc_*`;
+   13 huesos) copian la rotación local del viewmodel.
+3. El twist residual (el hombro del cuerpo no está donde el del viewmodel) lo absorbe a medias el codo girando sobre el eje del
+   antebrazo (no mueve codo ni muñeca). Derecho en idle 13° → 6,6°; inspect ≤ 10°.
+
+### Arma TP animada
+`AMW19WeaponActor::SyncWeaponAnimationFromClip` (misma ruta que el arma FP) recibe el clip vm_ de la acción/disparo del tren
+superior. j_mag1/j_mag2 se mueven en recarga e inspect (medido en local y en el cliente remoto); al terminar vuelven a la
+referencia y j_mag2 se oculta.
+
+### Retraso al invertir la marcha (cg_tpDirFromInput, cg_tpDirBlend, cg_vmHoldLocoOnReverse)
+- Cuerpo TP: la dirección salía de la velocidad con `Lerp` de vectores; con una inversión exacta (W→S) `Lerp(adelante, atrás)`
+  es adelante·(1-2a) y normalizado sigue siendo adelante: nunca giraba hasta que aparecía ruido lateral (D→A: 1,22 s; W→S: no
+  llegaba en 1,5 s). La física se alinea en 0,14 s. Ahora la dirección sale del input (aceleración; a los demás va en
+  `FMW19TPAnimState::InputDir`, 64 pasos) y gira a 180°/0,12 s: 0,11 s. El andar se sostiene 0,35 s tras la vuelta (vel. suavizada
+  mín 167 → 450). Red: el remoto gira 0,13 s después de la tecla en el servidor.
+- Viewmodel: la velocidad pasaba por ~0 y la locomoción caía a Idle 13-16 cuadros (parar → arrancar con clips de transición). Con
+  input y velocidad contra el input se sostiene el estado: 0 cuadros en Idle. `cg_vmDirLog` / `cg_tpDirLog` (1 local, 2 remotos).
+
+### Torso FP (cg_fpArchLower, cg_fpTorsoYawMax, cg_fpTurnMax, cg_fpTurnHipsStay)
+- Arco desde `j_spinelower` (30°) además de spineupper/spine4/neck.
+- El pecho del clip de rifle está girado ~27° (postura de perfil): tope 5° respecto de la cámara, repartido en la columna.
+- **Causa del chaleco/cinturón al costado tras girar rápido:** la cintura está 29 cm detrás del eje del actor y el anclaje de
+  pies gira el cuerpo entero alrededor de ese eje: con 80° quedaba en (0,8; -30) cm, al costado y debajo de la cámara. En FP la
+  cadera se queda detrás de la cámara (solo giran los pies anclados) y las piernas giran como mucho 20°.
+- Medido con `cg_fpBodyLog 2` (torso de arriba en cuadro, + = grados dentro): viejo hasta +15,3°, nuevo ≤ -2,5° en todos los
+  pasos (mirar abajo, strafe, giros rápidos, agachado). `cg_fpHideBone <hueso>` para aislar partes.
+
+### Cabeza (CheckHeadAnchor, cg_headLog)
+HeadMesh hija directa de CharacterMesh0, transform relativo identidad, Leader Pose = CharacterMesh0 (C++ y BP; se corrige y
+avisa si no). Medido vivo, muerte y ragdoll con física: 0,00 cm / 0,00°.
+
+## 2026-12-06 (3): muñecas en idle, prone, arrastre, columna, slide FP
+
+- **Muñeca rota al volver a idle (causa)**: en recarga/inspect/cambio de arma el IK de la mano izquierda está apagado y manda el
+  clip vm_ (bien). Al volver a idle el IK se prendía hacia el socket `tag_ik_loc_le` del cañón del arma TP. Ese socket no es el
+  agarre: su posición queda debajo del guardamanos y sus ejes están ~118° girados respecto de `tag_weapon_left`. La mano izquierda
+  se iba abajo del guardamanos con la palma abierta y el brazo se retorcía (error de brazo 17-35° contra el viewmodel); en el
+  raise/drop los clips vm_ giran la muñeca para sacar el arma de pantalla (en TP se ve quebrada).
+  Ahora la mano izquierda va al agarre del Data Asset (`GetLeftHandGrip`, el mismo del IK final de FP): `cg_tpVMLeftGrip 2`
+  (1 = socket viejo, 0 = clip puro). La rotación del agarre coincide con la del viewmodel (0,1°). `cg_tpVMRaiseClips 0`: el
+  cambio de arma en TP no usa los clips de raise/drop.
+- **Pitch cuerpo a tierra**: `cg_pronePitchMin -20`, `cg_pronePitchMax 35`, `cg_pronePitchBlend 0.4` s. Mueve
+  `ViewPitchMin/Max` del PlayerCameraManager (UpdateRotation recorta la control rotation cada cuadro): al tirarse mirando a -62°
+  la mira sube a -20° en ~0,4 s, sin salto. De pie vuelven los topes del CDO.
+- **Arrastre**: `cg_tpProneCrawlArms 1`. Cuerpo a tierra con >5 cm/s, el peso del tren superior del viewmodel baja a 0 en 0,15 s
+  y los brazos hacen `sdr_mp_prone_strafe_fast_*` (no existe `prone_crawl` en el proyecto). Las acciones (recarga...) mantienen el
+  viewmodel.
+- **Columna escalonada**: `cg_tpVMSpine 1`. El giro de j_spine4 del viewmodel respecto de tag_camera (sobre la pose base
+  idle/ADS/sprint) se reparte 25 % j_spinelower, 60 % acumulado j_spineupper, 100 % j_spine4, antes del marco de la cabeza. En la
+  recarga de la Kastov llega a ~5,6°.
+- **Giro lateral**: `cg_spineYawShare "0.6 0.25 0.15"` (antes 0.4/0.3/0.3) para el giro en el sitio, el contra-giro FP y los
+  topes de pecho. `cg_tpTorsoYawMax 15`: el idle de rifle tiene el pecho a 26,8° del actor. j_mainroot y el umbral de 67,5° no
+  cambian; el anclaje de pies sigue en 0 cm.
+- **Piernas FP**: el tope de pelvis de la ronda anterior (atado a `cg_fpTurnMax 20`) recortaba el giro de las piernas en los
+  strafe (de 43° a 20°). Ahora es `cg_fpPelvisYawMax -1` (sin tope). Medido mirando a -48°: torso y cintura quedan igual de fuera
+  de cuadro con y sin tope.
+- **Slide FP**: `cg_slideFPArch 25` agrega arco atrás en j_spinelower con el alfa del slide. El peor punto del torso pasa de
+  +0,6° en cuadro a -10°. La pierna sigue visible (+45 cm, -24°).

@@ -8,7 +8,7 @@ public class keeper : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 	
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "RenderCore", "AudioMixer", "AnimGraphRuntime", "AssetRegistry", "Slate", "SlateCore", "ApplicationCore" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "RenderCore", "AudioMixer", "AnimGraphRuntime", "AnimationCore", "AssetRegistry", "Slate", "SlateCore", "ApplicationCore" });
 
 		PrivateDependencyModuleNames.AddRange(new string[] {  });
 

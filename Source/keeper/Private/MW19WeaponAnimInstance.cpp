@@ -41,6 +41,11 @@ static TAutoConsoleVariable<float> CVarInertiaMaxRot(TEXT("cg_inertiaMaxRot"), 1
 
 static TAutoConsoleVariable<float> CVarLandSprintHold(TEXT("cg_landSprintHold"), 0.6f, TEXT("Segundos que se sostiene la pose de sprint al aterrizar esprintando mientras la velocidad se recupera (evita sprint -> jog -> sprint). 0 = apagado."), ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarVMHoldLocoOnReverse(TEXT("cg_vmHoldLocoOnReverse"), 1,
+	TEXT("1 = al invertir la marcha con la tecla apretada (W<->S, A<->D) el viewmodel sigue en trote/caminar en vez de pasar por Idle. 0 = por velocidad (antes)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarVMDirLog(TEXT("cg_vmDirLog"), 0,
+	TEXT("Pruebas: [VMDIR] cada cuadro con velocidad, input y estado de locomoción del viewmodel."), ECVF_Default);
+
 void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 {
 	Super::NativeUpdateAnimation(DeltaSeconds);
@@ -84,6 +89,16 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			else
 			{
 				NewState = ComputeLocomotionState(GroundSpeed);
+				// Cambio de sentido con la tecla apretada (W -> S, A -> D): la velocidad pasa por ~0 y caía a Idle, lo que disparaba
+				// moverse -> parar -> arrancar (clips de transición) y el arma tardaba ~1 s en volver a trotar. Con input, mientras la
+				// velocidad todavía va contra la dirección pedida, se sostiene el estado de movimiento.
+				const FVector Accel = Move->GetCurrentAcceleration();
+				if (CVarVMHoldLocoOnReverse.GetValueOnGameThread() != 0 && NewState == EMW19LocomotionAnimState::Idle && !Accel.IsNearlyZero()
+					&& (LogicLocoState == EMW19LocomotionAnimState::Jog || LogicLocoState == EMW19LocomotionAnimState::Walk)
+					&& FVector::DotProduct(Move->Velocity.GetSafeNormal2D(), Accel.GetSafeNormal2D()) < 0.7f && GestureWeight <= 0.f && !bSlideActive)
+				{
+					NewState = LogicLocoState;
+				}
 				// Aterrizaje esprintando (2026-12-04): en el salto la velocidad horizontal baja de ~610 a ~400 y al tocar el piso
 				// vuelve a subir en ~0,4 s con el movimiento todavía en Sprinting. Por velocidad salían dos clips seguidos: sprint -> jog
 				// al tocar el piso y jog -> sprint al recuperar la velocidad (el "doble aterrizaje"). Mientras se siga esprintando
@@ -108,6 +123,12 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 				{
 					TryPlayLocomotionTransition(OldState, NewState);
 				}
+			}
+			if (CVarVMDirLog.GetValueOnGameThread() != 0)
+			{
+				const FVector LV = OwnerCharacter->GetActorTransform().InverseTransformVectorNoScale(Move->Velocity);
+				const FVector LA = OwnerCharacter->GetActorTransform().InverseTransformVectorNoScale(Move->GetCurrentAcceleration()).GetSafeNormal2D();
+				UE_LOG(LogTemp, Display, TEXT("[VMDIR] vel (%.0f %.0f) input (%.1f %.1f) estado %d accion %d"), LV.X, LV.Y, LA.X, LA.Y, (int32)LogicLocoState, (int32)CurrentAction);
 			}
 			// El inspect se corta al esprintar, deslizarse o saltar (como en MW), con mezcla inercial. Antes seguía de fondo
 			// durante el sprint y el slide (la mano izquierda saltaba 17 cm en un cuadro al empezar el slide).

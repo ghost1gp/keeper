@@ -339,6 +339,12 @@ public:
 	// Servidor: suelta un arma al piso delante del personaje (con su munición). Para cambiar armas o al morir.
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "MW19|Inventory")
 	AMW19WeaponPickup* SpawnDroppedWeapon(UWeaponReceiverDataAsset* Weapon, int32 InAmmoInMagazine, int32 InReserveAmmo);
+	// Al morir (servidor): el arma de la mano cae al piso como pickup físico, donde estaba el arma TP y con su munición.
+	AMW19WeaponPickup* DropWeaponOnDeath(const FVector& ShotDir);
+	// La cabeza tiene que ser hija directa de CharacterMesh0, sin desplazamiento y con su Leader Pose (también en la muerte y el
+	// ragdoll). bFix corrige lo que encuentre distinto (p. ej. un override del BP); siempre escribe [HEAD] con lo medido.
+	void CheckHeadAnchor(const TCHAR* When, bool bFix);
+	float HeadLogTimer = 0.f;
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
@@ -379,6 +385,8 @@ protected:
 public:
 	const FMW19TPAnimState& GetTPAnimState() const { return TPAnimState; }
 	UWeaponReceiverDataAsset* GetActiveWeaponData() const;
+	// Arma de tercera persona (world model pegado al j_gun del cuerpo), null si no hay.
+	AMW19WeaponActor* GetThirdPersonWeapon() const { return ThirdPersonWeapon; }
 	// Multiplicador de daño del arma actual para una zona (1 si no hay arma).
 	float GetHitZoneMultiplier(EWeaponHitZone Zone) const;
 protected:
@@ -430,6 +438,8 @@ protected:
 	// Arma en las manos del cuerpo (la ven los demás jugadores). Solo si el cuerpo tiene malla con j_gun.
 	UPROPERTY(Transient)
 	TObjectPtr<AMW19WeaponActor> ThirdPersonWeapon;
+	float RagdollTime = 0.f;
+	float RagdollLogTimer = 0.f;
 
 	// Armas soltadas por este servidor, de la más vieja a la más nueva (para el tope MaxDroppedWeapons).
 	static TArray<TWeakObjectPtr<AMW19WeaponPickup>> DroppedWeaponsQueue;
@@ -934,6 +944,21 @@ private:
 	int32 SlideBlendPhase = 0;
 	// Disparo durante el slide: segundos que lleva el slide y salida del gesto a la cadera al disparar.
 	float SlideElapsed = 0.f;
+	// Centrado del pitch al empezar el slide (cg_slidePitchCenter*): grados a sumar en total, tiempo y parte ya sumada (0-1).
+	float SlidePitchCenterTotal = 0.f;
+	float SlidePitchCenterT = 0.f;
+	float SlidePitchCenterDone = 0.f;
+	// Corrimiento del cuerpo en primera persona hacia adelante durante el slide (0-1, cg_slideFPBodyForward).
+	float FPBodySlideAlpha = 0.f;
+	// Topes de pitch de la cámara cuerpo a tierra (0-1 hacia cg_pronePitchMin/Max) y los del PlayerCameraManager de pie.
+	float PronePitchAlpha = 0.f;
+	float DefaultViewPitchMin = -89.9f, DefaultViewPitchMax = 89.9f;
+	bool bViewPitchDefaultsSaved = false;
+	void UpdateProneViewPitch(float DeltaTime);
+public:
+	float GetFPBodySlideAlpha() const { return FPBodySlideAlpha; }
+private:
+	void TickSlidePitchCenter(float DeltaTime, bool bSliding, bool bWasSliding);
 	bool bSlideFired = false;
 	float SlideFireBlend = 0.f;
 	bool IsSlideFireBlocked() const;

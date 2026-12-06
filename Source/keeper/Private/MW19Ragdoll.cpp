@@ -48,6 +48,50 @@ void FMW19RagdollTracker::Sample(const USkeletalMeshComponent* Mesh, float Delta
 
 namespace MW19Ragdoll
 {
+	void LogSettle(const USkeletalMeshComponent* Mesh, float Time, const TCHAR* Who)
+	{
+		UWorld* World = Mesh ? Mesh->GetWorld() : nullptr;
+		const USkeletalMesh* Asset = Mesh ? Mesh->GetSkeletalMeshAsset() : nullptr;
+		if (!World || !Asset) return;
+		const FVector Hip = Mesh->GetBoneLocation(TEXT("j_mainroot"));
+		FHitResult Floor;
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19RagdollFloor), false, Mesh->GetOwner());
+		Q.AddIgnoredComponent(Mesh);
+		if (!World->LineTraceSingleByChannel(Floor, Hip + FVector(0, 0, 50.f), Hip - FVector(0, 0, 500.f), ECC_Visibility, Q)) return;
+		const float FZ = Floor.ImpactPoint.Z;
+		float MaxV = 0.f, MinGap = TNumericLimits<float>::Max();
+		for (const FBodyInstance* BI : Mesh->Bodies)
+		{
+			if (!BI || !BI->IsValidBodyInstance()) continue;
+			MaxV = FMath::Max(MaxV, (float)BI->GetUnrealWorldVelocity().Size());
+			// Punto más bajo de cada cápsula que choca con el mundo (los cuerpos solo de impacto no cuentan).
+			const UBodySetup* Setup = Cast<UBodySetup>(BI->BodySetup.Get());
+			if (!Setup || BI->GetCollisionEnabled() == ECollisionEnabled::QueryOnly || BI->GetCollisionEnabled() == ECollisionEnabled::NoCollision) continue;
+			const FTransform BT = BI->GetUnrealWorldTransform();
+			for (const FKSphylElem& E : Setup->AggGeom.SphylElems)
+			{
+				const FTransform ET = E.GetTransform() * BT;
+				MinGap = FMath::Min(MinGap, float(ET.GetLocation().Z - FZ - E.Radius - FMath::Abs(ET.GetRotation().GetAxisZ().Z) * E.Length * 0.5f));
+			}
+		}
+		// Frente del pecho: el eje local de j_spine4 que en la pose de referencia apunta a +X (adelante) del componente.
+		const FReferenceSkeleton& R = Asset->GetRefSkeleton();
+		const int32 S4 = R.FindBoneIndex(TEXT("j_spine4"));
+		float FrontZ = 0.f, RefBackX = 0.f;
+		if (S4 != INDEX_NONE)
+		{
+			FTransform RefCS = R.GetRefBonePose()[S4];
+			for (int32 P = R.GetParentIndex(S4); P != INDEX_NONE; P = R.GetParentIndex(P)) RefCS = RefCS * R.GetRefBonePose()[P];
+			const FVector LocalFwd = RefCS.InverseTransformVectorNoScale(FVector::ForwardVector);
+			FrontZ = Mesh->GetBoneQuaternion(TEXT("j_spine4")).RotateVector(LocalFwd).Z;
+			RefBackX = RefCS.GetLocation().X;
+		}
+		const float Chest = Mesh->GetBoneLocation(TEXT("j_spine4")).Z - FZ;
+		UE_LOG(LogKeeper, Display, TEXT("[RAGDOLL] %s t=%.2f cadera %.1f pecho %.1f cabeza %.1f | hueco min %.1f | %s (frente z %.2f) | j_spine4 ref x %.1f | vmax %.0f"), Who, Time,
+			Hip.Z - FZ, Chest, Mesh->GetBoneLocation(TEXT("j_head")).Z - FZ, MinGap, FrontZ > 0.5f ? TEXT("boca arriba") : (FrontZ < -0.5f ? TEXT("boca abajo") : TEXT("de costado")),
+			FrontZ, RefBackX, MaxV);
+	}
+
 	void Start(USkeletalMeshComponent* Mesh, const FMW19RagdollTracker* Tracker, const FVector& ShotDir, const FVector& HitPoint, FName HitBone)
 	{
 		if (!Mesh) return;

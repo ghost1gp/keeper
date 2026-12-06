@@ -31,4 +31,7 @@ namespace MW19Ragdoll
 	float GetDeathAnimTime(float ClipLength);
 	// Vuelve a animado (el dummy al levantarse).
 	void Stop(USkeletalMeshComponent* Mesh);
+	// [RAGDOLL] asentamiento: alturas sobre el piso (traza bajo la cadera) de cadera, pecho (j_spine4) y cabeza, el hueco entre el
+	// cuerpo físico más bajo y el piso, si quedó boca arriba y la velocidad máxima de los cuerpos.
+	void LogSettle(const USkeletalMeshComponent* Mesh, float Time, const TCHAR* Who);
 }

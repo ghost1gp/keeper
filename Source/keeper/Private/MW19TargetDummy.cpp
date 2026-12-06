@@ -114,16 +114,11 @@ void AMW19TargetDummy::Tick(float DeltaSeconds)
 		}
 	}
 	// cg_ragdollLog 1: altura de la cadera y velocidad máxima de los cuerpos cada 0,1 s durante 2 s (peso de la caída).
-	if (bRagdolling && CVarRagdollLog.GetValueOnGameThread() != 0 && RagdollLogCount < 20 && (RagdollLogTimer += DeltaSeconds) >= 0.1f)
+	if (bRagdolling && CVarRagdollLog.GetValueOnGameThread() != 0 && RagdollLogCount < 16 && (RagdollLogTimer += DeltaSeconds) >= 0.25f)
 	{
 		RagdollLogTimer = 0.f;
 		++RagdollLogCount;
-		float MaxV = 0.f;
-		for (const FBodyInstance* BI : Body->Bodies) { if (BI) MaxV = FMath::Max(MaxV, (float)BI->GetUnrealWorldVelocity().Size()); }
-		const FVector Hip = Body->GetBoneLocation(TEXT("j_mainroot"));
-		const FVector Hd = Body->GetBoneLocation(TEXT("j_head"));
-		UE_LOG(LogKeeper, Display, TEXT("[RAGDOLL] t=%.1f cadera z=%.1f cabeza z=%.1f (sobre el piso del dummy) vmax=%.0f"), RagdollLogCount * 0.1f,
-			Hip.Z - GetActorLocation().Z, Hd.Z - GetActorLocation().Z, MaxV);
+		MW19Ragdoll::LogSettle(Body, RagdollLogCount * 0.25f, *GetName());
 	}
 	TimeSinceHit += DeltaSeconds;
 	if ((bDown && TimeSinceHit > DownTime) || (!bDown && Health < MaxHealth && TimeSinceHit > ResetDelay))

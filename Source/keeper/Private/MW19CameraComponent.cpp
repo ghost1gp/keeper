@@ -14,9 +14,23 @@ static float FeelOvCam(const TAutoConsoleVariable<float>& C, float StatValue)
 	return V >= 0.f ? V : StatValue;
 }
 
+// Tope del FOV del mundo (slider de MW19: 60-120). Vale para cg_fov, cg_fovScale y el extra del sprint.
+static constexpr float GMW19MinFov = 60.f;
+static constexpr float GMW19MaxFov = 120.f;
+
 static TAutoConsoleVariable<float> CVarCgFov(
 	TEXT("cg_fov"), 80.f,
-	TEXT("FOV horizontal del mundo (como el slider de MW19: 60-120, default 80). Medido a 16:9."),
+	TEXT("FOV horizontal del mundo (como el slider de MW19: 60-120, default 80). Medido a 16:9. Más de 120 se recorta a 120."),
+	FConsoleVariableDelegate::CreateLambda([](IConsoleVariable* V)
+	{
+		// El valor guardado también queda recortado: `cg_fov 150` deja 120 (lo que se lee en consola es lo que se usa).
+		const float Clamped = FMath::Clamp(V->GetFloat(), GMW19MinFov, GMW19MaxFov);
+		if (!FMath::IsNearlyEqual(Clamped, V->GetFloat()))
+		{
+			// Misma prioridad con la que se seteó (consola, ini...): con una menor el motor ignora el Set.
+			V->Set(Clamped, (EConsoleVariableFlags)(V->GetFlags() & ECVF_SetByMask));
+		}
+	}),
 	ECVF_Default);
 
 static TAutoConsoleVariable<float> CVarCgFovScale(
@@ -42,8 +56,8 @@ static float FovFromTanHalf(float T) { return FMath::RadiansToDegrees(2.f * FMat
 
 float UMW19CameraComponent::GetCgFovEffective()
 {
-	const float Fov = FMath::Clamp(CVarCgFov.GetValueOnGameThread(), 60.f, 120.f);
-	return FMath::Clamp(Fov * CVarCgFovScale.GetValueOnGameThread(), 1.f, 170.f);
+	const float Fov = FMath::Clamp(CVarCgFov.GetValueOnGameThread(), GMW19MinFov, GMW19MaxFov);
+	return FMath::Clamp(Fov * CVarCgFovScale.GetValueOnGameThread(), 1.f, GMW19MaxFov);
 }
 
 float UMW19CameraComponent::ToCurrentAspect(float ReferenceHorizontalFOV) const
@@ -173,7 +187,7 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	// Kick de FOV por velocidad, solo aplica cuando no se está apuntando
 	const float SprintRatio = FMath::Clamp((Speed - WalkSpeed) / FMath::Max(WalkSpeed, 1.f), 0.f, 1.f);
 	const float CgFov = GetCgFovEffective();
-	const float HipFOV = CgFov + SprintRatio * SprintFOVAdd;
+	const float HipFOV = FMath::Min(CgFov + SprintRatio * SprintFOVAdd, GMW19MaxFov);
 
 	// ADS: FOV "Independent" del arma (o el default). En "Affected" mantiene el mismo aumento
 	// relativo a cg_fov 80 (el default de MW19), así que con más cg_fov el ADS también se abre.

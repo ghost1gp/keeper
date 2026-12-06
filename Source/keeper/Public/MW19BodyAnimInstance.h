@@ -12,6 +12,10 @@
 //      fundido de entrada/salida.
 //   4. Pitch de la mira repartido en la columna y el cuello.
 // Búsqueda de clips por prioridad: wm_ (world model) -> iw9_mp_ -> iw8 (sdr_mp_ / mp_) -> vm_ del arma (solo dedos).
+//   1c. Slide: sdr_mp_strafe_slide_{7,8,9} (pierna de adelante estirada) mientras dura el deslizamiento.
+//   1d. Giro en el sitio (quieto en el piso): los pies quedan anclados en el mundo mientras la cámara gira; la pelvis y la
+//       columna absorben la diferencia (IK de dos huesos en las piernas para que las plantas no patinen). Pasado el umbral
+//       (cg_turnThreshold) se reproduce el clip de giro (iw9_ -> iw8_ -> sdr_mp_*_turn_{l,r}_90), que lleva los pies.
 //   5. Muerte: clip según postura, zona del impacto y dirección del tiro (sdr_mp_exposed_*_death*, sdr_mp_strafe_jog_*_death*,
 //      sdr_mp_death_inair_*), sobre todo el cuerpo y con el avance de tag_origin. El dueño pasa a ragdoll al rato (MW19Ragdoll).
 // Malla del cuerpo en primera persona: otra instancia con SetPoseSource copia la pose (sin el pitch de la mira) y arquea hacia
@@ -26,6 +30,9 @@
 
 class UAnimSequence;
 class AMW19Character;
+class UWeaponAnimSet;
+struct FMW19AnimTriplet;
+class USkeleton;
 
 // Acción de tercera persona (lo que se replica a los demás jugadores).
 UENUM(BlueprintType)
@@ -63,11 +70,16 @@ struct FMW19TPAnimState
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") bool bSprinting = false;
 	// Agachado (también deslizando) o cuerpo a tierra. El salto no va acá: los demás lo ven por el modo de movimiento replicado.
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") EMW19TPStance Stance = EMW19TPStance::Stand;
+	// Deslizándose (Stance queda en Crouch): el cuerpo usa el clip de slide con la pierna de adelante estirada.
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") bool bSliding = false;
+	// Dirección del input de movimiento respecto del actor: 0 = sin input, 1..64 = ángulo en pasos de 5,625°. Los demás no tienen
+	// la aceleración del CharacterMovement (solo la velocidad, que al invertir la marcha pasa por cero).
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") uint8 InputDir = 0;
 
 	bool operator==(const FMW19TPAnimState& O) const
 	{
 		return Action == O.Action && ActionSeq == O.ActionSeq && FireCount == O.FireCount && bAiming == O.bAiming && bSprinting == O.bSprinting
-			&& Stance == O.Stance;
+			&& Stance == O.Stance && bSliding == O.bSliding && InputDir == O.InputDir;
 	}
 	bool operator!=(const FMW19TPAnimState& O) const { return !(*this == O); }
 };
@@ -167,6 +179,14 @@ public:
 	// Diagnóstico para el log ([TPANIM]).
 	FString DescribeState() const;
 
+	// Giro en el sitio: grados entre donde mira el actor y donde apuntan los pies (+ = el actor está girado a la derecha).
+	float GetTurnOffset() const { return TurnOffset; }
+	// Clip de giro en curso ("" si no hay) y lo que lleva reproducido (0-1).
+	FString GetTurnClipName() const { return Turn && Turn->Clip ? Turn->Clip->Name : FString(); }
+	// Mitad de arriba manejada por los clips vm_ del arma: clip base / acción en curso y el error de las manos (cm) del último cuadro.
+	FString DescribeVM() const;
+	bool IsUpperFromVM() const { return VMSet != nullptr && VMW > 0.f; }
+
 protected:
 	virtual void NativeInitializeAnimation() override;
 	virtual void NativeUpdateAnimation(float DeltaSeconds) override;
@@ -190,7 +210,7 @@ private:
 	const FMW19BakedClip* FindAction(const FString& Suffix, const FString& WeaponKey);
 	const FMW19BakedClip* BakeSequence(UAnimSequence* Seq, bool bAdditive);
 	const TArray<int32>& GetBoneMap(const FMW19BakedClip* Clip);
-	void ApplyClip(const FMW19BakedClip* Clip, float Time, float Weight, bool bFingersOnly = false, bool bUpperOnly = false);
+	void ApplyClip(const FMW19BakedClip* Clip, float Time, float Weight, bool bFingersOnly = false, bool bUpperOnly = false, bool bLowerOnly = false);
 	void ApplyAdditive(const FMW19BakedClip* Clip, float Weight, float Time = 0.f);
 	void ApplyPitch(float PitchDeg);
 	FQuat GetComponentRotation(int32 Bone) const;
@@ -221,6 +241,123 @@ private:
 	void ApplyStance(FStanceSet& Set, float Dt, float SprintW, bool bAdvancePhase);
 	// Clip por dirección (numpad) con candidatos en orden de prioridad (iw9 -> iw8 -> sdr).
 	const FMW19BakedClip* FindDirClip(const TArray<FString>& Prefixes, int32 Numpad);
+
+	// --- Giro en el sitio ---
+	struct FTurnClip
+	{
+		const FMW19BakedClip* Clip = nullptr;
+		TArray<float> TotalYaw;   // giro del cuerpo desde el cuadro 0 (tag_origin + j_mainroot), grados, + = derecha
+		TArray<float> MainYaw;    // la parte de j_mainroot (la que se aplica con el clip y hay que neutralizar)
+		float Total = 0.f;
+		float Sample(const TArray<float>& Y, float Time) const;
+	};
+	void InitTurnClips();
+	void MeasureTurnClip(FTurnClip& T) const;
+	// Estado del giro: ángulo de los pies, umbral, clip. bCanTurn = quieto en el piso (de pie o agachado).
+	void UpdateTurnInPlace(float Dt, bool bCanTurn, float ActorYaw, int32 StanceIndex);
+	// Capa del clip de giro sobre la mitad de abajo (con su giro de j_mainroot neutralizado: el giro lo pone TurnOffset).
+	void ApplyTurnClip();
+	// Rotación de los pies al ángulo anclado, pelvis y columna de vuelta hacia la cámara, IK de las piernas.
+	void ApplyFootLock();
+	void TwistBone(int32 Bone, const FVector& UpCS, float Deg);
+	// Objetivos del IK de piernas (espacio de componente): tobillo, rodilla y hacia dónde apunta cada pie (le, ri).
+	struct FLegTargets
+	{
+		FTransform Ankle[2];
+		FVector Knee[2] = { FVector::ZeroVector, FVector::ZeroVector };
+		FVector Fwd[2] = { FVector::ForwardVector, FVector::ForwardVector };
+	};
+	void CaptureLegTargets(FLegTargets& T) const;
+	void SolveLegIK(const FLegTargets& T, float Weight);
+	FTurnClip TurnClips[2][2];        // [de pie / agachado][izquierda / derecha]
+	const FTurnClip* Turn = nullptr;
+	float TurnTime = 0.f;
+	float TurnW = 0.f;
+	float TurnStartFeetYaw = 0.f;
+	float TurnAmount = 0.f;
+	bool bTurnEnding = false;
+	float FeetYaw = 0.f;
+	bool bFeetYawInit = false;
+	float TurnOffset = 0.f;
+	float LockW = 0.f;
+	FVector TurnPivotCS = FVector::ZeroVector;
+	int32 MainRootBone = INDEX_NONE;
+	int32 SpineTwistBones[3] = { INDEX_NONE, INDEX_NONE, INDEX_NONE };
+	int32 LegBones[2][4] = { { INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE }, { INDEX_NONE, INDEX_NONE, INDEX_NONE, INDEX_NONE } }; // cadera, rodilla, tobillo, bola
+	float TurnLogTimer = 0.f;
+
+	// --- Mitad de arriba desde el viewmodel (j_spine4 para arriba) ---
+	// Las mismas animaciones vm_ del arma equipada (idle, ADS, sprint, disparo, recarga, inspect, subir/bajar) se evalúan sobre el
+	// esqueleto del viewmodel (espacio de la cámara), se llevan al cuerpo poniendo la cámara del viewmodel en la cabeza del cuerpo
+	// con la rotación de la mira, y de ahí salen el j_gun del cuerpo (donde va el arma TP), las clavículas, las muñecas (IK de dos
+	// huesos hombro-codo-muñeca, con el codo del viewmodel como polo) y los dedos. La mano izquierda va por IK al tag_ik_loc_le
+	// del guardamanos del arma TP (como en primera persona). La cadera y las piernas siguen con la locomoción TP compartida.
+	struct FVMRig
+	{
+		const UObject* Skel = nullptr;   // malla de brazos (o esqueleto) de la que salen la jerarquía y la referencia
+		TArray<FName> Names;
+		TArray<int32> Parents;
+		TArray<FTransform> Ref;
+		int32 Gun = INDEX_NONE, Wrist[2] = { INDEX_NONE, INDEX_NONE }, Elbow[2] = { INDEX_NONE, INDEX_NONE }, Clav[2] = { INDEX_NONE, INDEX_NONE }, Shoulder[2] = { INDEX_NONE, INDEX_NONE };
+		int32 TagLeft = INDEX_NONE;
+		int32 Spine4 = INDEX_NONE;
+		int32 Cam = INDEX_NONE;
+		TArray<int32> BodyToVM; // por hueso del cuerpo: dedo del viewmodel con el mismo nombre (o -1)
+	};
+	bool SetupVM(const UWeaponAnimSet* Set);
+	const FMW19BakedClip* GetVMClip(UAnimSequence* Seq);
+	// Muestrea un triplete vm_ (Base + PoseL + PoseR, sumados como en el ABP de los brazos con el nodo MDA en modo Add) y lo pasa
+	// de delta a pose local como el nodo RefPoseConvert: traslación = referencia + delta; rotación = la del clip salvo que sea la
+	// identidad (= sin animar: queda la de referencia). Lo mezcla con Weight sobre VMLocal.
+	void SampleVM(const FMW19AnimTriplet* Trip, float Time, float Weight, bool bLoop);
+	const TArray<int32>& GetVMBoneMap(const FMW19BakedClip* Clip);
+	void StartVMAction(EMW19TPAction NewAction);
+	void StartVMFire(bool bADS);
+	void ApplyUpperFromVM(const FMW19TPAnimState& S, float Dt, float Weight);
+	FVMRig VM;
+	const UWeaponAnimSet* VMSet = nullptr;
+	const UWeaponAnimSet* VMSetTried = nullptr;
+	TMap<const FMW19BakedClip*, TArray<int32>> VMBoneMaps;
+	TArray<FTransform> VMLocal, VMCS;
+	const FMW19AnimTriplet* VMBase[3] = {};   // idle, ADS idle, sprint
+	const FMW19AnimTriplet* VMActionTrip = nullptr;
+	const FMW19AnimTriplet* VMFireTrip = nullptr;
+	TArray<FVector> VMDLoc;
+	TArray<FQuat> VMDRot;
+	TArray<uint8> VMTouched;
+	TArray<FTransform> VMSample;
+	float VMBaseTime[3] = { 0.f, 0.f, 0.f };
+	FLayer VMAction;
+	EMW19TPAction VMActionKind = EMW19TPAction::None;
+	FLayer VMFire;
+	float VMLeftIKW = 1.f;
+	float VMW = 0.f;
+	int32 BodyGun = INDEX_NONE, BodyHead = INDEX_NONE;
+	// Medidas del último cuadro (cg_tpVMLog): distancia muñeca-objetivo (cm) de cada lado, tag de la mano izquierda contra el
+	// tag_ik_loc_le del arma (cm) y desvío del cañón contra la mira (grados).
+	float VMWristErr[2] = { 0.f, 0.f };
+	// Giro del antebrazo: diferencia (°) entre la rotación muñeca-respecto-del-codo del cuerpo y la del viewmodel, y lo mismo
+	// para el codo respecto del hombro. Si el roll del codo no es el del viewmodel, los twist del antebrazo retuercen la malla.
+	float VMForearmErr[2] = { 0.f, 0.f };
+	float VMUpperArmErr[2] = { 0.f, 0.f };
+	// Giro puro (twist) del antebrazo respecto del viewmodel, y diferencia de la muñeca izquierda contra la del viewmodel (°).
+	float VMForearmTwist[2] = { 0.f, 0.f };
+	float VMLeftWristRotErr = 0.f;
+	float VMLeftTagErr = 0.f;
+	float VMGunAimErr = 0.f;
+	float VMLogTimer = 0.f;
+	void LogFeet(float Dt);
+	void ApplyFootFloor(float Dt, bool bSkip, float Speed);
+	float FootFloorOffset = 0.f;
+	float FootFloorLow = 0.f;
+	bool bFootFloorInit = false;
+	float FeetLogTimer = 0.f;
+
+	// Slide (7 / 8 / 9 = adelante-izquierda / adelante / adelante-derecha).
+	const FMW19BakedClip* SlideClips[3] = {};
+	float SlideW = 0.f;
+	float SlideTime = 0.f;
+	int32 SlideDir = 1;
 
 	UPROPERTY(Transient)
 	TObjectPtr<AMW19Character> Character;
@@ -253,6 +390,14 @@ private:
 	TWeakObjectPtr<UMW19BodyAnimInstance> PoseSource;
 	// Arco de primera persona: índices resueltos al inicializar.
 	int32 ArchSpineUpper = INDEX_NONE;
+	int32 ArchSpineLower = INDEX_NONE;
+	// Primera persona: giro (yaw) del pecho respecto de la cámara antes y después del tope, y giro de piernas recortado (pruebas).
+	float FPChestYawIn = 0.f, FPChestYawOut = 0.f, FPTurnIn = 0.f, FPTurnOut = 0.f, FPPelvisYawIn = 0.f, FPPelvisYawOut = 0.f;
+public:
+	void GetFPYawStats(float& ChestIn, float& ChestOut, float& TurnIn, float& TurnOut) const { ChestIn = FPChestYawIn; ChestOut = FPChestYawOut; TurnIn = FPTurnIn; TurnOut = FPTurnOut; }
+	void GetFPPelvisYaw(float& In, float& Out) const { In = FPPelvisYawIn; Out = FPPelvisYawOut; }
+	FVector2D FPHipSideInOut = FVector2D::ZeroVector;
+private:
 	int32 ArchSpine4 = INDEX_NONE;
 	int32 ArchNeck = INDEX_NONE;
 	TArray<int32> ArchHelpers;               // j_proc_spineupperlift y compañía si no cuelgan de j_spine4
@@ -264,6 +409,13 @@ private:
 	float SmoothedSpeed = 0.f;
 	float SmoothedPitch = 0.f;
 	FVector SmoothedDir = FVector::ForwardVector;
+	// Después de invertir la marcha con input, el andar se sostiene este tiempo mientras la física vuelve a acelerar.
+	float DirHoldTimer = 0.f;
+	float CrawlVMW = 1.f;          // peso del tren superior del viewmodel (0 = arrastre cuerpo a tierra)
+	float VMSpineDeg = 0.f;        // giro del torso del viewmodel que toma la columna
+	float TPChestYawIn = 0.f, TPChestYawOut = 0.f;
+	float BoneYawCS(int32 Bone, const FVector& FwdCS) const;
+	void ClampChestYaw(const FVector& FwdCS, float Max);
 
 	FLayer Action;
 	FLayer Death;

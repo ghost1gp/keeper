@@ -22,6 +22,7 @@
 #include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
 #include "Camera/CameraActor.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Camera/CameraComponent.h"
 #include "GameFramework/GameModeBase.h"
 #include "MW19Ragdoll.h"
@@ -67,6 +68,12 @@ static float FeelOv(const TAutoConsoleVariable<float>& C, float StatValue)
 // En IW, para rifles, estas animaciones genéricas solo mueven tag_ads (el viewmodel entero) y tag_camera (la cámara);
 // los datos salen de los .seanim con Scripts/anim/seanim_to_inl.ps1. Video de referencia: jump-crouch-prone-to-implement.mp4.
 #include "MW19StanceAnimData.inl"
+static TAutoConsoleVariable<float> CVarSlidePitchCenterTime(TEXT("cg_slidePitchCenterTime"), 0.28f,
+	TEXT("Segundos del comienzo del slide en que el pitch de la cámara se lleva suave al horizonte (0 = apagado). El mouse sigue sumando encima."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlidePitchCenterMin(TEXT("cg_slidePitchCenterMin"), 5.f,
+	TEXT("Grados de inclinación (arriba o abajo) a partir de los que el slide centra el pitch."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlidePitchCenterTarget(TEXT("cg_slidePitchCenterTarget"), -8.f,
+	TEXT("Pitch al que lleva el centrado del slide (0 = horizonte; -8 = apenas abajo, deja ver la pierna estirada al pie de la pantalla)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStanceAnim(TEXT("cg_stanceAnim"), 1.f, TEXT("Escala de las animaciones de postura de IW (tirarse, arrastrarse). 0 = apagadas."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStanceAdsSign(TEXT("cg_stanceAdsSign"), 1.f, TEXT("Signo del desplazamiento de tag_ads sobre el arma: 1 = el arma sigue a tag_ads (coincide con el video), -1 = al revés."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarCrawlLoopMode(TEXT("cg_crawlLoopMode"), 1, TEXT("Arrastre: 1 = el loop se suma encima del final de crawl_in (coincide con el video), 0 = el loop reemplaza la pose (el arma se va de pantalla)."), ECVF_Default);
@@ -401,6 +408,7 @@ void AMW19Character::BeginPlay()
 			HeadMesh->SetSkeletalMeshAsset(DefaultHeadMesh.LoadSynchronous());
 		}
 		HeadMesh->SetLeaderPoseComponent(GetMesh());
+		CheckHeadAnchor(TEXT("BeginPlay"), true);
 		const bool bShadow = CVarOwnerBodyShadow.GetValueOnGameThread() != 0;
 		// Sin la sombra del cuerpo, la de la cabeza sola flotaría: las dos van juntas.
 		GetMesh()->bCastHiddenShadow = bShadow || GetMesh()->bCastHiddenShadow;
@@ -624,8 +632,11 @@ static TAutoConsoleVariable<float> CVarSlideFireTime(TEXT("cg_slideFireTime"), 1
 // separa el j_gun del arma del j_gun de los brazos, las muñecas en el espacio del arma y el desvío procedural del viewmodel.
 static TAutoConsoleVariable<int32> CVarGripLog(TEXT("cg_gripLog"), 0, TEXT("Pruebas: [GRIPLOG] por cuadro (arma contra j_gun de los brazos, muñecas, capas procedurales)."), ECVF_Default);
 
+static void MaybeLogHeadAlive(AMW19Character* C, float Dt);
+
 void AMW19Character::Tick(float DeltaTime)
 {
+	MaybeLogHeadAlive(this, DeltaTime);
 	if (CVarGripLog.GetValueOnGameThread() != 0 && CurrentWeapon && CurrentWeapon->ReceiverMeshComp && FirstPersonArmsMesh
 		&& FirstPersonArmsMesh->GetBoneIndex(TEXT("j_gun")) != INDEX_NONE && CurrentWeapon->ReceiverMeshComp->GetBoneIndex(CurrentWeapon->GripAlignBoneName) != INDEX_NONE)
 	{
@@ -725,6 +736,7 @@ void AMW19Character::Tick(float DeltaTime)
 				WeaponComponent->NotifyActionEnded(EWeaponActionToFire::Slide);
 			}
 			PreviousMovementStateRaw = static_cast<uint8>(State);
+			TickSlidePitchCenter(DeltaTime, bSliding, bWasSliding);
 
 			const float WalkRef = FMath::Max(Move->WalkSpeed * Move->GetWeaponSpeedMultiplier(), 1.f);
 			const float MoveAlpha = Move->Velocity.Size2D() / WalkRef;
@@ -868,6 +880,7 @@ void AMW19Character::Tick(float DeltaTime)
 	// Bajamos (o subimos de vuelta) el Camera Boom según si estamos tumbados — SIN esto, la
 	// cámara se queda a la altura de "de pie" aunque el cuerpo esté acostado en el piso, que
 	// es justo el "prone muy alto" que se veía.
+	UpdateProneViewPitch(DeltaTime);
 	if (CameraBoom)
 	{
 		if (UMW19MovementComponent* Move = GetMW19Movement())
@@ -3404,6 +3417,13 @@ void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
 
 void AMW19Character::UpdateThirdPersonWeapon()
 {
+	if (bDead)
+	{
+		// Muerto: el arma está en el piso (pickup), no en las manos.
+		if (ThirdPersonWeapon) ThirdPersonWeapon->Destroy();
+		ThirdPersonWeapon = nullptr;
+		return;
+	}
 	USkeletalMeshComponent* Body = GetMesh();
 	UWeaponReceiverDataAsset* Weapon = WeaponSlots.IsValidIndex(ActiveWeaponSlot) ? WeaponSlots[ActiveWeaponSlot].Weapon.Get() : nullptr;
 	FName Socket = NAME_None;
@@ -3755,6 +3775,40 @@ AMW19WeaponPickup* AMW19Character::SpawnDroppedWeapon(UWeaponReceiverDataAsset* 
 		}
 		DroppedWeaponsQueue.RemoveAt(0);
 	}
+	return P;
+}
+
+AMW19WeaponPickup* AMW19Character::DropWeaponOnDeath(const FVector& ShotDir)
+{
+	if (!HasAuthority() || !WeaponSlots.IsValidIndex(ActiveWeaponSlot)) return nullptr;
+	FMW19WeaponSlot& Held = WeaponSlots[ActiveWeaponSlot];
+	if (!Held.HasWeapon()) return nullptr;
+	// Munición: la del componente si esta máquina la lleva (bot / jugador del servidor); si no, la última replicada del slot.
+	int32 Mag = Held.AmmoInMagazine, Reserve = Held.ReserveAmmo;
+	if (WeaponComponent && OwnsAmmoState())
+	{
+		Mag = WeaponComponent->GetAmmoInMagazine();
+		Reserve = WeaponComponent->GetReserveAmmo();
+	}
+	AMW19WeaponPickup* P = SpawnDroppedWeapon(Held.Weapon, Mag, Reserve); // -1 = lleno / reserva inicial (como en el slot)
+	if (P)
+	{
+		// Sale de donde estaba el arma en las manos (si hay arma TP), con la inercia del cuerpo y un empujón en la dirección del tiro.
+		if (ThirdPersonWeapon)
+		{
+			FBox B(ForceInit);
+			for (const USkeletalMeshComponent* C : ThirdPersonWeapon->GetAllMeshComponents()) { if (C) B += C->Bounds.GetBox(); }
+			const FVector At = B.IsValid ? B.GetCenter() : ThirdPersonWeapon->GetActorLocation();
+			P->SetActorLocationAndRotation(At, FRotator(0.f, ThirdPersonWeapon->GetActorRotation().Yaw + 90.f, 0.f), false, nullptr, ETeleportType::TeleportPhysics);
+		}
+		if (P->CollisionBox && P->CollisionBox->IsSimulatingPhysics())
+		{
+			P->CollisionBox->SetPhysicsLinearVelocity(GetVelocity() + ShotDir.GetSafeNormal() * 120.f + FVector(0.f, 0.f, 60.f));
+		}
+		UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s suelta %s (balas %d + %d) en %s"), *GetName(), *Held.Weapon->WeaponName.ToString(), Mag, Reserve, *P->GetActorLocation().ToCompactString());
+	}
+	// El slot queda vacío (el cuerpo ya no la tiene; nadie la puede duplicar).
+	Held = FMW19WeaponSlot();
 	return P;
 }
 
@@ -4986,6 +5040,11 @@ void AMW19Character::UpdateTPAnimState(float DeltaTime)
 	TPAnimState.Stance = Move && Move->GetMovementState() == EMW19MovementState::Prone ? EMW19TPStance::Prone
 		: (Move && (Move->IsCrouching() || Move->GetMovementState() == EMW19MovementState::Sliding)) ? EMW19TPStance::Crouch
 		: EMW19TPStance::Stand;
+	TPAnimState.bSliding = Move && Move->GetMovementState() == EMW19MovementState::Sliding;
+	{
+		const FVector A = Move ? GetActorTransform().InverseTransformVectorNoScale(Move->GetCurrentAcceleration()) : FVector::ZeroVector;
+		TPAnimState.InputDir = A.Size2D() < 1.f ? 0 : uint8(1 + (FMath::RoundToInt(FMath::Fmod(FMath::RadiansToDegrees(FMath::Atan2(A.Y, A.X)) + 360.f, 360.f) / 5.625f) % 64));
+	}
 	if (const UMW19WeaponAnimInstance* A = GetArmsAnimInstance())
 	{
 		const uint8 Cur = (uint8)A->CurrentAction;
@@ -5036,6 +5095,58 @@ static TAutoConsoleVariable<int32> CVarFPBody(TEXT("cg_fpBody"), 1,
 static TAutoConsoleVariable<int32> CVarFPBodyLog(TEXT("cg_fpBodyLog"), 0,
 	TEXT("1 = [FPBODY] cada 0,5 s con la altura de los pies sobre la base de la cápsula."), ECVF_Default);
 static float FPBodyLogTimer = 0.f;
+// cg_debugCam (al final del archivo): cámara de depuración; con "follow" se reubica cada cuadro en UpdateFPBody.
+static TWeakObjectPtr<ACameraActor> GDebugCam;
+static FVector GDebugCamParams = FVector::ZeroVector; // distancia, ángulo, altura
+static bool bGDebugCamFollow = false;
+static bool GDebugCamHideFP = false;
+static float GDebugCamYaw = 0.f;
+static void PlaceDebugCam(const AActor* Target)
+{
+	if (!GDebugCam.IsValid() || !Target) return;
+	const FRotator Yaw(0.f, GDebugCamYaw + 180.f + GDebugCamParams.Y, 0.f);
+	const FVector Focus = Target->GetActorLocation() + FVector(0.f, 0.f, GDebugCamParams.Z - 30.f);
+	const FVector Pos = Target->GetActorLocation() + Yaw.Vector() * GDebugCamParams.X + FVector(0.f, 0.f, GDebugCamParams.Z);
+	GDebugCam->SetActorLocationAndRotation(Pos, (Focus - Pos).Rotation());
+}
+static TAutoConsoleVariable<int32> CVarDrawGun(TEXT("cg_drawGun"), 1,
+	TEXT("0 = oculta los brazos y el arma de primera persona (para revisar el cuerpo en primera persona)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideFPBodyForward(TEXT("cg_slideFPBodyForward"), 45.f,
+	TEXT("Cm que la malla del cuerpo en primera persona se corre hacia adelante durante el slide (para ver la pierna estirada)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideFPBodyYaw(TEXT("cg_slideFPBodyYaw"), -24.f,
+	TEXT("Grados que gira la malla del cuerpo en primera persona durante el slide (negativo = a la izquierda): la pierna estirada entra en diagonal por abajo a la izquierda, al costado del arma del gesto de slide."), ECVF_Default);
+
+static TAutoConsoleVariable<float> CVarSlideFPArch(TEXT("cg_slideFPArch"), 25.f,
+	TEXT("Grados de arco hacia atrás extra en j_spinelower del cuerpo en primera persona durante el slide (el clip echa el torso adelante y con el corrimiento el pecho cruzaba la cámara)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarPronePitchMin(TEXT("cg_pronePitchMin"), -20.f,
+	TEXT("Cuerpo a tierra: pitch mínimo de la cámara (grados, hacia abajo)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarPronePitchMax(TEXT("cg_pronePitchMax"), 35.f,
+	TEXT("Cuerpo a tierra: pitch máximo de la cámara (grados, hacia arriba)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarPronePitchBlend(TEXT("cg_pronePitchBlend"), 0.4f,
+	TEXT("Segundos en que los topes de pitch pasan de los de pie a los de cuerpo a tierra (y vuelven): la mira se acomoda sola, sin salto."), ECVF_Default);
+
+// Cuerpo a tierra la cámara no puede mirar más de 20° abajo ni 35° arriba (como en MW). Los topes del PlayerCameraManager se
+// mueven de a poco: si al tirarse se mira al piso, el tope sube y empuja la mira (UpdateRotation recorta la control rotation
+// cada cuadro) en lugar de saltar.
+void AMW19Character::UpdateProneViewPitch(float DeltaTime)
+{
+	if (!IsLocallyControlled()) return;
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	APlayerCameraManager* PCM = PC ? PC->PlayerCameraManager.Get() : nullptr;
+	if (!PCM) return;
+	if (!bViewPitchDefaultsSaved)
+	{
+		DefaultViewPitchMin = PCM->ViewPitchMin;
+		DefaultViewPitchMax = PCM->ViewPitchMax;
+		bViewPitchDefaultsSaved = true;
+	}
+	const UMW19MovementComponent* Move = GetMW19Movement();
+	const bool bProne = Move && Move->IsProne() && !bDead;
+	PronePitchAlpha = FMath::FInterpConstantTo(PronePitchAlpha, bProne ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(CVarPronePitchBlend.GetValueOnGameThread(), 0.01f));
+	const float A = FMath::SmoothStep(0.f, 1.f, PronePitchAlpha);
+	PCM->ViewPitchMin = FMath::Lerp(DefaultViewPitchMin, CVarPronePitchMin.GetValueOnGameThread(), A);
+	PCM->ViewPitchMax = FMath::Lerp(DefaultViewPitchMax, CVarPronePitchMax.GetValueOnGameThread(), A);
+}
 
 // Cuerpo a tierra el torso queda horizontal debajo de la cámara: el arco lo metería en cuadro y las piernas quedan detrás (no
 // se ven), así que la malla de primera persona se apaga (también mientras la cápsula baja o sube de cuerpo a tierra).
@@ -5053,7 +5164,7 @@ void AMW19Character::UpdateFPBody()
 		return;
 	}
 	UMW19BodyAnimInstance* Source = Cast<UMW19BodyAnimInstance>(GetMesh()->GetAnimInstance());
-	const bool bWant = CVarFPBody.GetValueOnGameThread() != 0 && IsLocallyControlled() && GetNetMode() != NM_DedicatedServer
+	const bool bWant = !GDebugCamHideFP && CVarFPBody.GetValueOnGameThread() != 0 && IsLocallyControlled() && GetNetMode() != NM_DedicatedServer
 		&& Source && GetMesh()->GetSkeletalMeshAsset() && !bDead && !IsFPBodyProne();
 	if (bWant && !bFPBodyLinked)
 	{
@@ -5084,8 +5195,26 @@ void AMW19Character::UpdateFPBody()
 		FPBodyMesh->SetVisibility(bWant);
 		FPBodyMesh->SetComponentTickEnabled(bWant);
 	}
+	// Slide: la malla de primera persona se corre hacia adelante para que la pierna estirada entre por abajo de la pantalla con
+	// la cámara al horizonte (con el corrimiento normal la punta del pie queda 8° por debajo del borde).
+	if (bFPBodyLinked)
+	{
+		const UMW19MovementComponent* Move = GetMW19Movement();
+		const bool bSlide = Move && Move->GetMovementState() == EMW19MovementState::Sliding;
+		FPBodySlideAlpha = FMath::FInterpConstantTo(FPBodySlideAlpha, bSlide ? 1.f : 0.f, GetWorld()->GetDeltaSeconds(), bSlide ? 1.f / 0.15f : 1.f / 0.3f);
+		const FVector Off = FPBodyOffset + FVector(CVarSlideFPBodyForward.GetValueOnGameThread() * FPBodySlideAlpha, 0.f, 0.f);
+		const FVector Rel = GetMesh()->GetComponentTransform().InverseTransformVectorNoScale(GetActorTransform().TransformVectorNoScale(Off));
+		if (!FPBodyMesh->GetRelativeLocation().Equals(Rel, 0.01f)) FPBodyMesh->SetRelativeLocation(Rel);
+		const FRotator Rot(0.f, CVarSlideFPBodyYaw.GetValueOnGameThread() * FPBodySlideAlpha, 0.f);
+		if (!FPBodyMesh->GetRelativeRotation().Equals(Rot, 0.01f)) FPBodyMesh->SetRelativeRotation(Rot);
+	}
+	if (bGDebugCamFollow && IsLocallyControlled()) PlaceDebugCam(this);
+	if (FirstPersonArmsMesh && IsLocallyControlled() && !bDead && FirstPersonArmsMesh->IsVisible() != (CVarDrawGun.GetValueOnGameThread() != 0))
+	{
+		FirstPersonArmsMesh->SetVisibility(CVarDrawGun.GetValueOnGameThread() != 0, true);
+	}
 	// cg_fpBodyLog 1: altura de los pies (j_ball / j_ankle) sobre la base de la cápsula, para ver que apoyen en todas las posturas.
-	if (CVarFPBodyLog.GetValueOnGameThread() != 0 && (FPBodyLogTimer += GetWorld()->GetDeltaSeconds()) >= 0.5f)
+	if (CVarFPBodyLog.GetValueOnGameThread() != 0 && (FPBodyLogTimer += GetWorld()->GetDeltaSeconds()) >= (CVarFPBodyLog.GetValueOnGameThread() > 1 ? 0.1f : 0.5f))
 	{
 		FPBodyLogTimer = 0.f;
 		const float Base = GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
@@ -5094,6 +5223,70 @@ void AMW19Character::UpdateFPBody()
 			GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), GetMesh()->GetRelativeLocation().Z,
 			M->GetBoneLocation(TEXT("j_ball_le")).Z - Base, M->GetBoneLocation(TEXT("j_ball_ri")).Z - Base,
 			M->GetBoneLocation(TEXT("j_ankle_le")).Z - Base, M->GetBoneLocation(TEXT("j_ankle_ri")).Z - Base);
+		// Dónde cae cada parte de las piernas en pantalla: grados por debajo del centro (positivo = abajo) contra el borde inferior.
+		if (FirstPersonCamera)
+		{
+			const FTransform Cam = FirstPersonCamera->GetComponentTransform();
+			const float HalfV = FMath::RadiansToDegrees(FMath::Atan(FMath::Tan(FMath::DegreesToRadians(FirstPersonCamera->FieldOfView * 0.5f)) / FMath::Max(FirstPersonCamera->AspectRatio, 0.1f)));
+			auto Down = [&](const TCHAR* Bone)
+			{
+				const FVector L = Cam.InverseTransformPosition(M->GetBoneLocation(Bone));
+				return L.X > 1.f ? FMath::RadiansToDegrees(FMath::Atan2(-L.Z, L.X)) : 999.f;
+			};
+			UE_LOG(LogKeeper, Display, TEXT("[FPBODY] pantalla (grados bajo el centro, borde %.1f): rodilla izq %.1f der %.1f | tobillo izq %.1f der %.1f | punta izq %.1f der %.1f | pitch %.1f cam z %.1f"),
+				HalfV, Down(TEXT("j_knee_le")), Down(TEXT("j_knee_ri")), Down(TEXT("j_ankle_le")), Down(TEXT("j_ankle_ri")), Down(TEXT("j_ball_le")), Down(TEXT("j_ball_ri")),
+				FRotator::NormalizeAxis(GetControlRotation().Pitch), Cam.GetLocation().Z - Base);
+			auto Side = [&](const TCHAR* Bone)
+			{
+				const FVector L = Cam.InverseTransformPosition(M->GetBoneLocation(Bone));
+				return L.X > 1.f ? FMath::RadiansToDegrees(FMath::Atan2(L.Y, L.X)) : 999.f;
+			};
+			// Torso en cuadro: huesos de arriba y el frente del chaleco (15 cm adelante del hueso). Positivo = grados que entra por
+			// abajo (o por el costado) en el cuadro; negativo = margen fuera del cuadro.
+			{
+				const float HalfH = FirstPersonCamera->FieldOfView * 0.5f;
+				float Worst = -999.f;
+				FString WorstName;
+				float Belly = -999.f;
+				for (const TCHAR* Bone : { TEXT("j_spinelower") })
+				{
+					if (M->GetBoneIndex(Bone) == INDEX_NONE) continue;
+					const FVector L = Cam.InverseTransformPosition(M->GetBoneLocation(Bone) + GetActorForwardVector() * 15.f);
+					if (L.X > 1.f) Belly = FMath::Min(HalfV - FMath::RadiansToDegrees(FMath::Atan2(-L.Z, L.X)), HalfH - FMath::RadiansToDegrees(FMath::Atan2(FMath::Abs(L.Y), L.X)));
+				}
+				for (const TCHAR* Bone : { TEXT("j_spineupper"), TEXT("j_spine4"), TEXT("j_neck"), TEXT("j_clavicle_le"), TEXT("j_clavicle_ri"), TEXT("j_shoulder_le"), TEXT("j_shoulder_ri"), TEXT("j_elbow_le"), TEXT("j_elbow_ri") })
+				{
+					if (M->GetBoneIndex(Bone) == INDEX_NONE) continue;
+					for (int32 K = 0; K < 2; ++K)
+					{
+						const FVector P = M->GetBoneLocation(Bone) + (K == 1 ? GetActorForwardVector() * 15.f : FVector::ZeroVector);
+						const FVector L = Cam.InverseTransformPosition(P);
+						if (L.X <= 1.f) continue;
+						const float V = FMath::RadiansToDegrees(FMath::Atan2(-L.Z, L.X)), Hh = FMath::RadiansToDegrees(FMath::Atan2(FMath::Abs(L.Y), L.X));
+						const float In = FMath::Min(HalfV - V, HalfH - Hh);
+						if (In > Worst) { Worst = In; WorstName = FString(Bone) + (K == 1 ? TEXT("+frente") : TEXT("")); }
+					}
+				}
+				float CI = 0.f, CO = 0.f, TI = 0.f, TO = 0.f;
+				if (const UMW19BodyAnimInstance* FA = bWant && FPBodyMesh ? Cast<UMW19BodyAnimInstance>(FPBodyMesh->GetAnimInstance()) : nullptr) FA->GetFPYawStats(CI, CO, TI, TO);
+				// Giro real de las piernas: la línea entre las rodillas contra la derecha del actor.
+				const FVector KneeLine = (M->GetBoneLocation(TEXT("j_knee_ri")) - M->GetBoneLocation(TEXT("j_knee_le"))).GetSafeNormal2D();
+				const float LegYaw = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(KneeLine, -GetActorForwardVector()), FVector::DotProduct(KneeLine, GetActorRightVector())));
+				// Cintura de las dos mallas (TP entera y copia FP) respecto del eje del actor: adelante / derecha en cm.
+				auto HipAt = [&](const USkeletalMeshComponent* Mx) { const FVector L = GetActorTransform().InverseTransformPosition(Mx->GetBoneLocation(TEXT("j_spinelower"))); return FVector2D(L.X, L.Y); };
+				const FVector2D HipTP = HipAt(GetMesh()), HipFP = HipAt(M);
+				const UMW19BodyAnimInstance* TPA = Cast<UMW19BodyAnimInstance>(GetMesh()->GetAnimInstance());
+				UE_LOG(LogKeeper, Display, TEXT("[FPBODY] cintura TP (%.1f %.1f) FP (%.1f %.1f) | giro TP %.1f | malla TP rel %s FP rel %s"), HipTP.X, HipTP.Y, HipFP.X, HipFP.Y,
+					TPA ? TPA->GetTurnOffset() : 0.f, *GetMesh()->GetRelativeRotation().ToCompactString(), FPBodyMesh ? *FPBodyMesh->GetRelativeTransform().ToHumanReadableString() : TEXT("-"));
+				float PelvIn = 0.f, PelvOut = 0.f;
+				FVector2D HipSide = FVector2D::ZeroVector;
+				if (const UMW19BodyAnimInstance* FA = bWant && FPBodyMesh ? Cast<UMW19BodyAnimInstance>(FPBodyMesh->GetAnimInstance()) : nullptr) { FA->GetFPPelvisYaw(PelvIn, PelvOut); HipSide = FA->FPHipSideInOut; }
+				UE_LOG(LogKeeper, Display, TEXT("[FPBODY] torso en cuadro %.1f° (%s) cintura %.1f° | yaw pecho %.1f -> %.1f pelvis %.1f -> %.1f cadera radio %.1f corregida %.1f cm | giro en el sitio %.1f -> %.1f, rodillas giradas %.1f° | pitch %.1f"), Worst, *WorstName, Belly, CI, CO, PelvIn, PelvOut, HipSide.X, HipSide.Y, TI, TO,
+					LegYaw, FRotator::NormalizeAxis(GetControlRotation().Pitch));
+			}
+			UE_LOG(LogKeeper, Display, TEXT("[FPBODY] pantalla horizontal (grados a la derecha del centro): rodilla izq %.1f der %.1f | tobillo izq %.1f der %.1f | punta izq %.1f der %.1f"),
+				Side(TEXT("j_knee_le")), Side(TEXT("j_knee_ri")), Side(TEXT("j_ankle_le")), Side(TEXT("j_ankle_ri")), Side(TEXT("j_ball_le")), Side(TEXT("j_ball_ri")));
+		}
 	}
 }
 
@@ -5102,6 +5295,8 @@ void AMW19Character::Server_ApplyBulletDamage_Implementation(AActor* Victim, flo
 {
 	if (Victim && Victim != this)
 	{
+		UE_LOG(LogKeeper, Display, TEXT("[NETDMG] Server_ApplyBulletDamage: %s (cliente) -> %s, %.1f de daño, hueso %s"), *GetName(), *GetNameSafe(Victim),
+			FMath::Clamp(Damage, 0.f, 300.f), *Hit.BoneName.ToString());
 		UGameplayStatics::ApplyPointDamage(Victim, FMath::Clamp(Damage, 0.f, 300.f), Dir, Hit, GetController(), this, nullptr);
 	}
 }
@@ -5122,6 +5317,7 @@ void AMW19Character::Die(EWeaponHitZone Zone, FName HitBone, const FVector& Shot
 	I.Velocity = GetVelocity();
 	I.Variant = (uint8)FMath::RandRange(0, 255);
 	Health = 0.f;
+	DropWeaponOnDeath(I.ShotDir);
 	Multicast_Die(I);
 	GetWorldTimerManager().SetTimer(RespawnTimer, this, &AMW19Character::Respawn, FMath::Max(RespawnDelay, 0.5f), false);
 }
@@ -5149,16 +5345,20 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 	}
 	// Los demás pasan por encima; el cuerpo (ragdoll) sigue pegando con el mundo y con el canal Bullet. La cápsula no puede
 	// bloquear cuerpos físicos: el ragdoll arranca dentro de ella y la depenetración lo lanzaba por el aire.
-	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
-	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
-	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
+	// Sin colisión desde el primer cuadro (ni consultas ni física): ni bloquea a los vivos ni sostiene al cuerpo en el aire.
+	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	// Primera persona fuera; el dueño ve su cuerpo entero desde la cámara de muerte.
 	if (FirstPersonArmsMesh) FirstPersonArmsMesh->SetVisibility(false, true);
 	if (CurrentWeapon) CurrentWeapon->SetActorHiddenInGame(true);
 	if (FPBodyMesh) FPBodyMesh->SetVisibility(false);
 	GetMesh()->SetOwnerNoSee(false);
 	if (HeadMesh) HeadMesh->SetOwnerNoSee(false);
-	if (ThirdPersonWeapon) ThirdPersonWeapon->SetOwnerVisibility(false, false);
+	// El arma de la mano ya cayó al piso (DropWeaponOnDeath en el servidor, replicada como pickup): la de tercera persona se va.
+	if (ThirdPersonWeapon)
+	{
+		ThirdPersonWeapon->Destroy();
+		ThirdPersonWeapon = nullptr;
+	}
 
 	UMW19BodyAnimInstance* A = Cast<UMW19BodyAnimInstance>(GetMesh()->GetAnimInstance());
 	const FString Clip = A ? A->PlayDeath(Info) : FString();
@@ -5186,9 +5386,70 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 		Clip.IsEmpty() ? TEXT("(ninguno)") : *Clip, DeathAnimTime, IsLocallyControlled() ? TEXT(" (cámara de muerte)") : TEXT(""));
 }
 
+static TAutoConsoleVariable<int32> CVarHeadLog(TEXT("cg_headLog"), 0,
+	TEXT("Pruebas: [HEAD] cada 0,5 s (vivo, muerte y ragdoll) con el padre, el Leader Pose y el desfase de la cabeza contra el cuerpo."), ECVF_Default);
+
+void AMW19Character::CheckHeadAnchor(const TCHAR* When, bool bFix)
+{
+	USkeletalMeshComponent* Body = GetMesh();
+	if (!HeadMesh || !Body) return;
+	const bool bParentOk = HeadMesh->GetAttachParent() == Body && HeadMesh->GetAttachSocketName().IsNone();
+	const bool bRelOk = HeadMesh->GetRelativeTransform().Equals(FTransform::Identity, 0.01f);
+	const bool bLeaderOk = HeadMesh->LeaderPoseComponent.Get() == Body;
+	if (bFix && (!bParentOk || !bRelOk || !bLeaderOk))
+	{
+		UE_LOG(LogKeeper, Warning, TEXT("[HEAD] %s: cabeza mal anclada (padre %s socket %s, rel %s, leader %s): se corrige"), *GetName(), *GetNameSafe(HeadMesh->GetAttachParent()),
+			*HeadMesh->GetAttachSocketName().ToString(), *HeadMesh->GetRelativeTransform().ToString(), *GetNameSafe(HeadMesh->LeaderPoseComponent.Get()));
+		if (!bParentOk) HeadMesh->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
+		HeadMesh->SetRelativeTransform(FTransform::Identity);
+		if (HeadMesh->LeaderPoseComponent.Get() != Body) HeadMesh->SetLeaderPoseComponent(Body);
+	}
+	// Desfase: transformación de los componentes (el leader pose copia espacio de componente) y los huesos compartidos en el mundo.
+	const FTransform& HT = HeadMesh->GetComponentTransform();
+	const FTransform& BT = Body->GetComponentTransform();
+	const float CompErr = FVector::Dist(HT.GetLocation(), BT.GetLocation());
+	const float CompRot = FMath::RadiansToDegrees(HT.GetRotation().AngularDistance(BT.GetRotation()));
+	float BoneErr = 0.f;
+	for (const TCHAR* B : { TEXT("j_head"), TEXT("j_neck"), TEXT("j_spine4") })
+	{
+		const int32 HI = HeadMesh->GetBoneIndex(B), BI = Body->GetBoneIndex(B);
+		if (HI == INDEX_NONE || BI == INDEX_NONE) continue;
+		// La pose de la cabeza como se dibuja: su espacio de componente (copiado del líder) por la transformación de SU componente.
+		const TArray<FTransform>& HCS = HeadMesh->GetComponentSpaceTransforms();
+		const TArray<int32>& Map = HeadMesh->GetLeaderBoneMap();
+		FVector HW = HeadMesh->GetBoneLocation(B);
+		if (HeadMesh->LeaderPoseComponent.IsValid() && Map.IsValidIndex(HI) && Map[HI] != INDEX_NONE)
+		{
+			const TArray<FTransform>& LCS = HeadMesh->LeaderPoseComponent->GetComponentSpaceTransforms();
+			if (LCS.IsValidIndex(Map[HI])) HW = HT.TransformPosition(LCS[Map[HI]].GetLocation());
+		}
+		else if (HCS.IsValidIndex(HI))
+		{
+			HW = HT.TransformPosition(HCS[HI].GetLocation());
+		}
+		BoneErr = FMath::Max(BoneErr, FVector::Dist(HW, Body->GetBoneLocation(B)));
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[HEAD] %s %s: padre %s%s, rel %s, leader %s | componente %.2f cm %.2f° | j_head/j_neck/j_spine4 %.2f cm | física %d visible %d"),
+		*GetName(), When, *GetNameSafe(HeadMesh->GetAttachParent()), bParentOk ? TEXT(" (directo)") : TEXT(" (MAL)"), bRelOk ? TEXT("identidad") : *HeadMesh->GetRelativeTransform().ToString(),
+		*GetNameSafe(HeadMesh->LeaderPoseComponent.Get()), CompErr, CompRot, BoneErr, Body->IsSimulatingPhysics() ? 1 : 0, HeadMesh->IsVisible() ? 1 : 0);
+}
+
+static void MaybeLogHeadAlive(AMW19Character* C, float Dt)
+{
+	if (!C || C->IsDead() || CVarHeadLog.GetValueOnGameThread() == 0) return;
+	if ((C->HeadLogTimer += Dt) < 0.5f) return;
+	C->HeadLogTimer = 0.f;
+	C->CheckHeadAnchor(TEXT("vivo"), false);
+}
+
 void AMW19Character::TickDeath(float DeltaTime)
 {
 	DeathTimer += DeltaTime;
+	if (CVarHeadLog.GetValueOnGameThread() != 0 && (HeadLogTimer += DeltaTime) >= 0.5f)
+	{
+		HeadLogTimer = 0.f;
+		CheckHeadAnchor(bRagdolled ? TEXT("ragdoll") : TEXT("muerte"), false);
+	}
 	if (!bRagdolled)
 	{
 		DeathTracker.Sample(GetMesh(), DeltaTime);
@@ -5196,6 +5457,19 @@ void AMW19Character::TickDeath(float DeltaTime)
 		{
 			MW19Ragdoll::Start(GetMesh(), &DeathTracker, DeathInfo.ShotDir, DeathInfo.HitPoint, DeathInfo.HitBone);
 			bRagdolled = true;
+			CheckHeadAnchor(TEXT("inicio del ragdoll"), true);
+			RagdollTime = 0.f;
+			RagdollLogTimer = 0.f;
+		}
+	}
+	else
+	{
+		RagdollTime += DeltaTime;
+		static IConsoleVariable* LogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cg_ragdollLog"));
+		if (LogVar && LogVar->GetInt() != 0 && RagdollTime <= 4.01f && (RagdollLogTimer += DeltaTime) >= 0.25f)
+		{
+			RagdollLogTimer = 0.f;
+			MW19Ragdoll::LogSettle(GetMesh(), RagdollTime, *GetName());
 		}
 	}
 	// Cámara de muerte: atrás y arriba del cuerpo (según hacia dónde miraba), siguiendo la cadera, sin meterse en paredes.
@@ -5272,3 +5546,122 @@ static void DamageTableCommand(const TArray<FString>& Args, UWorld* World)
 static FAutoConsoleCommandWithWorldAndArgs GDamageTableCommand(TEXT("cg_damageTable"),
 	TEXT("Daño del arma equipada por distancia y zona: cg_damageTable [metros...]"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&DamageTableCommand));
+
+// Centrado del pitch al empezar el slide: en los primeros cg_slidePitchCenterTime segundos se SUMA al pitch la parte que
+// corresponde de una curva suave (smoothstep) que va del pitch inicial al horizonte. No se fija el pitch: lo que mueve el
+// mouse en ese tiempo se suma encima, así que el control nunca se traba.
+void AMW19Character::TickSlidePitchCenter(float DeltaTime, bool bSliding, bool bWasSliding)
+{
+	AController* C = GetController();
+	if (!IsLocallyControlled() || !C)
+	{
+		return;
+	}
+	const float Dur = CVarSlidePitchCenterTime.GetValueOnGameThread();
+	if (bSliding && !bWasSliding)
+	{
+		const float Pitch = FRotator::NormalizeAxis(C->GetControlRotation().Pitch);
+		const float Target = CVarSlidePitchCenterTarget.GetValueOnGameThread();
+		SlidePitchCenterTotal = (Dur > 0.f && FMath::Abs(Pitch - Target) >= CVarSlidePitchCenterMin.GetValueOnGameThread()) ? Target - Pitch : 0.f;
+		SlidePitchCenterT = 0.f;
+		SlidePitchCenterDone = 0.f;
+	}
+	if (!bSliding || SlidePitchCenterTotal == 0.f || SlidePitchCenterT >= Dur)
+	{
+		if (!bSliding) SlidePitchCenterTotal = 0.f;
+		return;
+	}
+	SlidePitchCenterT = FMath::Min(SlidePitchCenterT + DeltaTime, Dur);
+	const float A = SlidePitchCenterT / Dur;
+	const float Curve = A * A * (3.f - 2.f * A);
+	FRotator R = C->GetControlRotation();
+	R.Pitch = FRotator::NormalizeAxis(R.Pitch) + SlidePitchCenterTotal * (Curve - SlidePitchCenterDone);
+	SlidePitchCenterDone = Curve;
+	C->SetControlRotation(R);
+}
+
+// cg_debugCam [distancia=220] [ángulo=150] [altura=40]: cámara fija en el mundo mirando al jugador local (para ver el cuerpo de
+// tercera persona propio: giro en el sitio, slide, salto). El ángulo se mide desde donde mira el jugador (0 = detrás, 180 =
+// de frente, 90 = a su derecha). El input sigue moviendo al personaje. cg_debugCam 0 vuelve a la primera persona.
+static FAutoConsoleCommandWithWorldAndArgs GDebugCamCommand(TEXT("cg_debugCam"),
+	TEXT("cg_debugCam [dist=220] [angulo=150] [altura=40] [follow]: cámara mirando al jugador local, fija o siguiéndolo (0 = volver a primera persona)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		AMW19Character* C = PC ? Cast<AMW19Character>(PC->GetPawn()) : nullptr;
+		if (!C) return;
+		const float Dist = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 220.f;
+		// El arma TP está oculta para el dueño: con la cámara de depuración se muestra (para revisar manos y arma del cuerpo).
+		// Con la cámara de depuración se ve el cuerpo TP entero (cuerpo, cabeza y arma, ocultos al dueño) en vez de la copia de
+		// primera persona (arqueada).
+		const bool bOff = Dist <= 0.f;
+		if (AMW19WeaponActor* W = C->GetThirdPersonWeapon()) W->SetOwnerVisibility(false, bOff);
+		C->GetMesh()->SetOwnerNoSee(bOff);
+		if (C->HeadMesh) C->HeadMesh->SetOwnerNoSee(bOff);
+		GDebugCamHideFP = !bOff;
+		if (Dist <= 0.f)
+		{
+			if (GDebugCam.IsValid()) GDebugCam->Destroy();
+			bGDebugCamFollow = false;
+			PC->SetViewTarget(C);
+			return;
+		}
+		GDebugCamParams = FVector(Dist, Args.Num() > 1 ? FCString::Atof(*Args[1]) : 150.f, Args.Num() > 2 ? FCString::Atof(*Args[2]) : 40.f);
+		bGDebugCamFollow = Args.Num() > 3 && Args[3] == TEXT("follow");
+		GDebugCamYaw = C->GetActorRotation().Yaw;
+		if (!GDebugCam.IsValid())
+		{
+			FActorSpawnParameters SP;
+			SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			GDebugCam = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), C->GetActorLocation(), FRotator::ZeroRotator, SP);
+			if (GDebugCam.IsValid())
+			{
+				GDebugCam->GetCameraComponent()->SetFieldOfView(70.f);
+				GDebugCam->GetCameraComponent()->bConstrainAspectRatio = false;
+			}
+		}
+		if (!GDebugCam.IsValid()) return;
+		PlaceDebugCam(C);
+		PC->SetViewTarget(GDebugCam.Get());
+	}));
+
+// cg_fpHideBone <hueso>|none: oculta un hueso (y sus hijos) de la malla del cuerpo en primera persona, para ver qué parte entra
+// en cuadro.
+static FAutoConsoleCommandWithWorldAndArgs GFPHideBoneCommand(TEXT("cg_fpHideBone"), TEXT("cg_fpHideBone <hueso>|none: oculta ese hueso en el cuerpo FP (pruebas)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		AMW19Character* C = PC ? Cast<AMW19Character>(PC->GetPawn()) : nullptr;
+		USkeletalMeshComponent* M = C ? C->FPBodyMesh.Get() : nullptr;
+		if (!M || Args.Num() == 0 || !M->GetSkeletalMeshAsset()) return;
+		const FReferenceSkeleton& R = M->GetSkeletalMeshAsset()->GetRefSkeleton();
+		for (int32 i = 0; i < R.GetNum(); ++i) { if (M->IsBoneHidden(i)) M->UnHideBone(i); }
+		if (Args[0] != TEXT("none")) M->HideBoneByName(FName(*Args[0]), PBO_None);
+		UE_LOG(LogKeeper, Display, TEXT("[FPBODY] hueso oculto: %s"), *Args[0]);
+	}));
+
+// cg_dumpArms: huesos del viewmodel (brazos) del jugador local con su padre y su posición en espacio de cámara (pose actual),
+// y la transformación de la malla de brazos respecto de la cámara.
+static FAutoConsoleCommandWithWorldAndArgs GDumpArmsCommand(TEXT("cg_dumpArms"), TEXT("Lista los huesos del viewmodel en espacio de cámara."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		AMW19Character* C = PC ? Cast<AMW19Character>(PC->GetPawn()) : nullptr;
+		USkeletalMeshComponent* A = C ? C->FirstPersonArmsMesh.Get() : nullptr;
+		if (!A || !A->GetSkeletalMeshAsset() || !C->FirstPersonCamera) return;
+		const FTransform Cam = C->FirstPersonCamera->GetComponentTransform();
+		UE_LOG(LogKeeper, Display, TEXT("[ARMS] malla %s, relativa a la cámara %s"), *GetNameSafe(A->GetSkeletalMeshAsset()),
+			*A->GetComponentTransform().GetRelativeTransform(Cam).ToString());
+		const FReferenceSkeleton& R = A->GetSkeletalMeshAsset()->GetRefSkeleton();
+		const bool bAll = Args.Num() > 0;
+		for (int32 i = 0; i < R.GetNum(); ++i)
+		{
+			const FString N = R.GetBoneName(i).ToString();
+			if (!bAll && !(N.StartsWith(TEXT("tag_")) || N.Contains(TEXT("wrist")) || N.Contains(TEXT("elbow")) || N.Contains(TEXT("shoulder")) || N.Contains(TEXT("clavicle"))
+				|| N.Contains(TEXT("gun")) || N.Contains(TEXT("spine")) || i < 4)) continue;
+			const int32 P = R.GetParentIndex(i);
+			const FTransform T = A->GetBoneTransform(i).GetRelativeTransform(Cam);
+			UE_LOG(LogKeeper, Display, TEXT("[ARMS] %3d %-28s padre=%-24s cam=(%.1f %.1f %.1f) rot=%s"), i, *N, P >= 0 ? *R.GetBoneName(P).ToString() : TEXT("-"),
+				T.GetLocation().X, T.GetLocation().Y, T.GetLocation().Z, *T.Rotator().ToCompactString());
+		}
+	}));

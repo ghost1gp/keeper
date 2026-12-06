@@ -13,6 +13,8 @@
 //   el ABP, y el clip se puede reproducir directo en el arma.
 
 #include "CoreMinimal.h"
+#include "Rendering/SkeletalMeshModel.h"
+#include "Rendering/SkeletalMeshLODModel.h"
 
 #if WITH_EDITOR
 #include "keeper.h"
@@ -1141,6 +1143,98 @@ static void TuneRagdoll(const TArray<FString>& Args)
 }
 static FAutoConsoleCommand GTuneRagdollCommand(TEXT("cg_tuneRagdoll"), TEXT("Masa, amortiguación y límites anatómicos del ragdoll en el Physics Asset de una malla: cg_tuneRagdoll <malla>"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&TuneRagdoll));
+
+// cg_fitTorsoBack <malla> [margen=1.5] [huesos...]: "mochila invisible". Las cápsulas del torso se generaron por hueso y por
+// detrás sobresalen de la espalda: tirado boca arriba el cuerpo queda apoyado en ellas, flotando. Para cada cuerpo del torso
+// (j_spine4, j_proc_spineupperlift, j_proc_spinelower por defecto) se busca la piel de la espalda (vértices de la malla en pose de
+// referencia dentro de la altura y el ancho de la cápsula, el más de atrás = -X) y la cápsula se achica por detrás hasta quedar
+// "margen" cm adentro de la piel: el radio baja D/2 y el centro avanza D/2 (el frente queda donde estaba). Guarda el asset.
+static void FitTorsoBack(const TArray<FString>& Args)
+{
+	USkeletalMesh* Mesh = Args.Num() > 0 ? LoadObject<USkeletalMesh>(nullptr, *Args[0]) : nullptr;
+	UPhysicsAsset* PA = Mesh ? Mesh->GetPhysicsAsset() : nullptr;
+	const FSkeletalMeshModel* Model = Mesh ? Mesh->GetImportedModel() : nullptr;
+	if (!PA || !Model || Model->LODModels.Num() == 0) { UE_LOG(LogKeeper, Error, TEXT("[TORSO] sin malla, Physics Asset o modelo importado")); return; }
+	const float Margin = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 1.5f;
+	TArray<FName> Bones;
+	for (int32 i = 2; i < Args.Num(); ++i) Bones.Add(FName(*Args[i]));
+	if (Bones.Num() == 0) Bones = { TEXT("j_spine4"), TEXT("j_proc_spineupperlift"), TEXT("j_proc_spinelower") };
+	const FReferenceSkeleton& R = Mesh->GetRefSkeleton();
+	TArray<FTransform> CS;
+	FAnimationRuntime::FillUpComponentSpaceTransforms(R, R.GetRefBonePose(), CS);
+	TArray<FVector> Verts;
+	for (const FSkelMeshSection& Sec : Model->LODModels[0].Sections)
+	{
+		for (const FSoftSkinVertex& V : Sec.SoftVertices) Verts.Add(FVector(V.Position));
+	}
+	// Suela de referencia (para [FEET]): el vértice más bajo de cada pie respecto del tobillo y de la bola en la pose de referencia.
+	for (const TCHAR* Sfx : { TEXT("le"), TEXT("ri") })
+	{
+		const int32 A = R.FindBoneIndex(*FString::Printf(TEXT("j_ankle_%s"), Sfx));
+		const int32 Bb = R.FindBoneIndex(*FString::Printf(TEXT("j_ball_%s"), Sfx));
+		if (A == INDEX_NONE || Bb == INDEX_NONE) continue;
+		const FVector AP = CS[A].GetLocation(), BP = CS[Bb].GetLocation();
+		float Low = TNumericLimits<float>::Max();
+		for (const FVector& V : Verts)
+		{
+			if (FVector::Dist2D(V, AP) < 18.f && V.Z < AP.Z + 5.f) Low = FMath::Min(Low, (float)V.Z);
+		}
+		UE_LOG(LogKeeper, Display, TEXT("[TORSO] pie %s: tobillo z=%.2f bola z=%.2f suela (vértice más bajo) z=%.2f -> tobillo %.2f y bola %.2f sobre la suela"),
+			Sfx, AP.Z, BP.Z, Low, AP.Z - Low, BP.Z - Low);
+	}
+	int32 Changed = 0;
+	for (const FName& Bone : Bones)
+	{
+		const int32 BI = PA->FindBodyIndex(Bone);
+		const int32 RI = R.FindBoneIndex(Bone);
+		if (BI == INDEX_NONE || RI == INDEX_NONE) { UE_LOG(LogKeeper, Warning, TEXT("[TORSO] %s: sin cuerpo"), *Bone.ToString()); continue; }
+		USkeletalBodySetup* BS = PA->SkeletalBodySetups[BI];
+		for (FKSphylElem& E : BS->AggGeom.SphylElems)
+		{
+			const FTransform ElemCS = E.GetTransform() * CS[RI];
+			const FVector C = ElemCS.GetLocation();
+			const FVector Axis = ElemCS.GetRotation().GetAxisZ();
+			const float HalfLen = E.Length * 0.5f;
+			// Extensión de la cápsula en cada eje del componente.
+			const FVector Ext(E.Radius + FMath::Abs(Axis.X) * HalfLen, E.Radius + FMath::Abs(Axis.Y) * HalfLen, E.Radius + FMath::Abs(Axis.Z) * HalfLen);
+			const float Back = C.X - Ext.X;
+			// Piel de la espalda: el vértice más de atrás dentro de la franja de la cápsula (altura completa, ancho del 70 % central).
+			float Skin = TNumericLimits<float>::Max();
+			int32 N = 0;
+			for (const FVector& V : Verts)
+			{
+				if (FMath::Abs(V.Z - C.Z) > Ext.Z || FMath::Abs(V.Y - C.Y) > Ext.Y * 0.7f || V.X > C.X) continue;
+				Skin = FMath::Min(Skin, (float)V.X);
+				++N;
+			}
+			if (N == 0) { UE_LOG(LogKeeper, Warning, TEXT("[TORSO] %s: sin vértices detrás"), *Bone.ToString()); continue; }
+			const float Want = Skin + Margin;
+			const float D = Want - Back;   // > 0: sobresale por detrás
+			UE_LOG(LogKeeper, Display, TEXT("[TORSO] %s: cápsula radio %.1f largo %.1f, atrás en x=%.1f, piel x=%.1f (%d vértices) -> sobresale %.1f cm"),
+				*Bone.ToString(), E.Radius, E.Length, Back, Skin, N, Skin - Back);
+			if (D <= 0.05f) continue;
+			const float NewRadius = FMath::Max(E.Radius - D * 0.5f, 3.f);
+			const float Shift = (E.Radius - NewRadius); // lo que se corrió el radio = lo que avanza el centro
+			const FVector NewCCS = C + FVector(Shift, 0.f, 0.f);
+			E.Center = CS[RI].InverseTransformPosition(NewCCS);
+			E.Radius = NewRadius;
+			UE_LOG(LogKeeper, Display, TEXT("[TORSO] %s: radio -> %.1f, centro +%.1f cm adelante; atrás ahora en x=%.1f (piel %.1f, margen %.1f)"),
+				*Bone.ToString(), NewRadius, Shift, NewCCS.X - (NewRadius + FMath::Abs(Axis.X) * HalfLen), Skin, Margin);
+			++Changed;
+		}
+	}
+	PA->UpdateBoundsBodiesArray();
+	PA->InvalidateAllPhysicsMeshes();
+	PA->MarkPackageDirty();
+	UPackage* Pkg = PA->GetOutermost();
+	const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+	FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*File, false);
+	FSavePackageArgs SaveArgs; SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+	const bool bOk = Changed > 0 ? UPackage::SavePackage(Pkg, PA, *File, SaveArgs) : true;
+	UE_LOG(LogKeeper, Display, TEXT("[TORSO] %s: %d cápsulas ajustadas. Guardado=%d"), *PA->GetName(), Changed, bOk);
+}
+static FAutoConsoleCommand GFitTorsoBackCommand(TEXT("cg_fitTorsoBack"), TEXT("Achica por detrás las cápsulas del torso hasta la piel de la espalda: cg_fitTorsoBack <malla> [margen=1.5] [huesos...]"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&FitTorsoBack));
 
 // cg_probeDeathDir: para cada clip de muerte importado, cuánto se mueve j_mainroot (respecto de tag_origin, ejes del clip: X
 // adelante) entre el primer y el último cuadro. Sirve para confirmar la convención de dirección (_8 / _2) de los nombres.

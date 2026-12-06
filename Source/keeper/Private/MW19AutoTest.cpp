@@ -211,6 +211,22 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		// los enlaces de SetupPlayerInputComponent, así que prueba también lo que pasa al SOLTAR (las otras acciones no).
 		AutoTestKeys(Step, true);
 		if (Has(TEXT("shot"))) FScreenshotRequest::RequestScreenshot(FString(), false, true);
+		// "face_other": apunta al pecho del otro jugador más cercano (pruebas en red: el cliente le dispara al del servidor).
+		if (Has(TEXT("face_other")) && Controller && FirstPersonCamera)
+		{
+			const AMW19Character* Best = nullptr;
+			for (TActorIterator<AMW19Character> It(GetWorld()); It; ++It)
+			{
+				if (*It != this && !It->IsDead() && (!Best || FVector::DistSquared(It->GetActorLocation(), GetActorLocation()) < FVector::DistSquared(Best->GetActorLocation(), GetActorLocation()))) Best = *It;
+			}
+			if (Best)
+			{
+				const FVector Eye = FirstPersonCamera->GetComponentLocation();
+				const FVector Aim = Best->GetActorLocation() + FVector(0.f, 0.f, 25.f);
+				Controller->SetControlRotation((Aim - Eye).Rotation());
+				UE_LOG(LogKeeper, Display, TEXT("[AUTOTEST] face_other: %s a %.1f m"), *Best->GetName(), FVector::Dist(Aim, Eye) / 100.f);
+			}
+		}
 		if (Has(TEXT("ads")) && !bAimHeld) Input_AimStart();
 		if (Has(TEXT("fire"))) Input_FireStarted();
 		if (Has(TEXT("release"))) Input_FireReleased();
@@ -336,8 +352,8 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		if (Name == TEXT("pos") || true)
 		{
 			const UMW19MovementComponent* MoveP = GetMW19Movement();
-			UE_LOG(LogKeeper, Display, TEXT("[AUTOTEST] %s t=%.2f pos=%s vel=%.0f velZ=%.0f estado=%d agachado=%d cayendo=%d"), *Name, AutoTestStepElapsed, *GetActorLocation().ToCompactString(),
-				GetVelocity().Size2D(), GetVelocity().Z, MoveP ? (int32)MoveP->GetMovementState() : -1, bIsCrouched ? 1 : 0, MoveP && MoveP->IsFalling() ? 1 : 0);
+			UE_LOG(LogKeeper, Display, TEXT("[AUTOTEST] %s t=%.2f pos=%s vel=%.0f velZ=%.0f pitch=%.1f estado=%d agachado=%d cayendo=%d"), *Name, AutoTestStepElapsed, *GetActorLocation().ToCompactString(),
+				GetVelocity().Size2D(), GetVelocity().Z, FRotator::NormalizeAxis(GetControlRotation().Pitch), MoveP ? (int32)MoveP->GetMovementState() : -1, bIsCrouched ? 1 : 0, MoveP && MoveP->IsFalling() ? 1 : 0);
 		}
 	}
 
