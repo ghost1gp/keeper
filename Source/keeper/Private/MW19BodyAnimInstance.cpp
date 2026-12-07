@@ -27,6 +27,8 @@ static TAutoConsoleVariable<float> CVarTPTorsoYawMax(TEXT("cg_tpTorsoYawMax"), 1
 	TEXT("Cuerpo TP: giro lateral máximo del pecho (j_spine4) respecto del actor (grados; los strafe lo giran hasta ~30° y el tren superior del viewmodel va con el actor). <0 = sin tope."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPProneCrawlArms(TEXT("cg_tpProneCrawlArms"), 1,
 	TEXT("Cuerpo TP: 1 = cuerpo a tierra y moviéndose (>5 cm/s) el tren superior del viewmodel baja a 0 en 0,15 s y los brazos hacen el arrastre del clip de cuerpo entero (salvo durante recarga / inspect / cambio de arma)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTPMantle(TEXT("cg_tpMantle"), 1,
+	TEXT("Cuerpo TP: 1 = durante el mantle el tren superior del viewmodel baja a 0 y el clip de mantle del componente manda a cuerpo entero (tiempo del componente, calibración de manos y pies)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPVMSpine(TEXT("cg_tpVMSpine"), 1.f,
 	TEXT("Cuerpo TP: cuánto del movimiento del torso del viewmodel (j_spine4 respecto de la cámara, sobre su pose base) toma la columna, escalonado j_spinelower 25 %, j_spineupper 60 %, j_spine4 100 %. 0 = la columna no sigue a las acciones (los hombros saltaban en la recarga)."), ECVF_Default);
 static void GetSpineYawShare(float Out[3])
@@ -1028,6 +1030,26 @@ void UMW19BodyAnimInstance::CaptureLegTargets(FLegTargets& T) const
 	}
 }
 
+// Corre las dos muñecas DeltaCS (espacio del componente) con IK de dos huesos; el codo se dobla hacia donde ya apuntaba.
+void UMW19BodyAnimInstance::NudgeArms(const FVector& DeltaCS, float Weight)
+{
+	if (Weight <= 0.001f || DeltaCS.IsNearlyZero(0.001f)) return;
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const int32 Sh = ArmBones[Side][0], El = ArmBones[Side][1], Wr = ArmBones[Side][2];
+		if (Sh <= 0 || El <= 0 || Wr <= 0) continue;
+		const FVector ShP = GetComponentTransformCS(Sh).GetLocation();
+		const FVector ElP = GetComponentTransformCS(El).GetLocation();
+		const FTransform WrT = GetComponentTransformCS(Wr);
+		const FVector Pole = ElP + (ElP - (ShP + WrT.GetLocation()) * 0.5f).GetSafeNormal() * 30.f;
+		FVector OutJoint, OutEnd;
+		AnimationCore::SolveTwoBoneIK(ShP, ElP, WrT.GetLocation(), Pole, WrT.GetLocation() + DeltaCS * FMath::Min(Weight, 1.f), OutJoint, OutEnd, false, 1.0, 1.0);
+		AimBone(Sh, El, OutJoint - ShP);
+		AimBone(El, Wr, OutEnd - GetComponentTransformCS(El).GetLocation());
+		Pose[Wr].SetRotation((GetComponentRotation(El).Inverse() * WrT.GetRotation()).GetNormalized());
+	}
+}
+
 void UMW19BodyAnimInstance::SolveLegIK(const FLegTargets& T, float Weight)
 {
 	if (Weight <= 0.001f) return;
@@ -1549,6 +1571,49 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		else ApplyClip(L.Clip, L.Time, L.Weight * (1.f - Action.Weight), L.bFingersOnly, true);
 	}
 
+	// --- Mantle: el clip del componente manda sobre todo el cuerpo (la subida la hace la cápsula; tag_origin queda en la
+	// referencia). Mismo reloj que el componente (en los demás equipos, el del inicio replicado). ---
+	{
+		const UMW19MantleComponent* MC = Character ? Character->GetMantleComponent() : nullptr;
+		const bool bMantle = CVarTPMantle.GetValueOnGameThread() != 0 && MC && MC->IsMantling() && MC->GetCurrentMantleBodyClip() && !Death.Clip;
+		if (bMantle)
+		{
+			UAnimSequence* Seq = MC->GetCurrentMantleBodyClip();
+			const TSharedPtr<FMW19BakedClip>* Cached = ClipCache.Find(Seq->GetPathName());
+			MantleClip = Cached && Cached->IsValid() ? Cached->Get() : BakeSequence(Seq, false);
+			const float Dur = FMath::Max(MC->GetMantleDuration(), 0.05f);
+			MantleClipTime = MantleClip ? FMath::Min(MC->GetMantleTimeElapsed(), Dur) * MantleClip->GetLength() / Dur : 0.f;
+		}
+		MantleW = FMath::FInterpConstantTo(MantleW, bMantle && MantleClip ? 1.f : 0.f, Dt, bMantle ? 1.f / 0.08f : 1.f / 0.2f);
+		if (MantleW > 0.001f && MantleClip)
+		{
+			ApplyClip(MantleClip, MantleClipTime, MantleW);
+			if (MC && MC->IsMantling())
+			{
+				// Calibración del componente: pies al ras arriba del obstáculo (cm) y manos sobre el borde mientras apoyan.
+				const float A = MC->GetMantleAlpha();
+				if (Pose.IsValidIndex(MainRootBone) && MainRootBone > 0)
+				{
+					Pose[MainRootBone].AddToTranslation(GetComponentRotation(Parents[MainRootBone]).Inverse().RotateVector(FVector(0.f, 0.f, MC->GetCurrentTPFootOffsetZ() * MantleW * FMath::SmoothStep(0.6f, 1.f, A))));
+				}
+				const float Plant = FMath::SmoothStep(0.05f, 0.2f, A) * (1.f - FMath::SmoothStep(0.45f, 0.65f, A));
+				const FVector H = MC->GetCurrentTPHandOffset();
+				const FVector Right = FVector::CrossProduct(FVector::UpVector, FwdCS);
+				NudgeArms(FwdCS * H.X + Right * H.Y + FVector::UpVector * H.Z, MantleW * Plant);
+			}
+		}
+		if (CVarTPVMLog.GetValueOnGameThread() != 0 && MantleW > 0.001f && (MantleLogTimer += Dt) >= 0.1f)
+		{
+			MantleLogTimer = 0.f;
+			const FVector Root = MainRootBone > 0 ? GetComponentTransformCS(MainRootBone).GetLocation() : FVector::ZeroVector;
+			const FVector Wl = ArmBones[0][2] > 0 ? CT.TransformPosition(GetComponentTransformCS(ArmBones[0][2]).GetLocation()) : FVector::ZeroVector;
+			const FVector Al = LegBones[0][2] > 0 ? CT.TransformPosition(GetComponentTransformCS(LegBones[0][2]).GetLocation()) : FVector::ZeroVector;
+			UE_LOG(LogKeeper, Display, TEXT("[TPMANTLE] %s: clip %s t %.2f peso %.2f | mainroot CS %s | muñeca izq %s tobillo izq %s | actor %s"), *GetNameSafe(GetOwningActor()),
+				MantleClip ? *MantleClip->Name : TEXT("-"), MantleClipTime, MantleW, *Root.ToCompactString(), *Wl.ToCompactString(), *Al.ToCompactString(),
+				GetOwningActor() ? *GetOwningActor()->GetActorLocation().ToCompactString() : TEXT("-"));
+		}
+	}
+
 	// --- Muerte: el clip manda sobre todo el cuerpo (con el desplazamiento de tag_origin) y se queda en su último cuadro ---
 	float DeathW = 0.f;
 	if (Death.Clip)
@@ -1574,10 +1639,10 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	}
 
 	// --- Pies anclados del giro en el sitio (después de las acciones: pisan j_spineupper/j_spine4) ---
-	if (!Death.Clip) ApplyFootLock();
+	if (!Death.Clip && MantleW <= 0.001f) ApplyFootLock();
 	// Tope del giro del pecho respecto del actor (después del anclaje de pies: el contra-giro ya dejó el pecho con el actor; lo
 	// que queda es el giro de los strafe), repartido con más peso abajo.
-	if (!Death.Clip && DeathW <= 0.f) ClampChestYaw(FwdCS, CVarTPTorsoYawMax.GetValueOnGameThread());
+	if (!Death.Clip && DeathW <= 0.f && MantleW <= 0.001f) ClampChestYaw(FwdCS, CVarTPTorsoYawMax.GetValueOnGameThread());
 	else TPChestYawIn = TPChestYawOut = 0.f;
 	if (CVarTurnLog.GetValueOnGameThread() != 0 && (TurnLogTimer += Dt) >= 0.1f)
 	{
@@ -1593,18 +1658,18 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	}
 
 	// --- Pies al piso: la pose sube o baja lo que haga falta para apoyar la suela (antes del pitch: la copia FP también lo toma) ---
-	ApplyFootFloor(Dt, bFalling || DeathW > 0.f || Death.Clip != nullptr, Speed);
+	ApplyFootFloor(Dt, bFalling || DeathW > 0.f || Death.Clip != nullptr || MantleW > 0.001f, Speed);
 
 	// --- Pitch de la mira (la malla de primera persona copia la pose de antes de este paso) ---
 	PoseNoPitch = Pose;
-	ApplyPitch(SmoothedPitch * CVarTPPitchScale.GetValueOnGameThread() * (1.f - 0.6f * StanceW[2]) * (1.f - DeathW));
+	ApplyPitch(SmoothedPitch * CVarTPPitchScale.GetValueOnGameThread() * (1.f - 0.6f * StanceW[2]) * (1.f - DeathW) * (1.f - MantleW));
 	// Clavículas, brazos, manos y arma desde el viewmodel (después del pitch: la cabeza ya está donde mira).
 	// Cuerpo a tierra arrastrándose: los brazos los mueve el clip de arrastre (el viewmodel los deja quietos sobre el arma). Las
 	// acciones (recarga / inspect / cambio de arma) siguen saliendo del viewmodel.
 	const bool bCrawl = CVarTPProneCrawlArms.GetValueOnGameThread() != 0 && TargetStance == 2 && StanceW[2] > 0.5f && Speed > 5.f
 		&& VMActionKind == EMW19TPAction::None && !bFalling;
 	CrawlVMW = FMath::FInterpConstantTo(CrawlVMW, bCrawl ? 0.f : 1.f, Dt, 1.f / 0.15f);
-	ApplyUpperFromVM(S, Dt, (1.f - DeathW) * CrawlVMW);
+	ApplyUpperFromVM(S, Dt, (1.f - DeathW) * CrawlVMW * (1.f - MantleW));
 	LogFeet(Dt);
 
 	GetProxyOnGameThread<FMW19BodyAnimInstanceProxy>().Pose = Pose;

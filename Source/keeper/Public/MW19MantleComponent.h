@@ -116,6 +116,11 @@ struct FMantleDetectionResult
 	FVector TargetCapsuleLocation = FVector::ZeroVector;
 };
 
+// Quién mueve la cápsula: Full = este equipo (dueño local o servidor de su propio pawn); FollowClient = el servidor de un
+// cliente remoto (modo de vuelo y colisión como el cliente, la posición la manda el cliente); Visual = proxies simulados
+// (solo reloj y clips para la animación; la posición llega por el movimiento replicado).
+enum class EMW19MantleDrive : uint8 { Full, FollowClient, Visual };
+
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_TwoParams(FOnMW19MantleStarted, EMW19MantleTier, Tier, bool, bIsVault);
 DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnMW19MantleEnded, EMW19MantleTier, Tier);
 
@@ -135,6 +140,15 @@ public:
 	// Evalúa si hay un obstáculo válido sin iniciar el mantle.
 	UFUNCTION(BlueprintCallable, Category = "MW19|Mantle")
 	bool CanMantle(FMantleDetectionResult& OutResult) const;
+
+	// Arranca un mantle ya detectado (en el dueño, o en el servidor con la detección que mandó el cliente).
+	bool StartMantle(const FMantleDetectionResult& Detection, EMW19MantleDrive Drive);
+	// Proxies simulados: mismo tier y variante, solo animación.
+	bool StartMantleVisual(EMW19MantleTier Tier, bool bVault);
+	EMW19MantleDrive GetMantleDrive() const { return Drive; }
+	// Servidor de un cliente remoto: el cliente avisó que terminó.
+	void FinishFromRemote() { if (bIsMantling) FinishMantle(); }
+	bool IsVaulting() const { return bIsMantling && bCurrentVault; }
 
 	UFUNCTION(BlueprintPure, Category = "MW19|Mantle", meta = (BlueprintThreadSafe))
 	bool IsMantling() const { return bIsMantling; }
@@ -241,6 +255,19 @@ protected:
 private:
 	void InitDefaultTiers();
 	const FMantleTierConfig* SelectTierForHeight(float HeightCm) const;
+	const FMantleTierConfig* FindTierConfig(EMW19MantleTier Tier) const;
+	EMW19MantleDrive Drive = EMW19MantleDrive::Full;
+	bool bCurrentVault = false;
+	// Curvas de avance sacadas del tag_origin del clip de cuerpo (0..1 en 32 tramos): la cápsula sube y avanza al ritmo del
+	// clip, así los pies y las manos del cuerpo TP apoyan donde el clip los pone. Vacías = curvas por defecto.
+	TArray<float> ClipVCurve, ClipHCurve;
+	void BuildClipCurves();
+	float SampleCurve(const TArray<float>& Curve, float Alpha) const;
+	float SavedMaxFlySpeed = -1.f;
+public:
+	// Desplazamiento total del tag_origin del clip de cuerpo (cm, X adelante / Z arriba) para el log.
+	FVector ClipRootTravel = FVector::ZeroVector;
+private:
 	void FinishMantle();
 	void UpdateCapsuleTransform(float Alpha);
 

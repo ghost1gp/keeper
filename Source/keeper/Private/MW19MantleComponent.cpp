@@ -7,6 +7,8 @@
 #include "Curves/CurveFloat.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
+#include "Animation/Skeleton.h"
+#include "HAL/IConsoleManager.h"
 
 UMW19MantleComponent::UMW19MantleComponent()
 {
@@ -354,6 +356,67 @@ bool UMW19MantleComponent::CanMantle(FMantleDetectionResult& OutResult) const
 	return true;
 }
 
+static TAutoConsoleVariable<int32> CVarMantleClipCurve(TEXT("cg_mantleClipCurve"), 1,
+	TEXT("Mantle: 1 = la cápsula sube y avanza con la curva del tag_origin del clip de cuerpo (si sube al menos 30 cm); 0 = curvas por defecto del componente."), ECVF_Default);
+
+void UMW19MantleComponent::BuildClipCurves()
+{
+	ClipVCurve.Reset();
+	ClipHCurve.Reset();
+	ClipRootTravel = FVector::ZeroVector;
+	USkeleton* Sk = CurrentBodyClip ? CurrentBodyClip->GetSkeleton() : nullptr;
+	const int32 Bone = Sk ? Sk->GetReferenceSkeleton().FindBoneIndex(TEXT("tag_origin")) : INDEX_NONE;
+	if (Bone == INDEX_NONE) return;
+	const int32 N = 32;
+	const float Len = CurrentBodyClip->GetPlayLength();
+	TArray<FVector> P;
+	for (int32 i = 0; i <= N; ++i)
+	{
+		FTransform T;
+		// En el editor, los datos crudos: recién cargado, el clip comprimido todavía devolvía la pose de referencia (recorrido 0).
+#if WITH_EDITOR
+		CurrentBodyClip->GetBoneTransform(T, FSkeletonPoseBoneIndex(Bone), Len * i / N, CurrentBodyClip->GetDataModel() != nullptr);
+#else
+		CurrentBodyClip->GetBoneTransform(T, FSkeletonPoseBoneIndex(Bone), Len * i / N, false);
+#endif
+		P.Add(T.GetLocation());
+	}
+	const FVector Travel = P.Last() - P[0];
+	ClipRootTravel = Travel;
+	// Altura máxima del recorrido (en un vault el final puede quedar más bajo que el pico).
+	float MaxZ = 0.f;
+	for (const FVector& V : P) MaxZ = FMath::Max(MaxZ, V.Z - P[0].Z);
+	const float H2 = Travel.Size2D();
+	if (CVarMantleClipCurve.GetValueOnGameThread() == 0 || MaxZ < 30.f) return;
+	float Peak = 0.f;
+	for (int32 i = 0; i <= N; ++i)
+	{
+		// Monótonas: la cápsula no baja (el target ya está arriba) ni retrocede.
+		Peak = FMath::Max(Peak, FMath::Clamp((P[i].Z - P[0].Z) / FMath::Max(Travel.Z > 30.f ? Travel.Z : MaxZ, 1.f), 0.f, 1.f));
+		ClipVCurve.Add(Peak);
+		const float H = H2 > 5.f ? FMath::Clamp(FVector::Dist2D(P[i], P[0]) / H2, 0.f, 1.f) : float(i) / N;
+		ClipHCurve.Add(ClipHCurve.Num() ? FMath::Max(ClipHCurve.Last(), H) : H);
+	}
+	ClipVCurve.Last() = 1.f;
+	ClipHCurve.Last() = 1.f;
+}
+
+float UMW19MantleComponent::SampleCurve(const TArray<float>& Curve, float Alpha) const
+{
+	const float F = FMath::Clamp(Alpha, 0.f, 1.f) * (Curve.Num() - 1);
+	const int32 I0 = FMath::FloorToInt(F), I1 = FMath::Min(I0 + 1, Curve.Num() - 1);
+	return FMath::Lerp(Curve[I0], Curve[I1], F - I0);
+}
+
+const FMantleTierConfig* UMW19MantleComponent::FindTierConfig(EMW19MantleTier Tier) const
+{
+	for (const FMantleTierConfig& T : MantleTiers)
+	{
+		if (T.Tier == Tier) return &T;
+	}
+	return nullptr;
+}
+
 bool UMW19MantleComponent::TryStartMantle()
 {
 	FMantleDetectionResult Detection;
@@ -361,12 +424,30 @@ bool UMW19MantleComponent::TryStartMantle()
 	{
 		return false;
 	}
+	return StartMantle(Detection, EMW19MantleDrive::Full);
+}
 
-	const FMantleTierConfig* TierCfg = SelectTierForHeight(Detection.ObstacleHeightCm);
-	if (!TierCfg || !OwnerCharacter)
+bool UMW19MantleComponent::StartMantleVisual(EMW19MantleTier Tier, bool bVault)
+{
+	FMantleDetectionResult D;
+	D.bValid = true;
+	D.bIsVault = bVault;
+	D.SelectedTier = Tier;
+	return StartMantle(D, EMW19MantleDrive::Visual);
+}
+
+bool UMW19MantleComponent::StartMantle(const FMantleDetectionResult& Detection, EMW19MantleDrive InDrive)
+{
+	if (!OwnerCharacter) OwnerCharacter = Cast<ACharacter>(GetOwner());
+	if (!OwnerMovement && OwnerCharacter) OwnerMovement = OwnerCharacter->GetCharacterMovement();
+	const FMantleTierConfig* TierCfg = FindTierConfig(Detection.SelectedTier);
+	if (!TierCfg || !OwnerCharacter || !Detection.bValid)
 	{
 		return false;
 	}
+	if (bIsMantling) FinishMantle();
+	Drive = InDrive;
+	bCurrentVault = Detection.bIsVault;
 
 	CurrentTier = Detection.SelectedTier;
 	LastDetection = Detection;
@@ -410,13 +491,18 @@ bool UMW19MantleComponent::TryStartMantle()
 		FMath::Lerp(MantleStartLocation.Y, MantleTargetLocation.Y, 0.25f),
 		FMath::Max(MantleStartLocation.Z, Detection.LedgeTopPoint.Z + CapsuleHalfHeight + SurfaceContactMarginCm + 4.f));
 
-	if (OwnerMovement)
+	BuildClipCurves();
+	if (OwnerMovement && Drive != EMW19MantleDrive::Visual)
 	{
 		OwnerMovement->StopMovementImmediately();
 		OwnerMovement->SetMovementMode(MOVE_Flying);
+		// En vuelo el input de caminar seguiría moviendo la cápsula encima del recorrido del mantle.
+		SavedMaxFlySpeed = OwnerMovement->MaxFlySpeed;
+		OwnerMovement->MaxFlySpeed = 0.f;
 	}
 
-	if (UCapsuleComponent* Capsule = OwnerCharacter->GetCapsuleComponent())
+	UCapsuleComponent* Capsule = Drive != EMW19MantleDrive::Visual ? OwnerCharacter->GetCapsuleComponent() : nullptr;
+	if (Capsule)
 	{
 		SavedCollisionEnabled = Capsule->GetCollisionEnabled();
 		bSavedCollisionCaptured = true;
@@ -441,9 +527,13 @@ void UMW19MantleComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	MantleTimeElapsed += DeltaTime;
 	const float Alpha = GetMantleAlpha();
-	UpdateCapsuleTransform(Alpha);
+	if (Drive == EMW19MantleDrive::Full) UpdateCapsuleTransform(Alpha);
 
-	if (Alpha >= 1.f)
+	// Servidor de un cliente remoto: la posición la manda el cliente; si sus movimientos vienen atrasados (un tirón del cliente),
+	// se espera a que llegue arriba o avise que terminó (hasta 4 s) antes de volver a caminar, o el servidor lo dejaría caer del borde.
+	const bool bWaitClient = Drive == EMW19MantleDrive::FollowClient && MantleTimeElapsed < ActiveMantleDuration + 4.f
+		&& FVector::Dist(OwnerCharacter->GetActorLocation(), MantleTargetLocation) > 15.f;
+	if (Alpha >= 1.f && !bWaitClient)
 	{
 		FinishMantle();
 	}
@@ -456,13 +546,14 @@ void UMW19MantleComponent::UpdateCapsuleTransform(float Alpha)
 		return;
 	}
 
-	// Curva vertical: sube rápido al principio (primer ~55 % del clip) para apoyar manos y superar el borde.
-	float VAlpha = VerticalMotionCurve
+	// Curva vertical: la del clip de cuerpo si tiene subida en tag_origin; si no, sube rápido al principio (primer ~55 % del
+	// clip) para apoyar manos y superar el borde.
+	float VAlpha = ClipVCurve.Num() > 1 ? SampleCurve(ClipVCurve, Alpha) : VerticalMotionCurve
 		? FMath::Clamp(VerticalMotionCurve->GetFloatValue(Alpha), 0.f, 1.f)
 		: FMath::InterpEaseOut(0.f, 1.f, FMath::Clamp(Alpha / 0.65f, 0.f, 1.f), 2.5f);
 
 	// Curva horizontal: arranca suave y acelera al empujarse encima del borde (30..100 % del clip).
-	float HAlpha = HorizontalMotionCurve
+	float HAlpha = ClipHCurve.Num() > 1 ? SampleCurve(ClipHCurve, Alpha) : HorizontalMotionCurve
 		? FMath::Clamp(HorizontalMotionCurve->GetFloatValue(Alpha), 0.f, 1.f)
 		: FMath::SmoothStep(0.15f, 1.f, Alpha);
 
@@ -475,9 +566,9 @@ void UMW19MantleComponent::UpdateCapsuleTransform(float Alpha)
 
 void UMW19MantleComponent::FinishMantle()
 {
-	if (OwnerCharacter)
+	if (OwnerCharacter && Drive != EMW19MantleDrive::Visual)
 	{
-		OwnerCharacter->SetActorLocation(MantleTargetLocation, false);
+		if (Drive == EMW19MantleDrive::Full) OwnerCharacter->SetActorLocation(MantleTargetLocation, false);
 
 		if (UCapsuleComponent* Capsule = OwnerCharacter->GetCapsuleComponent())
 		{
@@ -493,8 +584,10 @@ void UMW19MantleComponent::FinishMantle()
 		}
 	}
 
-	if (OwnerMovement)
+	if (OwnerMovement && Drive != EMW19MantleDrive::Visual)
 	{
+		if (SavedMaxFlySpeed >= 0.f) OwnerMovement->MaxFlySpeed = SavedMaxFlySpeed;
+		SavedMaxFlySpeed = -1.f;
 		OwnerMovement->SetMovementMode(MOVE_Walking);
 		if (ExitForwardBoostSpeed > 0.f)
 		{
@@ -512,3 +605,79 @@ void UMW19MantleComponent::FinishMantle()
 
 	OnMantleEnded.Broadcast(FinishedTier);
 }
+
+// ---------------- Prueba: cg_spawnMantleBox alto_cm [distancia_cm=120] [grosor_cm=200] [ancho_cm=300] ----------------
+// Caja apoyada en el piso delante del jugador local, para probar cada tier de altura (grosor < MaxVaultThicknessCm = vault).
+#include "Engine/StaticMeshActor.h"
+#include "EngineUtils.h"
+#include "Engine/StaticMesh.h"
+#include "Components/StaticMeshComponent.h"
+#include "Kismet/GameplayStatics.h"
+#include "HAL/IConsoleManager.h"
+
+static void SpawnMantleBoxCommand(const TArray<FString>& Args, UWorld* World)
+{
+	APawn* Pawn = World ? UGameplayStatics::GetPlayerPawn(World, 0) : nullptr;
+	// 5º argumento "remote" (en el servidor): delante del pawn de un cliente remoto.
+	if (World && Args.Num() > 4 && Args[4] == TEXT("remote"))
+	{
+		for (TActorIterator<APawn> It(World); It; ++It)
+		{
+			if (It->IsPlayerControlled() && !It->IsLocallyControlled()) { Pawn = *It; break; }
+		}
+	}
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!Pawn || !Cube) return;
+	const float H = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 100.f;
+	const float Dist = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 120.f;
+	const float Thick = Args.Num() > 2 ? FCString::Atof(*Args[2]) : 200.f;
+	const float Width = Args.Num() > 3 ? FCString::Atof(*Args[3]) : 300.f;
+	const FVector Fwd = Pawn->GetActorForwardVector().GetSafeNormal2D();
+	FVector Base = Pawn->GetActorLocation() + Fwd * (Dist + Thick * 0.5f);
+	FHitResult Floor;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19MantleBoxFloor), false, Pawn);
+	if (World->LineTraceSingleByChannel(Floor, Base + FVector(0, 0, 50.f), Base - FVector(0, 0, 1000.f), ECC_Visibility, Q)) Base = Floor.ImpactPoint;
+	// Mismo nombre en servidor y cliente (se crean en el mismo orden) + direccionable por red: el cliente parado encima manda
+	// la caja como base del movimiento; con una caja que el servidor no conoce, la posición relativa se tomaba como absoluta.
+	static int32 BoxCount = 0;
+	FActorSpawnParameters SP;
+	SP.Name = *FString::Printf(TEXT("MantleTestBox_%d"), BoxCount++);
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AStaticMeshActor* Box = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Base + FVector(0, 0, H * 0.5f), Fwd.Rotation(), SP);
+	if (!Box) return;
+	Box->SetNetAddressable();
+	Box->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+	Box->GetStaticMeshComponent()->SetStaticMesh(Cube);
+	Box->SetActorScale3D(FVector(Thick / 100.f, Width / 100.f, H / 100.f));
+	Box->GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAll"));
+	// No se replica (un StaticMeshActor creado en juego no manda la malla): en red se corre en el servidor con "remote" y en el
+	// cliente sin él, con el pawn quieto, y cada uno tiene su copia en el mismo lugar.
+	UE_LOG(LogTemp, Display, TEXT("[MANTLE] caja de %.0f cm de alto a %.0f cm (grosor %.0f, ancho %.0f)"), H, Dist, Thick, Width);
+}
+static FAutoConsoleCommandWithWorldAndArgs GSpawnMantleBoxCommand(TEXT("cg_spawnMantleBox"),
+	TEXT("Caja de prueba para el mantle delante del jugador: cg_spawnMantleBox alto_cm [distancia_cm=120] [grosor_cm=200] [ancho_cm=300]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SpawnMantleBoxCommand));
+
+// cg_dumpClipBones /ruta/al/clip [t]: transform local de los huesos del brazo izquierdo y tag_weapon (para comparar formatos).
+static void DumpClipBonesCommand(const TArray<FString>& Args, UWorld*)
+{
+	if (Args.Num() < 1) return;
+	const FString Name = FPackageName::GetShortName(Args[0]);
+	UAnimSequence* Seq = LoadObject<UAnimSequence>(nullptr, *FString::Printf(TEXT("%s.%s"), *Args[0], *Name));
+	USkeleton* Sk = Seq ? Seq->GetSkeleton() : nullptr;
+	if (!Sk) { UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP] no se encontró %s"), *Args[0]); return; }
+	const float T = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 0.f;
+	UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP] %s esqueleto %s largo %.2f t %.2f"), *Name, *Sk->GetName(), Seq->GetPlayLength(), T);
+	for (const TCHAR* B : { TEXT("tag_torso"), TEXT("j_clavicle_le"), TEXT("j_shoulder_le"), TEXT("j_elbow_le"), TEXT("j_wrist_le"), TEXT("tag_weapon"), TEXT("j_wrist_ri") })
+	{
+		const int32 I = Sk->GetReferenceSkeleton().FindBoneIndex(B);
+		if (I == INDEX_NONE) continue;
+		FTransform X;
+		Seq->GetBoneTransform(X, FSkeletonPoseBoneIndex(I), T, true);
+		const FTransform& Ref = Sk->GetReferenceSkeleton().GetRefBonePose()[I];
+		UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP]   %s T=%s R=%s | ref T=%s R=%s"), B, *X.GetTranslation().ToCompactString(), *X.Rotator().ToCompactString(), *Ref.GetTranslation().ToCompactString(), *Ref.Rotator().ToCompactString());
+	}
+}
+static FAutoConsoleCommandWithWorldAndArgs GDumpClipBonesCommand(TEXT("cg_dumpClipBones"),
+	TEXT("cg_dumpClipBones /Game/ruta/clip [t]: transform local del brazo izquierdo y tag_weapon del clip."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&DumpClipBonesCommand));

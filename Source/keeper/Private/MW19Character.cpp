@@ -264,6 +264,7 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 
 	// Cuerpo en primera persona (ver el header): solo lo ve el dueño, sin sombra ni colisión. Arranca apagado; UpdateFPBody lo
 	// prende cuando el personaje es local.
+	MantleComponent = CreateDefaultSubobject<UMW19MantleComponent>(TEXT("MantleComponent"));
 	FPBodyMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("FPBodyMesh"));
 	FPBodyMesh->SetupAttachment(GetMesh());
 	FPBodyMesh->SetOnlyOwnerSee(true);
@@ -393,6 +394,7 @@ static TAutoConsoleVariable<int32> CVarOwnerBodyShadow(TEXT("cg_ownerBodyShadow"
 void AMW19Character::BeginPlay()
 {
 	Super::BeginPlay();
+	if (MantleComponent) MantleComponent->OnMantleEnded.AddUniqueDynamic(this, &AMW19Character::HandleMantleEnded);
 	if (HasAuthority())
 	{
 		Health = MaxHealth;
@@ -701,6 +703,9 @@ void AMW19Character::Tick(float DeltaTime)
 	TickAutoTest(DeltaTime);
 	TickWeaponSwitch(DeltaTime);
 	UpdateTPAnimState(DeltaTime);
+	TickMantleNet(DeltaTime);
+	// Trepando no se apunta (vuelve solo al terminar si se sigue apretando: el bloque de ADS de abajo lo reaplica).
+	if (IsMantling() && bCommittedAimState) CommitAimState(false);
 	UpdateFPBody();
 	UpdateSlideAnimation();
 	if (bSlideCancelJump && GetCharacterMovement() && GetCharacterMovement()->IsFalling()) bSlideCancelJump = false;
@@ -1778,12 +1783,18 @@ void AMW19Character::Input_JumpOrMantle()
 {
 	MW19_REC(JumpOrMantle, FVector2D::ZeroVector)
 	UMW19MovementComponent* Move = GetMW19Movement();
-	if (!Move) return;
+	if (!Move || IsMantling()) return;
 
 	if (Move->IsProne())
 	{
 		// Tumbado + Espacio = levantarse DE PIE del todo (no salta en el mismo apretón).
 		Move->StandUpFromProne();
+		return;
+	}
+
+	// Mantle primero (en el piso o en el aire): si hay un borde trepable adelante no se salta.
+	if (!bIsCrouched && TryStartMantleFromInput())
+	{
 		return;
 	}
 
@@ -1803,10 +1814,151 @@ void AMW19Character::Input_JumpOrMantle()
 		return;
 	}
 
-	// Intentamos mantle primero; si no hay obstáculo mantleable, salto normal
-	if (!Move->TryMantle())
+	// Salto normal (el mantle ya se probó arriba con UMW19MantleComponent; el TryMantle viejo del movimiento no se usa).
+	Jump();
+}
+
+bool AMW19Character::IsMantling() const
+{
+	return MantleComponent && MantleComponent->IsMantling();
+}
+
+static TAutoConsoleVariable<int32> CVarMantleLog(TEXT("cg_mantleLog"), 0,
+	TEXT("1 = [MANTLE] al empezar/terminar y cada 0,1 s (tier, tiempo, posición, pesos del viewmodel)."), ECVF_Default);
+
+bool AMW19Character::TryStartMantleFromInput()
+{
+	if (!MantleComponent || bDead || bSwitchingWeapon)
 	{
-		Jump();
+		return false;
+	}
+	FMantleDetectionResult D;
+	if (!MantleComponent->CanMantle(D) || !MantleComponent->StartMantle(D, EMW19MantleDrive::Full))
+	{
+		return false;
+	}
+	if (CVarMantleLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLE] %s: empieza tier %d %s altura %.1f cm, de %s a %s (%.2f s) | tag_origin del clip TP %s"), *GetName(), (int32)D.SelectedTier, D.bIsVault ? TEXT("por encima") : TEXT("arriba"),
+			D.ObstacleHeightCm, *GetActorLocation().ToCompactString(), *D.TargetCapsuleLocation.ToCompactString(), MantleComponent->GetMantleDuration(), *MantleComponent->ClipRootTravel.ToCompactString());
+	}
+	if (HasAuthority())
+	{
+		++MantleRep.Seq;
+		MantleRep.Tier = (uint8)D.SelectedTier;
+		MantleRep.bVault = D.bIsVault;
+	}
+	else
+	{
+		Server_StartMantle(D);
+	}
+	return true;
+}
+
+void AMW19Character::Server_StartMantle_Implementation(FMantleDetectionResult Detection)
+{
+	if (!MantleComponent || bDead || FVector::Dist(Detection.TargetCapsuleLocation, GetActorLocation()) > 400.f)
+	{
+		return;
+	}
+	if (!MantleComponent->StartMantle(Detection, EMW19MantleDrive::FollowClient))
+	{
+		return;
+	}
+	MantleNetGrace = 0.3f;
+	++MantleRep.Seq;
+	MantleRep.Tier = (uint8)Detection.SelectedTier;
+	MantleRep.bVault = Detection.bIsVault;
+	if (CVarMantleLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLE] %s (servidor): tier %d del cliente, sigue su posición"), *GetName(), (int32)Detection.SelectedTier);
+	}
+}
+
+void AMW19Character::HandleMantleEnded(EMW19MantleTier Tier)
+{
+	MantleFlyGuard = 2.f;
+	if (IsLocallyControlled() && !HasAuthority())
+	{
+		Server_EndMantle();
+	}
+}
+
+void AMW19Character::Server_EndMantle_Implementation()
+{
+	MantleFlyGuard = 2.f;
+	MantleNetGrace = FMath::Max(MantleNetGrace, 0.3f);
+	if (MantleComponent) MantleComponent->FinishFromRemote();
+}
+
+void AMW19Character::OnRep_MantleRep()
+{
+	// Recién creado el actor (al entrar al juego o al aparecer en relevancia) llega el valor viejo: no se reproduce. El valor
+	// por defecto (Seq 0) no se replica, así que no se puede esperar a una primera réplica.
+	const bool bFirst = !bMantleRepSeen && GetWorld() && GetWorld()->GetTimeSeconds() - CreationTime < 1.f;
+	bMantleRepSeen = true;
+	if (bFirst || MantleRep.Seq == LastMantleRepSeq || !MantleComponent || IsLocallyControlled())
+	{
+		LastMantleRepSeq = MantleRep.Seq;
+		return;
+	}
+	LastMantleRepSeq = MantleRep.Seq;
+	MantleComponent->StartMantleVisual((EMW19MantleTier)MantleRep.Tier, MantleRep.bVault);
+	if (CVarMantleLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLE] %s (remoto): tier %d %s"), *GetName(), (int32)MantleRep.Tier, MantleRep.bVault ? TEXT("por encima") : TEXT("arriba"));
+	}
+}
+
+void AMW19Character::TickMantleNet(float DeltaTime)
+{
+	if (MantleComponent && CVarMantleLog.GetValueOnGameThread() != 0 && IsMantling())
+	{
+		static float Acc = 0.f;
+		if ((Acc += DeltaTime) >= 0.1f)
+		{
+			Acc = 0.f;
+			UE_LOG(LogKeeper, Display, TEXT("[MANTLE] %s: t %.2f / %.2f pos %s modo %d"), *GetName(), MantleComponent->GetMantleTimeElapsed(), MantleComponent->GetMantleDuration(),
+				*GetActorLocation().ToCompactString(), GetCharacterMovement() ? (int32)GetCharacterMovement()->MovementMode.GetValue() : -1);
+		}
+	}
+	// Posición en el segundo después del mantle (corrección del servidor = salto en estos valores).
+	{
+		static TMap<const AMW19Character*, float> After;
+		float& A = After.FindOrAdd(this);
+		if (IsMantling()) A = 1.f;
+		else if (A > 0.f)
+		{
+			const float Prev = A;
+			A -= DeltaTime;
+			if (CVarMantleLog.GetValueOnGameThread() != 0 && FMath::FloorToInt(Prev * 4.f) != FMath::FloorToInt(A * 4.f))
+			{
+				UE_LOG(LogKeeper, Display, TEXT("[MANTLE] %s: después %.2f s pos %s modo %d"), *GetName(), 1.f - A, *GetActorLocation().ToCompactString(),
+					GetCharacterMovement() ? (int32)GetCharacterMovement()->MovementMode.GetValue() : -1);
+			}
+		}
+	}
+	if (MantleFlyGuard > 0.f)
+	{
+		MantleFlyGuard -= DeltaTime;
+		UCharacterMovementComponent* CMC = GetCharacterMovement();
+		if (CMC && !IsMantling() && CMC->MovementMode == MOVE_Flying)
+		{
+			CMC->SetMovementMode(MOVE_Walking);
+			if (CVarMantleLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[MANTLE] %s: quedó en vuelo después del mantle -> caminar"), *GetName());
+		}
+	}
+	if (!HasAuthority() || IsLocallyControlled() || !GetCharacterMovement())
+	{
+		return;
+	}
+	MantleNetGrace = IsMantling() ? 0.3f : FMath::Max(MantleNetGrace - DeltaTime, 0.f);
+	const bool bWant = IsMantling() || MantleNetGrace > 0.f;
+	if (bWant != bMantleNetFlags)
+	{
+		bMantleNetFlags = bWant;
+		GetCharacterMovement()->bIgnoreClientMovementErrorChecksAndCorrection = bWant;
+		GetCharacterMovement()->bServerAcceptClientAuthoritativePosition = bWant;
 	}
 }
 
@@ -1850,6 +2002,10 @@ bool AMW19Character::IsReloadADSEnabled() const
 
 void AMW19Character::CommitAimState(bool bNewIsAiming)
 {
+	if (bNewIsAiming && IsMantling())
+	{
+		return;
+	}
 	if (bNewIsAiming == bCommittedAimState)
 	{
 		return; // ya está en ese estado, no hay nada que hacer
@@ -1973,7 +2129,7 @@ void AMW19Character::Input_Fire()
 
 	// Arma recogida contra la pared: no dispara. En el slide, recién a partir de cg_slideFireTime. Tiro a tiro: un
 	// disparo por apretón.
-	if (IsSlideFireBlocked() || bWeaponRetracted || bSwitchingWeapon || !CurrentWeapon || (WeaponComponent->IsSemiAuto() && ShotsThisTriggerPull > 0))
+	if (IsSlideFireBlocked() || IsMantling() || bWeaponRetracted || bSwitchingWeapon || !CurrentWeapon || (WeaponComponent->IsSemiAuto() && ShotsThisTriggerPull > 0))
 	{
 		return;
 	}
@@ -3309,6 +3465,7 @@ void AMW19Character::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 	DOREPLIFETIME(AMW19Character, WeaponSlots);
 	DOREPLIFETIME(AMW19Character, ActiveWeaponSlot);
 	DOREPLIFETIME_CONDITION(AMW19Character, TPAnimState, COND_SkipOwner);
+	DOREPLIFETIME_CONDITION(AMW19Character, MantleRep, COND_SkipOwner);
 	DOREPLIFETIME(AMW19Character, Health);
 }
 
@@ -4661,6 +4818,10 @@ void AMW19Character::UpdateSlideAnimation()
 	{
 		return;
 	}
+	if (UpdateMantleAnimation(AnimInst))
+	{
+		return;
+	}
 	if (SlideGestureClips.Num() < 7)
 	{
 		SlideGestureClips.SetNum(7);
@@ -4782,6 +4943,60 @@ void AMW19Character::UpdateSlideAnimation()
 		UE_LOG(LogKeeper, Display, TEXT("[SLIDEGEST] fase %d t=%.2f peso %.2f delta T=%s R=%s"), SlidePhase, SlidePhaseTime, ClipWeight,
 			*Delta.GetTranslation().ToCompactString(), *Delta.Rotator().ToCompactString());
 	}
+}
+
+static TAutoConsoleVariable<float> CVarMantleVMBlend(TEXT("cg_mantleVMBlend"), 0.08f,
+	TEXT("Segundos de entrada (y de salida, x1,5) del gesto de mantle del viewmodel."), ECVF_Default);
+
+// Mantle en el viewmodel: igual que el slide, el clip base mueve el brazo izquierdo por la capa de gesto del ABP (la mano
+// apoya en el borde) y el _rhand trae en tag_weapon el movimiento del arma, que se aplica a todo el viewmodel. La calibración
+// de las manos sobre el borde (GetCurrentVMHandOffset, cm en los ejes de tag_torso) se suma mientras la mano está apoyada.
+bool AMW19Character::UpdateMantleAnimation(UMW19WeaponAnimInstance* AnimInst)
+{
+	const bool bOn = IsMantling() && MantleComponent->GetCurrentMantleVMClip() && MantleComponent->GetCurrentMantleVMRHandClip();
+	if (!bOn)
+	{
+		if (bMantleAnimWasOn)
+		{
+			bMantleAnimWasOn = false;
+			AnimInst->SetGesture(nullptr, 0.f, 0.f);
+			SlideWeaponDelta = FTransform::Identity;
+			SlidePhase = 0;
+			SlideClipDelta = FTransform::Identity;
+			SlideBlendPhase = 0;
+		}
+		return false;
+	}
+	bMantleAnimWasOn = true;
+	UAnimSequence* Left = MantleComponent->GetCurrentMantleVMClip();
+	UAnimSequence* Right = MantleComponent->GetCurrentMantleVMRHandClip();
+	const float Dur = FMath::Max(MantleComponent->GetMantleDuration(), 0.05f);
+	const float Elapsed = FMath::Min(MantleComponent->GetMantleTimeElapsed(), Dur);
+	const float Blend = FMath::Max(CVarMantleVMBlend.GetValueOnGameThread(), 0.01f);
+	const float W = FMath::SmoothStep(0.f, Blend, Elapsed) * (1.f - FMath::SmoothStep(Dur - Blend * 1.5f, Dur, Elapsed));
+	const float TL = FMath::Min(Elapsed * Left->GetPlayLength() / Dur, Left->GetPlayLength());
+	const float TR = FMath::Min(Elapsed * Right->GetPlayLength() / Dur, Right->GetPlayLength());
+	AnimInst->SetGesture(Left, TL, W);
+	SlidePoseWeight = 0.f;
+	SlideWeaponDelta = FTransform::Identity;
+	USkeleton* Skel = Right->GetSkeleton();
+	const int32 Bone = Skel ? Skel->GetReferenceSkeleton().FindBoneIndex(TEXT("tag_weapon")) : INDEX_NONE;
+	if (Bone != INDEX_NONE)
+	{
+		FTransform Raw;
+		Right->GetBoneTransform(Raw, FSkeletonPoseBoneIndex(Bone), TR, true);
+		// Mano apoyada en el borde: la primera mitad del clip (entra y sale suave).
+		const float Plant = FMath::SmoothStep(0.05f, 0.2f, Elapsed / Dur) * (1.f - FMath::SmoothStep(0.45f, 0.65f, Elapsed / Dur));
+		FTransform Delta(Raw.GetRotation().GetNormalized(), Raw.GetTranslation() + MantleComponent->GetCurrentVMHandOffset() * Plant);
+		Delta.BlendWith(FTransform::Identity, 1.f - W);
+		SlideWeaponDelta = Delta;
+	}
+	if (CVarMantleLog.GetValueOnGameThread() > 1)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLEVM] t %.2f peso %.2f clip %s %.2f / %s %.2f delta T=%s R=%s"), Elapsed, W, *Left->GetName(), TL, *Right->GetName(), TR,
+			*SlideWeaponDelta.GetTranslation().ToCompactString(), *SlideWeaponDelta.Rotator().ToCompactString());
+	}
+	return true;
 }
 
 static TAutoConsoleVariable<FString> CVarSlidePoseRot(TEXT("cg_slidePoseRot"), TEXT("-1 2 -12"), // contra el video 00-10-11 6,0 s (M4): alza ~(752,885) y guion ~(862,650) a 1080p; keeper (781,877) y (863,640)
@@ -5148,6 +5363,9 @@ void AMW19Character::UpdateProneViewPitch(float DeltaTime)
 	PCM->ViewPitchMax = FMath::Lerp(DefaultViewPitchMax, CVarPronePitchMax.GetValueOnGameThread(), A);
 }
 
+static TAutoConsoleVariable<int32> CVarMantleFPBody(TEXT("cg_mantleFPBody"), 0,
+	TEXT("Cuerpo en primera persona durante el mantle: 0 = oculto (el clip sube las rodillas y el torso al borde, delante de la cámara; la sombra la da la malla entera); 1 = visible."), ECVF_Default);
+
 // Cuerpo a tierra el torso queda horizontal debajo de la cámara: el arco lo metería en cuadro y las piernas quedan detrás (no
 // se ven), así que la malla de primera persona se apaga (también mientras la cápsula baja o sube de cuerpo a tierra).
 bool AMW19Character::IsFPBodyProne() const
@@ -5165,7 +5383,7 @@ void AMW19Character::UpdateFPBody()
 	}
 	UMW19BodyAnimInstance* Source = Cast<UMW19BodyAnimInstance>(GetMesh()->GetAnimInstance());
 	const bool bWant = !GDebugCamHideFP && CVarFPBody.GetValueOnGameThread() != 0 && IsLocallyControlled() && GetNetMode() != NM_DedicatedServer
-		&& Source && GetMesh()->GetSkeletalMeshAsset() && !bDead && !IsFPBodyProne();
+		&& Source && GetMesh()->GetSkeletalMeshAsset() && !bDead && !IsFPBodyProne() && !(IsMantling() && CVarMantleFPBody.GetValueOnGameThread() == 0);
 	if (bWant && !bFPBodyLinked)
 	{
 		// Misma malla y materiales que el cuerpo; su anim instance solo copia la pose (se actualiza después del cuerpo).

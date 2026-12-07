@@ -8,9 +8,20 @@
 #include "WeaponStats.h"
 #include "MW19BodyAnimInstance.h"
 #include "MW19Ragdoll.h"
+#include "MW19MantleComponent.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
+
+// Inicio de un mantle que el servidor replica a los demás (COND_SkipOwner): +1 por mantle, tier y si pasa por encima.
+USTRUCT()
+struct FMW19MantleRep
+{
+	GENERATED_BODY()
+	UPROPERTY() uint8 Seq = 0;
+	UPROPERTY() uint8 Tier = 0;
+	UPROPERTY() bool bVault = false;
+};
 class UMW19CameraComponent;
 class UMW19WeaponComponent;
 class UInputMappingContext;
@@ -380,6 +391,36 @@ protected:
 	UFUNCTION(Server, Unreliable)
 	void Server_SetTPAnimState(FMW19TPAnimState NewState);
 	void UpdateTPAnimState(float DeltaTime);
+
+	// ---------------- Mantle (UMW19MantleComponent) ----------------
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Mantle", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UMW19MantleComponent> MantleComponent;
+	UPROPERTY(ReplicatedUsing = OnRep_MantleRep)
+	FMW19MantleRep MantleRep;
+	uint8 LastMantleRepSeq = 0;
+	bool bMantleRepSeen = false;
+	UFUNCTION()
+	void OnRep_MantleRep();
+	UFUNCTION(Server, Reliable)
+	void Server_StartMantle(FMantleDetectionResult Detection);
+	bool TryStartMantleFromInput();
+	UFUNCTION(Server, Reliable)
+	void Server_EndMantle();
+	UFUNCTION()
+	void HandleMantleEnded(EMW19MantleTier Tier);
+	// Después de un mantle: movimientos atrasados del cliente (o una corrección) podían dejar el modo de vuelo puesto.
+	float MantleFlyGuard = 0.f;
+	// Servidor de un cliente remoto: durante el mantle (y un poco después) acepta la posición del cliente.
+	float MantleNetGrace = 0.f;
+	bool bMantleNetFlags = false;
+	void TickMantleNet(float DeltaTime);
+	// Viewmodel: gesto del brazo izquierdo + movimiento del arma del clip _rhand (como el slide).
+	bool UpdateMantleAnimation(class UMW19WeaponAnimInstance* AnimInst);
+	bool bMantleAnimWasOn = false;
+public:
+	UMW19MantleComponent* GetMantleComponent() const { return MantleComponent; }
+	bool IsMantling() const;
+private:
 
 
 public:

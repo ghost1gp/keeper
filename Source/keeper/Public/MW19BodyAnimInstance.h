@@ -411,7 +411,12 @@ private:
 	FVector SmoothedDir = FVector::ForwardVector;
 	// Después de invertir la marcha con input, el andar se sostiene este tiempo mientras la física vuelve a acelerar.
 	float DirHoldTimer = 0.f;
-	float CrawlVMW = 1.f;          // peso del tren superior del viewmodel (0 = arrastre cuerpo a tierra)
+	float CrawlVMW = 1.f;
+	float MantleW = 0.f;           // peso del clip de mantle a cuerpo entero
+	float MantleClipTime = 0.f;
+	const FMW19BakedClip* MantleClip = nullptr;
+	float MantleLogTimer = 0.f;
+	void NudgeArms(const FVector& DeltaCS, float Weight);          // peso del tren superior del viewmodel (0 = arrastre cuerpo a tierra)
 	float VMSpineDeg = 0.f;        // giro del torso del viewmodel que toma la columna
 	float TPChestYawIn = 0.f, TPChestYawOut = 0.f;
 	float BoneYawCS(int32 Bone, const FVector& FwdCS) const;
