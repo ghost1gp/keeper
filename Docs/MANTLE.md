@@ -42,8 +42,37 @@
 `cg_spawnMantleBox h [dist=120] [grosor=200] [ancho=300] [remote]`, `cg_dumpClipBones /Game/ruta [t]`,
 `cg_mantleLog 1|2`, `cg_tpVMLog 1` (agrega `[TPMANTLE]`).
 
+## Pulido 2026-12-06 (2)
+- **Mano izquierda FP sobre el borde** (`UMW19ArmsMeshComponent::PlantLeftHandOnLedge`, `cg_mantleHandPlant`):
+  - Es un IK de dos huesos al final de la malla de brazos, el mismo que pega la mano al arma.
+  - La palma se arma con j_wrist_le y los nudillos j_metaindex/metamid/metapinky_le_1. La piel queda `cg_mantleHandSkin` 2,2 cm debajo.
+  - La mano queda boca abajo, con los dedos hacia adentro del muro.
+  - Objetivo: la posición lateral del clip, la profundidad acotada a `cg_mantleHandDepth` (6–14 cm) desde la cara del muro y la altura LedgeTop + `GetCurrentVMHandOffset().Z` (0,1 cm). X/Y del offset corren el objetivo adentro del muro y al costado.
+  - Ventana de apoyo: `cg_mantlePlantIn 0.08 0.2` y `cg_mantlePlantOut 0.45 0.62` (en alfa del clip).
+  - **FOV del viewmodel**: los brazos se dibujan con FirstPersonFieldOfView (70°), mientras que el mundo usa 90°. Para que la palma se VEA sobre el borde, el objetivo se acerca al eje de la cámara por tan(70/2)/tan(90/2) a la misma profundidad (`cg_mantleHandFovComp`). Con 0 queda al ras en el mundo (0,10 cm), pero en pantalla aparece corrida.
+  - Medido: el clip deja la palma 23–32 cm arriba del borde en el tier 3 y 30–41 cm abajo en los tiers 4 y 5. Con el IK queda a 1–9 px del borde en pantalla.
+  - En los tiers 1 a 4 el borde queda debajo del cuadro (y > 1) casi todo el apoyo, así que la mano no se ve. Pasa lo mismo con el clip solo.
+  - `GetCurrentVMHandOffset` ya no se suma al delta de tag_weapon (movía el arma entera).
+- **Pies TP al final** (`cg_tpMantleFootBlend 0.18`):
+  - En los últimos 0,18 s y mientras se desvanece el clip, la pose sube o baja para que la suela del pie más bajo quede a `GetCurrentTPFootOffsetZ` (0,1 cm) del piso que tiene debajo. Se traza bajo cada pie.
+  - Después, `cg_footFloor` arranca desde esa corrección, sin salto.
+  - Nota: los 13–20 cm de antes eran la altura del tobillo; la suela quedaba a 1–3 cm.
+- **Vault que cruza**:
+  - Detección: con muro delgado, una traza horizontal desde atrás busca la cara de atrás y mide el grosor.
+  - Después la cápsula de pie baja del otro lado, a `VaultLandingClearanceCm` 30 de la cara de atrás. Acepta hasta `MaxVaultDropCm` 150 bajo el piso de partida y exige piso caminable.
+  - También se pide lugar libre arriba del muro. Si falta algo, se sube encima.
+  - El aterrizaje es `TargetCapsuleLocation`, y `VaultThicknessCm` va en la detección: llega por RPC al servidor.
+  - Movimiento (`VaultPos`):
+    - sube frenando hasta que la base de la cápsula pasa `VaultArcClearanceCm` 4 cm sobre el borde;
+    - cruza por arriba con una loma de 3 cm;
+    - cae acelerando.
+  - Los tramos salen de cuando el tag_origin del clip _over_ está sobre el 85 % de su altura máxima.
+
 ## Pendiente
-- FP: la mano izquierda muestra la palma abierta y no cae justo en el borde (sincronía cámara/clip). Sin video de referencia
-  no se puede calibrar el contacto.
-- TP: al desvanecerse el clip los tobillos quedan 13–20 cm sobre el borde.
-- Vault: el componente pone el destino arriba del obstáculo; no lo cruza.
+- Clips "gunless" (tiers 4 y 5): el delta de tag_weapon del _rhand deja el arma cruzada abajo en pantalla. Hay que revisar contra video.
+- Los clips _rhand traen movimiento de cámara (tag_camera: roll hasta -7,6°; tag_view: Z hasta -10 cm) que todavía no se aplica.
+- Al terminar, la cápsula queda 2 cm más baja que la altura de caminar (la CMC la sube sola).
+
+## Herramientas extra
+- `cg_mantleShotAtPlant 1`: saca una captura cuando la palma termina de apoyarse.
+- `cg_mantleLog 2`: palma antes y después del IK y posición en pantalla de la palma y del borde.

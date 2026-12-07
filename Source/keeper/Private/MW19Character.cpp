@@ -1,5 +1,6 @@
 // MW19Character.cpp
 #include "MW19Character.h"
+#include "UnrealClient.h"
 #include "GameFramework/WorldSettings.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "WorldPartition/WorldPartition.h"
@@ -4951,6 +4952,18 @@ static TAutoConsoleVariable<float> CVarMantleVMBlend(TEXT("cg_mantleVMBlend"), 0
 // Mantle en el viewmodel: igual que el slide, el clip base mueve el brazo izquierdo por la capa de gesto del ABP (la mano
 // apoya en el borde) y el _rhand trae en tag_weapon el movimiento del arma, que se aplica a todo el viewmodel. La calibración
 // de las manos sobre el borde (GetCurrentVMHandOffset, cm en los ejes de tag_torso) se suma mientras la mano está apoyada.
+static TAutoConsoleVariable<FString> CVarMantlePlantIn(TEXT("cg_mantlePlantIn"), TEXT("0.08 0.2"),
+	TEXT("Mantle FP: tramo (alfa del clip, inicio fin) en que la palma izquierda entra a apoyarse en el borde."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarMantlePlantOut(TEXT("cg_mantlePlantOut"), TEXT("0.45 0.62"),
+	TEXT("Mantle FP: tramo (alfa del clip, inicio fin) en que la palma izquierda se despega del borde."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarMantleShotAtPlant(TEXT("cg_mantleShotAtPlant"), 0,
+	TEXT("Prueba: 1 = saca una captura en el cuadro en que la palma izquierda termina de apoyarse en el borde."), ECVF_Default);
+static FVector2D ParseMantleWindow(const FString& S)
+{
+	TArray<FString> P; S.Replace(TEXT("_"), TEXT(" ")).ParseIntoArrayWS(P);
+	return P.Num() >= 2 ? FVector2D(FCString::Atof(*P[0]), FCString::Atof(*P[1])) : FVector2D(0.f, 1.f);
+}
+
 bool AMW19Character::UpdateMantleAnimation(UMW19WeaponAnimInstance* AnimInst)
 {
 	const bool bOn = IsMantling() && MantleComponent->GetCurrentMantleVMClip() && MantleComponent->GetCurrentMantleVMRHandClip();
@@ -4960,6 +4973,7 @@ bool AMW19Character::UpdateMantleAnimation(UMW19WeaponAnimInstance* AnimInst)
 		{
 			bMantleAnimWasOn = false;
 			AnimInst->SetGesture(nullptr, 0.f, 0.f);
+			AnimInst->LedgePlantWeight = 0.f;
 			SlideWeaponDelta = FTransform::Identity;
 			SlidePhase = 0;
 			SlideClipDelta = FTransform::Identity;
@@ -4985,16 +4999,58 @@ bool AMW19Character::UpdateMantleAnimation(UMW19WeaponAnimInstance* AnimInst)
 	{
 		FTransform Raw;
 		Right->GetBoneTransform(Raw, FSkeletonPoseBoneIndex(Bone), TR, true);
-		// Mano apoyada en el borde: la primera mitad del clip (entra y sale suave).
-		const float Plant = FMath::SmoothStep(0.05f, 0.2f, Elapsed / Dur) * (1.f - FMath::SmoothStep(0.45f, 0.65f, Elapsed / Dur));
-		FTransform Delta(Raw.GetRotation().GetNormalized(), Raw.GetTranslation() + MantleComponent->GetCurrentVMHandOffset() * Plant);
+		FTransform Delta(Raw.GetRotation().GetNormalized(), Raw.GetTranslation());
 		Delta.BlendWith(FTransform::Identity, 1.f - W);
 		SlideWeaponDelta = Delta;
 	}
+	// Palma izquierda sobre el borde detectado (IK al final de la malla de brazos): solo quien tiene la detección (el dueño).
+	const FMantleDetectionResult& D = MantleComponent->GetLastDetectionResult();
+	const float A = Elapsed / Dur;
+	const FVector2D PlantIn = ParseMantleWindow(CVarMantlePlantIn.GetValueOnGameThread()), PlantOut = ParseMantleWindow(CVarMantlePlantOut.GetValueOnGameThread());
+	const float Plant = FMath::SmoothStep(float(PlantIn.X), float(PlantIn.Y), A) * (1.f - FMath::SmoothStep(float(PlantOut.X), float(PlantOut.Y), A));
+	const bool bHasLedge = MantleComponent->GetMantleDrive() == EMW19MantleDrive::Full && D.bValid && !D.WallNormal.IsNearlyZero();
+	AnimInst->LedgePlantWeight = bHasLedge ? Plant * W : 0.f;
+	AnimInst->LedgeWallPointWS = D.WallImpactPoint;
+	AnimInst->LedgeIntoWS = -D.WallNormal;
+	AnimInst->LedgeTopZ = D.LedgeTopPoint.Z;
+	AnimInst->LedgeHandOffset = MantleComponent->GetCurrentVMHandOffset();
+	float FovW = 90.f, FovVM = 90.f;
+	if (FirstPersonCamera)
+	{
+		AnimInst->LedgeCamLoc = FirstPersonCamera->GetComponentLocation();
+		AnimInst->LedgeCamRot = FirstPersonCamera->GetComponentQuat();
+		FovW = FirstPersonCamera->FieldOfView;
+		FovVM = FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f ? FirstPersonCamera->FirstPersonFieldOfView : FovW;
+		AnimInst->LedgeFovK = FMath::Tan(FMath::DegreesToRadians(FovVM * 0.5f)) / FMath::Max(FMath::Tan(FMath::DegreesToRadians(FovW * 0.5f)), 1e-3f);
+	}
+	// Prueba: captura justo cuando la palma termina de apoyarse (cg_mantleShotAtPlant 1).
+	{
+		static float LastPlant = 0.f;
+		if (CVarMantleShotAtPlant.GetValueOnGameThread() != 0 && AnimInst->LedgePlantWeight >= 0.99f && LastPlant < 0.99f)
+		{
+			FScreenshotRequest::RequestScreenshot(FString(), false, true);
+			UE_LOG(LogKeeper, Display, TEXT("[MANTLEVM] captura al apoyar (t %.2f)"), Elapsed);
+		}
+		LastPlant = AnimInst->LedgePlantWeight;
+	}
 	if (CVarMantleLog.GetValueOnGameThread() > 1)
 	{
-		UE_LOG(LogKeeper, Display, TEXT("[MANTLEVM] t %.2f peso %.2f clip %s %.2f / %s %.2f delta T=%s R=%s"), Elapsed, W, *Left->GetName(), TL, *Right->GetName(), TR,
-			*SlideWeaponDelta.GetTranslation().ToCompactString(), *SlideWeaponDelta.Rotator().ToCompactString());
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLEVM] t %.2f (%.2f) peso %.2f clip %s %.2f / %s %.2f delta T=%s R=%s | palma: apoyo %.2f dist antes %.1f después %.2f altura %.2f"), Elapsed, A, W, *Left->GetName(), TL, *Right->GetName(), TR,
+			*SlideWeaponDelta.GetTranslation().ToCompactString(), *SlideWeaponDelta.Rotator().ToCompactString(),
+			AnimInst->LedgePlantWeight, AnimInst->LedgePalmDistPre, AnimInst->LedgePalmDistPost, AnimInst->LedgePalmGapZ);
+		// En pantalla (0..1, fuera de ese rango no se ve): la palma dibujada con el FOV del viewmodel y el borde con el del mundo.
+		auto Screen = [&](const FVector& P, float Fov) -> FVector2D
+		{
+			const FVector V = AnimInst->LedgeCamRot.UnrotateVector(P - AnimInst->LedgeCamLoc);
+			if (V.X < 1.f) return FVector2D(-9.f, -9.f);
+			int32 VX = 16, VY = 9;
+			if (APlayerController* PC = Cast<APlayerController>(GetController())) PC->GetViewportSize(VX, VY);
+			const float T = FMath::Tan(FMath::DegreesToRadians(Fov * 0.5f));
+			return FVector2D(0.5f + 0.5f * V.Y / (V.X * T), 0.5f - 0.5f * V.Z / (V.X * T) * float(VX) / float(FMath::Max(VY, 1)));
+		};
+		const FVector2D SP = Screen(AnimInst->LedgePalmWS, FovVM), SL = Screen(AnimInst->LedgeTargetWS, FovW);
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLEVM]   pantalla: palma (%.3f, %.3f) borde (%.3f, %.3f) dif %.1f px | FOV mundo %.1f vm %.1f"), SP.X, SP.Y, SL.X, SL.Y,
+			FVector2D::Distance(SP * FVector2D(960, 540), SL * FVector2D(960, 540)), FovW, FovVM);
 	}
 	return true;
 }

@@ -114,6 +114,10 @@ struct FMantleDetectionResult
 
 	UPROPERTY(BlueprintReadOnly, Category = "Mantle")
 	FVector TargetCapsuleLocation = FVector::ZeroVector;
+
+	// Vault: grosor medido del muro (cara de adelante a cara de atrás, cm). TargetCapsuleLocation es el aterrizaje del otro lado.
+	UPROPERTY(BlueprintReadOnly, Category = "Mantle")
+	float VaultThicknessCm = 0.f;
 };
 
 // Quién mueve la cápsula: Full = este equipo (dueño local o servidor de su propio pawn); FollowClient = el servidor de un
@@ -228,6 +232,18 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle|Detection", meta = (ClampMin = "10"))
 	float MaxVaultThicknessCm = 65.f;
 
+	// Vault: separación (cm) entre la cara de atrás del muro y el borde de la cápsula al aterrizar.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle|Vault")
+	float VaultLandingClearanceCm = 30.f;
+
+	// Vault: caída máxima (cm) del piso del otro lado respecto del piso de partida; más abajo no se cruza (se sube encima).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle|Vault")
+	float MaxVaultDropCm = 150.f;
+
+	// Vault: altura (cm) de la base de la cápsula sobre el borde al pasar por arriba.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle|Vault")
+	float VaultArcClearanceCm = 4.f;
+
 	// ---------------- CURVAS Y TIERS ----------------
 	// Curvas opcionales para modular el avance vertical y horizontal (0..1 -> 0..1).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Mantle|Motion")
@@ -264,6 +280,11 @@ private:
 	void BuildClipCurves();
 	float SampleCurve(const TArray<float>& Curve, float Alpha) const;
 	float SavedMaxFlySpeed = -1.f;
+	// Vault: tramos del alfa en que la cápsula ya está arriba del borde (sale del pico del tag_origin del clip; si no, 0,35/0,65)
+	// y avance horizontal (cm, sobre la dirección al aterrizaje) al empezar y al terminar de pasar por arriba.
+	float VaultA1 = 0.35f, VaultA2 = 0.65f;
+	float VaultH1 = 0.f, VaultH2 = 0.f, VaultHL = 1.f, VaultApexZ = 0.f;
+	FVector VaultPos(float Alpha) const;
 public:
 	// Desplazamiento total del tag_origin del clip de cuerpo (cm, X adelante / Z arriba) para el log.
 	FVector ClipRootTravel = FVector::ZeroVector;

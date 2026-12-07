@@ -571,6 +571,23 @@ public:
 	FVector LeftWristInGun = FVector::ZeroVector;
 	bool bLeftWristInGunValid = false;
 	float LeftHandPinWeight = 0.f; // peso del IK final que clava la mano izquierda al agarre (cg_leftHandPin)
+	// Mantle: la malla de brazos apoya la palma izquierda sobre el borde (UMW19ArmsMeshComponent::PlantLeftHandOnLedge).
+	// Lo carga el Character cada cuadro; peso 0 = apagado.
+	float LedgePlantWeight = 0.f;
+	FVector LedgeWallPointWS = FVector::ZeroVector; // punto de la cara del muro (mundo)
+	FVector LedgeIntoWS = FVector::ForwardVector;    // hacia adentro del muro (horizontal)
+	float LedgeTopZ = 0.f;                           // Z de la cara de arriba del obstáculo
+	FVector LedgeHandOffset = FVector(0.f, 0.f, 0.1f); // calibración del tier: adentro del muro / al costado / piel sobre el borde (cm)
+	// Resultado del último cuadro (para el log): distancia de la palma al objetivo antes y después del IK (cm) y altura de la palma
+	// sobre el borde después del IK.
+	float LedgePalmDistPre = 0.f, LedgePalmDistPost = 0.f, LedgePalmGapZ = 0.f;
+	// Cámara y relación de FOV (tan(FOV viewmodel/2) / tan(FOV mundo/2)): los brazos se dibujan con el FOV del viewmodel, así que
+	// para que la palma se VEA sobre el borde, su objetivo se acerca al eje de la cámara en esa proporción (misma profundidad).
+	FVector LedgeCamLoc = FVector::ZeroVector;
+	FQuat LedgeCamRot = FQuat::Identity;
+	float LedgeFovK = 1.f;
+	FVector LedgeTargetWS = FVector::ZeroVector; // objetivo del borde sin compensar (para medir en pantalla)
+	FVector LedgePalmWS = FVector::ZeroVector; // piel de la palma después del IK (o la del clip si el IK está apagado)
 	FVector LeftWristCandidate = FVector::ZeroVector; // agarre del cuadro anterior (para exigir que esté quieto)
 	int32 LeftWristStableFrames = 0;
 	FVector LeftIKBaseJointTarget = FVector::ZeroVector;

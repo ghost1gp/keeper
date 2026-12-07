@@ -330,6 +330,8 @@ bool UMW19MantleComponent::CanMantle(FMantleDetectionResult& OutResult) const
 
 	// 4) Detectar si el obstáculo es angosto (Vault over vs Climb on).
 	bool bIsVault = false;
+	FVector VaultLanding = FVector::ZeroVector;
+	float VaultThickness = 0.f;
 	if (!TierCfg->VaultBodyClip.IsNull() || !TierCfg->VaultVMClip.IsNull())
 	{
 		const FVector FarProbeStart(
@@ -341,7 +343,35 @@ bool UMW19MantleComponent::CanMantle(FMantleDetectionResult& OutResult) const
 		const bool bHasFloorBeyond = World->LineTraceSingleByChannel(FarHit, FarProbeStart, FarProbeEnd, TraceChannel, QueryParams);
 		if (!bHasFloorBeyond)
 		{
-			bIsVault = true;
+			// Cara de atrás: traza desde más allá del grosor máximo hacia el muro, 5 cm debajo del borde.
+			const FVector BackFrom = FVector(FarProbeStart.X, FarProbeStart.Y, SurfaceHit.ImpactPoint.Z - 5.f);
+			const FVector BackTo = FVector(WallHit.ImpactPoint.X, WallHit.ImpactPoint.Y, SurfaceHit.ImpactPoint.Z - 5.f);
+			FHitResult BackHit;
+			if (World->LineTraceSingleByChannel(BackHit, BackFrom, BackTo, TraceChannel, QueryParams) && !BackHit.bStartPenetrating)
+			{
+				VaultThickness = FVector::DotProduct(BackHit.ImpactPoint - WallHit.ImpactPoint, IntoWallDir);
+				// Piso del otro lado: la cápsula de pie bajando desde arriba del borde, detrás de la cara de atrás.
+				const FVector LandXY = FVector(WallHit.ImpactPoint.X, WallHit.ImpactPoint.Y, 0.f) + IntoWallDir * (VaultThickness + CapsuleRadius + VaultLandingClearanceCm);
+				const FVector From(LandXY.X, LandXY.Y, SurfaceHit.ImpactPoint.Z + StandingHalfHeight + 5.f);
+				const FVector To(LandXY.X, LandXY.Y, CurrentFloorZ - MaxVaultDropCm + StandingHalfHeight);
+				FHitResult LandHit;
+				const bool bLand = World->SweepSingleByChannel(LandHit, From, To, FQuat::Identity, TraceChannel, ClearanceCapsule, QueryParams);
+				// Arriba del muro, a mitad del grosor, la cápsula tiene que pasar sin techo.
+				const FVector Over = FVector(WallHit.ImpactPoint.X, WallHit.ImpactPoint.Y, 0.f) + IntoWallDir * (VaultThickness * 0.5f)
+					+ FVector(0.f, 0.f, SurfaceHit.ImpactPoint.Z + StandingHalfHeight + VaultArcClearanceCm + 1.f);
+				const bool bOverFree = !World->OverlapBlockingTestByChannel(Over, FQuat::Identity, TraceChannel, ClearanceCapsule, QueryParams);
+				if (bLand && LandHit.bBlockingHit && !LandHit.bStartPenetrating && LandHit.ImpactNormal.Z >= MinWalkableNormalZ && bOverFree
+					&& VaultThickness > 1.f && VaultThickness <= MaxVaultThicknessCm + 12.f)
+				{
+					bIsVault = true;
+					// El barrido usa la cápsula 1 cm más chica: el centro de la de pie queda 1 cm más arriba + el margen de contacto.
+					VaultLanding = LandHit.Location + FVector(0.f, 0.f, 1.f + SurfaceContactMarginCm);
+				}
+				if (bDrawDebug)
+				{
+					DrawDebugLine(World, From, To, bIsVault ? FColor::Blue : FColor::Red, false, 1.5f, 0, 1.5f);
+				}
+			}
 		}
 	}
 
@@ -352,7 +382,8 @@ bool UMW19MantleComponent::CanMantle(FMantleDetectionResult& OutResult) const
 	OutResult.WallImpactPoint = WallHit.ImpactPoint;
 	OutResult.WallNormal = WallNormal2D;
 	OutResult.LedgeTopPoint = SurfaceHit.ImpactPoint;
-	OutResult.TargetCapsuleLocation = TargetLoc;
+	OutResult.TargetCapsuleLocation = bIsVault ? VaultLanding : TargetLoc;
+	OutResult.VaultThicknessCm = VaultThickness;
 	return true;
 }
 
@@ -387,6 +418,21 @@ void UMW19MantleComponent::BuildClipCurves()
 	float MaxZ = 0.f;
 	for (const FVector& V : P) MaxZ = FMath::Max(MaxZ, V.Z - P[0].Z);
 	const float H2 = Travel.Size2D();
+	// Vault: tramo en que el clip está arriba (>= 85 % de su altura máxima).
+	VaultA1 = 0.35f; VaultA2 = 0.65f;
+	if (MaxZ >= 20.f)
+	{
+		int32 First = -1, Last = -1;
+		for (int32 i = 0; i <= N; ++i)
+		{
+			if (P[i].Z - P[0].Z >= 0.85f * MaxZ) { if (First < 0) First = i; Last = i; }
+		}
+		if (First >= 0)
+		{
+			VaultA1 = FMath::Clamp(float(First) / N, 0.2f, 0.5f);
+			VaultA2 = FMath::Clamp(float(Last) / N, VaultA1 + 0.15f, 0.85f);
+		}
+	}
 	if (CVarMantleClipCurve.GetValueOnGameThread() == 0 || MaxZ < 30.f) return;
 	float Peak = 0.f;
 	for (int32 i = 0; i <= N; ++i)
@@ -492,6 +538,20 @@ bool UMW19MantleComponent::StartMantle(const FMantleDetectionResult& Detection, 
 		FMath::Max(MantleStartLocation.Z, Detection.LedgeTopPoint.Z + CapsuleHalfHeight + SurfaceContactMarginCm + 4.f));
 
 	BuildClipCurves();
+	if (bCurrentVault)
+	{
+		// Arco: sube hasta pasar la base de la cápsula sobre el borde, cruza por arriba del muro y baja al aterrizaje.
+		const float R = OwnerCharacter->GetCapsuleComponent() ? OwnerCharacter->GetCapsuleComponent()->GetScaledCapsuleRadius() : 35.f;
+		const FVector Into = MantleForwardDir.GetSafeNormal2D();
+		FVector Path = MantleTargetLocation - MantleStartLocation;
+		Path.Z = 0.f;
+		const float PathLen = FMath::Max(FVector::DotProduct(Path, Into), 1.f);
+		const float Front = FVector::DotProduct(Detection.WallImpactPoint - MantleStartLocation, Into);
+		VaultHL = PathLen;
+		VaultH1 = FMath::Clamp(Front - R - 1.f, 0.f, PathLen);
+		VaultH2 = FMath::Clamp(Front + Detection.VaultThicknessCm + R + 1.f, VaultH1, PathLen);
+		VaultApexZ = FMath::Max(MantleStartLocation.Z, Detection.LedgeTopPoint.Z + CapsuleHalfHeight + VaultArcClearanceCm);
+	}
 	if (OwnerMovement && Drive != EMW19MantleDrive::Visual)
 	{
 		OwnerMovement->StopMovementImmediately();
@@ -539,10 +599,43 @@ void UMW19MantleComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	}
 }
 
+// Vault: posición del arco en el alfa. Horizontal por tramos (hasta el borde del muro mientras sube, por arriba del muro en el
+// pico, hasta el aterrizaje al bajar); vertical: sube frenando, cruza arriba con una loma de 3 cm y cae acelerando.
+FVector UMW19MantleComponent::VaultPos(float Alpha) const
+{
+	const float A1 = VaultA1, A2 = VaultA2;
+	float H, Z;
+	if (Alpha < A1)
+	{
+		const float U = Alpha / A1;
+		H = FMath::Lerp(0.f, VaultH1, U * U);
+		Z = FMath::Lerp(MantleStartLocation.Z, VaultApexZ, 1.f - FMath::Square(1.f - U));
+	}
+	else if (Alpha < A2)
+	{
+		const float U = (Alpha - A1) / (A2 - A1);
+		H = FMath::Lerp(VaultH1, VaultH2, U);
+		Z = VaultApexZ + 3.f * FMath::Sin(PI * U);
+	}
+	else
+	{
+		const float U = FMath::Clamp((Alpha - A2) / (1.f - A2), 0.f, 1.f);
+		H = FMath::Lerp(VaultH2, VaultHL, 1.f - FMath::Square(1.f - U) * 0.5f - 0.5f * (1.f - U));
+		Z = FMath::Lerp(VaultApexZ, MantleTargetLocation.Z, U * U);
+	}
+	const FVector Flat = FVector(MantleTargetLocation.X - MantleStartLocation.X, MantleTargetLocation.Y - MantleStartLocation.Y, 0.f) * (H / FMath::Max(VaultHL, 1.f));
+	return FVector(MantleStartLocation.X + Flat.X, MantleStartLocation.Y + Flat.Y, Z);
+}
+
 void UMW19MantleComponent::UpdateCapsuleTransform(float Alpha)
 {
 	if (!OwnerCharacter)
 	{
+		return;
+	}
+	if (bCurrentVault)
+	{
+		OwnerCharacter->SetActorLocation(VaultPos(Alpha), false);
 		return;
 	}
 
@@ -668,7 +761,7 @@ static void DumpClipBonesCommand(const TArray<FString>& Args, UWorld*)
 	if (!Sk) { UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP] no se encontró %s"), *Args[0]); return; }
 	const float T = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 0.f;
 	UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP] %s esqueleto %s largo %.2f t %.2f"), *Name, *Sk->GetName(), Seq->GetPlayLength(), T);
-	for (const TCHAR* B : { TEXT("tag_torso"), TEXT("j_clavicle_le"), TEXT("j_shoulder_le"), TEXT("j_elbow_le"), TEXT("j_wrist_le"), TEXT("tag_weapon"), TEXT("j_wrist_ri") })
+	for (const TCHAR* B : { TEXT("tag_camera"), TEXT("j_camera"), TEXT("tag_view"), TEXT("tag_torso"), TEXT("j_clavicle_le"), TEXT("j_shoulder_le"), TEXT("j_elbow_le"), TEXT("j_wrist_le"), TEXT("tag_weapon"), TEXT("j_wrist_ri") })
 	{
 		const int32 I = Sk->GetReferenceSkeleton().FindBoneIndex(B);
 		if (I == INDEX_NONE) continue;

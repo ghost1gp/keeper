@@ -106,6 +106,8 @@ static TAutoConsoleVariable<int32> CVarTPVMLog(TEXT("cg_tpVMLog"), 0, TEXT("Prue
 
 static TAutoConsoleVariable<float> CVarFPBodyPitchOffset(TEXT("cg_fpBodyPitchOffset"), 10.f,
 	TEXT("Cuerpo en primera persona: grados que se inclinan las piernas hacia atrás desde la cadera (los pies quedan debajo de la cadera al mirar abajo; siguen apoyados en el piso)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTPMantleFootBlend(TEXT("cg_tpMantleFootBlend"), 0.18f,
+	TEXT("Mantle TP: segundos finales del clip en que los pies pasan a apoyar al ras del piso que tienen debajo (después sigue cg_footFloor)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarFootFloor(TEXT("cg_footFloor"), 1,
 	TEXT("Cuerpo TP: baja o sube la pose para que la suela del pie apoyado quede en el piso real (traza), en vez de a la altura de la cápsula (que flota ~2 cm)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarFeetLog(TEXT("cg_feetLog"), 0,
@@ -1592,14 +1594,31 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			{
 				// Calibración del componente: pies al ras arriba del obstáculo (cm) y manos sobre el borde mientras apoyan.
 				const float A = MC->GetMantleAlpha();
-				if (Pose.IsValidIndex(MainRootBone) && MainRootBone > 0)
-				{
-					Pose[MainRootBone].AddToTranslation(GetComponentRotation(Parents[MainRootBone]).Inverse().RotateVector(FVector(0.f, 0.f, MC->GetCurrentTPFootOffsetZ() * MantleW * FMath::SmoothStep(0.6f, 1.f, A))));
-				}
 				const float Plant = FMath::SmoothStep(0.05f, 0.2f, A) * (1.f - FMath::SmoothStep(0.45f, 0.65f, A));
 				const FVector H = MC->GetCurrentTPHandOffset();
 				const FVector Right = FVector::CrossProduct(FVector::UpVector, FwdCS);
 				NudgeArms(FwdCS * H.X + Right * H.Y + FVector::UpVector * H.Z, MantleW * Plant);
+			}
+		}
+		// Pies al ras al terminar: en los últimos cg_tpMantleFootBlend s del clip (y mientras se desvanece) la pose baja o sube lo
+		// que haga falta para que la suela del pie más bajo quede GetCurrentTPFootOffsetZ (0,1 cm) sobre el piso que tiene debajo.
+		bMantleFootActive = false;
+		MantleEndW = 0.f;
+		if (MantleW > 0.001f && MantleClip && CVarFootFloor.GetValueOnGameThread() != 0 && Pose.IsValidIndex(MainRootBone) && MainRootBone > 0)
+		{
+			const float Blend = FMath::Max(CVarTPMantleFootBlend.GetValueOnGameThread(), 0.01f);
+			const float Rem = MC && MC->IsMantling() ? MC->GetMantleDuration() - MC->GetMantleTimeElapsed() : 0.f;
+			MantleEndW = MC && MC->IsMantling() ? 1.f - FMath::SmoothStep(0.f, Blend, Rem) : 1.f;
+			if (MantleEndW > 0.001f)
+			{
+				const float Target = MC ? MC->GetCurrentTPFootOffsetZ() : 0.1f;
+				MantleFootGap = MantleFootCorrection(CT);
+				if (MantleFootGap < 1e5f)
+				{
+					MantleFootOffset = FMath::Clamp(-(MantleFootGap - Target), -40.f, 40.f) * MantleEndW;
+					Pose[MainRootBone].AddToTranslation(GetComponentRotation(Parents[MainRootBone]).Inverse().RotateVector(FVector(0.f, 0.f, MantleFootOffset)));
+					bMantleFootActive = true;
+				}
 			}
 		}
 		if (CVarTPVMLog.GetValueOnGameThread() != 0 && MantleW > 0.001f && (MantleLogTimer += Dt) >= 0.1f)
@@ -1608,7 +1627,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			const FVector Root = MainRootBone > 0 ? GetComponentTransformCS(MainRootBone).GetLocation() : FVector::ZeroVector;
 			const FVector Wl = ArmBones[0][2] > 0 ? CT.TransformPosition(GetComponentTransformCS(ArmBones[0][2]).GetLocation()) : FVector::ZeroVector;
 			const FVector Al = LegBones[0][2] > 0 ? CT.TransformPosition(GetComponentTransformCS(LegBones[0][2]).GetLocation()) : FVector::ZeroVector;
-			UE_LOG(LogKeeper, Display, TEXT("[TPMANTLE] %s: clip %s t %.2f peso %.2f | mainroot CS %s | muñeca izq %s tobillo izq %s | actor %s"), *GetNameSafe(GetOwningActor()),
+			UE_LOG(LogKeeper, Display, TEXT("[TPMANTLE] %s: pies fin %.2f hueco %.2f corr %.2f | clip %s t %.2f peso %.2f | mainroot CS %s | muñeca izq %s tobillo izq %s | actor %s"), *GetNameSafe(GetOwningActor()), MantleEndW, MantleFootGap, MantleFootOffset,
 				MantleClip ? *MantleClip->Name : TEXT("-"), MantleClipTime, MantleW, *Root.ToCompactString(), *Wl.ToCompactString(), *Al.ToCompactString(),
 				GetOwningActor() ? *GetOwningActor()->GetActorLocation().ToCompactString() : TEXT("-"));
 		}
@@ -2202,6 +2221,30 @@ FString UMW19BodyAnimInstance::DescribeVM() const
 // Suela sobre el piso real. La cápsula de CharacterMovement flota ~2 cm (MIN_FLOOR_DIST) y los clips no apoyan igual en cada
 // postura: se mide la suela más baja (tobillo - 8,78 / bola - 1,97) contra una traza al piso y se corre j_mainroot en Z. Quieto
 // se corrige todo; andando se usa un mínimo que baja rápido y sube despacio (el pie de apoyo de cada paso), así no hay rebote.
+// Hueco (cm) entre la suela más baja de los dos pies y el piso que tiene cada pie justo debajo (traza desde la altura del actor).
+// 1e6 = sin piso.
+float UMW19BodyAnimInstance::MantleFootCorrection(const FTransform& CT)
+{
+	const AActor* Owner = GetOwningActor();
+	UWorld* World = Owner ? Owner->GetWorld() : nullptr;
+	if (!World || LegBones[0][2] <= 0 || LegBones[1][2] <= 0) return 1e6f;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19MantleFeet), false, Owner);
+	float Best = 1e6f;
+	for (int32 Side = 0; Side < 2; ++Side)
+	{
+		const FVector Ank = CT.TransformPosition(GetComponentTransformCS(LegBones[Side][2]).GetLocation());
+		const FVector Ball = LegBones[Side][3] > 0 ? CT.TransformPosition(GetComponentTransformCS(LegBones[Side][3]).GetLocation()) : Ank;
+		const float Sole = FMath::Min(Ank.Z - 8.78f, Ball.Z - 1.97f);
+		const FVector Mid = 0.5f * (Ank + Ball);
+		FHitResult Hit;
+		if (World->LineTraceSingleByChannel(Hit, FVector(Mid.X, Mid.Y, Owner->GetActorLocation().Z), FVector(Mid.X, Mid.Y, Owner->GetActorLocation().Z - 300.f), ECC_Visibility, Q))
+		{
+			Best = FMath::Min(Best, Sole - Hit.ImpactPoint.Z);
+		}
+	}
+	return Best;
+}
+
 void UMW19BodyAnimInstance::ApplyFootFloor(float Dt, bool bSkip, float Speed)
 {
 	const USkeletalMeshComponent* Mesh = GetSkelMeshComponent();
@@ -2234,6 +2277,14 @@ void UMW19BodyAnimInstance::ApplyFootFloor(float Dt, bool bSkip, float Speed)
 			bFootFloorInit = true;
 			FootFloorOffset = FMath::FInterpTo(FootFloorOffset, FMath::Clamp(-FootFloorLow, -8.f, 8.f), Dt, 15.f);
 		}
+	}
+	else if (bMantleFootActive)
+	{
+		// Final del mantle: la corrección ya la puso el bloque del mantle; queda como punto de partida (sin salto) para cuando
+		// el pie vuelva a este ajuste.
+		FootFloorOffset = FMath::Clamp(MantleFootOffset, -8.f, 8.f);
+		bFootFloorInit = false;
+		return;
 	}
 	else
 	{

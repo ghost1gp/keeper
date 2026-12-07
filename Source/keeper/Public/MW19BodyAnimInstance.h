@@ -416,6 +416,13 @@ private:
 	float MantleClipTime = 0.f;
 	const FMW19BakedClip* MantleClip = nullptr;
 	float MantleLogTimer = 0.f;
+	// Pies al final del mantle: corrección de la pose (cm, Z) para que la suela del pie apoyado quede al ras de lo que tiene abajo,
+	// entrando en los últimos cg_tpMantleFootBlend s y mientras se desvanece el clip; después la toma ApplyFootFloor.
+	float MantleFootOffset = 0.f;
+	bool bMantleFootActive = false;
+	float MantleFootGap = 0.f; // hueco de la suela antes de corregir (log)
+	float MantleEndW = 0.f;
+	float MantleFootCorrection(const FTransform& CT);
 	void NudgeArms(const FVector& DeltaCS, float Weight);          // peso del tren superior del viewmodel (0 = arrastre cuerpo a tierra)
 	float VMSpineDeg = 0.f;        // giro del torso del viewmodel que toma la columna
 	float TPChestYawIn = 0.f, TPChestYawOut = 0.f;
