@@ -880,6 +880,15 @@ void AMW19Character::UpdateStepMetrics(float DeltaTime)
 			}
 		}
 		UE_LOG(LogTemp, Log, TEXT("[POSELOG] %.4f post %.1f %.1f rear %.1f %.1f wrist %.1f %.1f rear2 %.1f %.1f"), T, FX, FY, RX, RY, WX, WY, R2X, R2Y);
+		// Recarga en ADS: cargador (j_mag1) en pantalla, distancia del poste al ojo, pesos de la recarga y acción del arma.
+		{
+			float MX = 0.f, MY = 0.f, PD = 0.f;
+			Px(TEXT("j_mag1"), MX, MY);
+			if (const USkeletalMeshComponent* FC = FindViewmodelBoneComponent(TEXT("tag_weapon_focus"))) PD = (float)CamT.InverseTransformPosition(FC->GetSocketLocation(TEXT("tag_weapon_focus"))).X;
+			const UMW19WeaponAnimInstance* RA = GetArmsAnimInstance();
+			UE_LOG(LogTemp, Log, TEXT("[RELADS] %.4f post %.1f %.1f rear %.1f %.1f mag %.1f %.1f wrist %.1f %.1f gun %.2f %.2f %.2f depth %.2f w %.2f tilt %.2f ads %.2f act %d %.2f"), T, FX, FY, RX, RY, MX, MY, WX, WY,
+				GR.Pitch, GR.Yaw, GR.Roll, PD, ReloadADSDepthWeight, ReloadADSTiltWeight, FirstPersonCamera->GetADSAlpha(), RA ? (int32)RA->CurrentAction : -1, RA ? RA->ActionTimeElapsed : 0.f);
+		}
 		UE_LOG(LogTemp, Log, TEXT("[CAMLOG] %.4f z %.2f post %.1f %.1f gun %.2f %.2f %.2f cam %.2f %.2f %.2f ads %.2f actor %.2f cap %.2f camrel %.2f fov %.2f"), T, CamT.GetLocation().Z, FX, FY,
 			GR.Pitch, GR.Yaw, GR.Roll, CamT.Rotator().Pitch, CamT.Rotator().Yaw, CamT.Rotator().Roll, FirstPersonCamera->GetADSAlpha(),
 			GetActorLocation().Z, GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), (float)(CamT.GetLocation().Z - GetActorLocation().Z), FirstPersonCamera->FieldOfView);

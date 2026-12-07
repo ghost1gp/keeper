@@ -19,6 +19,9 @@ namespace MW19WeaponMotion
 
 	// bg_weaponmotion_cinematicmotion_viewmodel_spring_ads_weight: peso del sway de giro en ADS.
 	float GetSpringADSWeight();
+	// cg_swayScale: multiplicador global del resultado del sway (atraso al girar, balanceo al moverse y deriva en ADS).
+	// No toca FWeaponFeelStats ni los Data Assets.
+	float GetSwayScale();
 
 	// Sway idle (respiración en ADS) atenuado al moverse / girar:
 	// bg_weaponmotion_idle_max_move_factor/speed, idle_max_turn_factor/speed y

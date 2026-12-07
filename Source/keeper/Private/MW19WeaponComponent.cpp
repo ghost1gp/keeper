@@ -118,7 +118,7 @@ void UMW19WeaponComponent::TickIdleSway(float DeltaTime)
 	// Velocidad pico del eje X ≈ A·ω·fx → A = velocidad / (ω·fx), así IdleADSSwayDegPerSec se respeta.
 	constexpr float Omega = 2.f * PI / 4.f;
 	const FVector2D Freq = MW19WeaponMotion::GetIdleSwayFrequencyScale();
-	const float Amplitude = SwaySpeed / (Omega * FMath::Max(Freq.X, 0.01f)) * IdleMotionFactor;
+	const float Amplitude = SwaySpeed / (Omega * FMath::Max(Freq.X, 0.01f)) * IdleMotionFactor * MW19WeaponMotion::GetSwayScale(); // cg_swayScale
 	IdleSwayPhase = FMath::Fmod(IdleSwayPhase + DeltaTime * Omega * Freq.X, 2.f * PI);
 	IdleSwayPhaseY = FMath::Fmod(IdleSwayPhaseY + DeltaTime * Omega * Freq.Y, 2.f * PI);
 

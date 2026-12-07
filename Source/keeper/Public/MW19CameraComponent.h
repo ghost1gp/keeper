@@ -182,6 +182,13 @@ public:
 	// Movimiento de cámara de las animaciones de postura de IW (tag_camera; lo pone el Character cada cuadro).
 	FTransform StanceCamOffset = FTransform::Identity;
 	FVector AppliedStanceCamLoc = FVector::ZeroVector;
+	// Mantle (clip _rhand del viewmodel, lo pone el Character cada cuadro). Como en IW, la cámara es tag_view * tag_camera:
+	// - MantleViewOffset (tag_view, la bajada de la cabeza) mueve el componente, y con él el viewmodel colgado de la cámara.
+	// - MantleCamLocal (tag_camera respecto de tag_view: roll/pitch) se aplica solo a la vista (GetCameraView), así el
+	//   viewmodel no gira con ella y en pantalla queda contra-girado, como en el clip.
+	FVector MantleViewOffset = FVector::ZeroVector;
+	FTransform MantleCamLocal = FTransform::Identity;
+	virtual void GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView) override;
 	// Sensación de disparo del arma equipada (la pone el Character cada cuadro).
 	FWeaponFeelStats Feel;
 private:

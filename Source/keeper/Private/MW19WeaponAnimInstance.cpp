@@ -41,6 +41,13 @@ static TAutoConsoleVariable<float> CVarInertiaMaxRot(TEXT("cg_inertiaMaxRot"), 1
 
 static TAutoConsoleVariable<float> CVarLandSprintHold(TEXT("cg_landSprintHold"), 0.6f, TEXT("Segundos que se sostiene la pose de sprint al aterrizar esprintando mientras la velocidad se recupera (evita sprint -> jog -> sprint). 0 = apagado."), ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarAirSprintCut(TEXT("cg_airSprintCut"), 1,
+	TEXT("1 = en el aire el loop de sprint de los brazos se corta a la pose quieta (mezcla inercial de cg_airSprintBlend) y vuelve al aterrizar si se sigue esprintando. 0 = la pose de sprint se sostiene en el aire (antes)"), ECVF_Default);
+// Recarga apuntando: la salida del clip al ADS quieto tardaba 0,2 s (smoothstep) y el arma volvía 3 cm hacia el ojo y
+// enderezaba 2,3° en ~0,1 s (medido con [RELADS]). Con más tiempo la vuelta es pareja.
+static TAutoConsoleVariable<float> CVarReloadADSBlendOut(TEXT("cg_reloadADSBlendOut"), 0.4f, TEXT("Segundos de la mezcla inercial al terminar la recarga apuntando (0 = la de siempre)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAirSprintBlend(TEXT("cg_airSprintBlend"), 0.12f, TEXT("Segundos de la mezcla al cortar el sprint en el aire y al retomarlo al aterrizar."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAirSprintDelay(TEXT("cg_airSprintDelay"), 0.04f, TEXT("Segundos en el aire antes de cortar el sprint (los escalones y bordes chicos no lo cortan)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarVMHoldLocoOnReverse(TEXT("cg_vmHoldLocoOnReverse"), 1,
 	TEXT("1 = al invertir la marcha con la tecla apretada (W<->S, A<->D) el viewmodel sigue en trote/caminar en vez de pasar por Idle. 0 = por velocidad (antes)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarVMDirLog(TEXT("cg_vmDirLog"), 0,
@@ -70,6 +77,7 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 				if (CurrentAction == EMW19WeaponAction::LocomotionTransition) { if (IsActionRunning()) bPendingActionInertia = true; CurrentAction = EMW19WeaponAction::None; }
 			}
 			LocomotionStateTime += DeltaSeconds;
+			bSkipLocoTransition = false;
 			TimeSinceLanded = (Move->MovementMode == MOVE_Falling) ? 0.f : TimeSinceLanded + DeltaSeconds;
 			AirTime = (Move->MovementMode == MOVE_Falling) ? AirTime + DeltaSeconds : 0.f;
 
@@ -81,7 +89,19 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 				// Esprintando se mantiene la pose de sprint en el aire (como en MW, y sin ir y volver a idle en un salto desde el
 				// slide: medido 97° de giro del arma en 0.17 s). Caminando sigue yendo a idle.
 				const bool bSprintPose = LogicLocoState == EMW19LocomotionAnimState::Sprint || LogicLocoState == EMW19LocomotionAnimState::SuperSprint;
-				if (AirTime >= AirIdleDelay && !bSprintPose)
+				// Salto esprintando (2026-12-07): el loop de correr no sigue en el aire. Se pasa a la pose quieta con una mezcla
+				// inercial corta (cg_airSprintBlend) y se recuerda el sprint para retomarlo al aterrizar. Con un gesto de slide
+				// activo (salto que cancela el slide) los brazos ya están sobre la pose quieta: no se toca.
+				if (bSprintPose && CVarAirSprintCut.GetValueOnGameThread() != 0 && AirTime >= CVarAirSprintDelay.GetValueOnGameThread()
+					&& GestureWeight <= 0.f && !bSlideActive)
+				{
+					AirCutSprintState = LogicLocoState;
+					bAirSprintCut = true;
+					NewState = EMW19LocomotionAnimState::Idle;
+					PendingInertiaDuration = CVarAirSprintBlend.GetValueOnGameThread();
+					if (CurrentAction == EMW19WeaponAction::LocomotionTransition) { CurrentAction = EMW19WeaponAction::None; }
+				}
+				else if (AirTime >= AirIdleDelay && !bSprintPose)
 				{
 					NewState = EMW19LocomotionAnimState::Idle;
 				}
@@ -110,18 +130,35 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 				{
 					NewState = LogicLocoState;
 				}
+				// Aterrizaje después de un sprint cortado en el aire: si se sigue esprintando (estado Sprinting y con input) se vuelve
+				// directo al sprint con la misma mezcla corta, sin clips de transición; si no, sigue lo que diga la velocidad.
+				if (bAirSprintCut)
+				{
+					bAirSprintCut = false;
+					if (MWMove && (MWMove->GetMovementState() == EMW19MovementState::Sprinting || MWMove->IsSuperSprinting())
+						&& !Move->GetCurrentAcceleration().IsNearlyZero() && GestureWeight <= 0.f && !bSlideActive)
+					{
+						NewState = (AirCutSprintState == EMW19LocomotionAnimState::SuperSprint && bRealSuperSprint) ? EMW19LocomotionAnimState::SuperSprint : EMW19LocomotionAnimState::Sprint;
+						bSkipLocoTransition = true;
+						PendingInertiaDuration = CVarAirSprintBlend.GetValueOnGameThread();
+					}
+				}
 			}
 
 			// Frenar del todo a Idle es inmediato; el resto de cambios respeta un tiempo mínimo.
 			const bool bStopping = NewState == EMW19LocomotionAnimState::Idle && GroundSpeed < WalkSpeedThreshold;
-			if (NewState != LogicLocoState && (bStopping || AirTime > 0.f || LocomotionStateTime >= MinLocomotionStateTime))
+			if (NewState != LogicLocoState && (bStopping || AirTime > 0.f || bSkipLocoTransition || LocomotionStateTime >= MinLocomotionStateTime))
 			{
 				const EMW19LocomotionAnimState OldState = LogicLocoState;
 				LogicLocoState = NewState;
 				LocomotionStateTime = 0.f;
-				if (AirTime <= 0.f && !bIsAiming && GestureWeight <= 0.f && !bSlideActive)
+				if (AirTime <= 0.f && !bIsAiming && GestureWeight <= 0.f && !bSlideActive && !bSkipLocoTransition)
 				{
 					TryPlayLocomotionTransition(OldState, NewState);
+				}
+				if (PendingInertiaDuration > 0.f)
+				{
+					bPendingActionInertia = true; // la mezcla la pide el bloque de inercia de abajo con PendingInertiaDuration
 				}
 			}
 			if (CVarVMDirLog.GetValueOnGameThread() != 0)
@@ -143,6 +180,7 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	// Avanzamos el reloj de la acción actual. Se resetea a 0 cada vez que se dispara una
 	// acción nueva (ver TriggerAction) y se clampea a la duración para no seguir sumando de más.
 	ActionRealTimeElapsed += DeltaSeconds;
+	const bool bAimReloadWasRunning = bReloadADS && (CurrentAction == EMW19WeaponAction::Reload || CurrentAction == EMW19WeaponAction::ReloadEmpty) && IsActionRunning();
 	if (CurrentAction != EMW19WeaponAction::None)
 	{
 		if (ActionRewindSpeed > 0.f)
@@ -174,6 +212,19 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 				ActionTimeElapsed = FMath::Fmod(ActionTimeElapsed, GetActionDuration());
 			}
 		}
+	}
+
+	// Fin de la recarga apuntando: el ABP vuelve a la rama del ADS (IsActionPlaying pasa a false) con la mezcla corta de su
+	// nodo, y el arma se acercaba 3 cm al ojo y enderezaba en ~0,12 s. Se pide una mezcla inercial más larga en el Dead
+	// Blending del final del ABP, un frame DESPUÉS: en el mismo frame gana la más corta (la del ABP).
+	if (ReloadEndInertiaDelay > 0 && --ReloadEndInertiaDelay == 0 && CurrentAction != EMW19WeaponAction::None && !IsActionRunning())
+	{
+		bPendingActionInertia = true;
+		PendingInertiaDuration = FMath::Max(PendingInertiaDuration, CVarReloadADSBlendOut.GetValueOnGameThread());
+	}
+	if (bAimReloadWasRunning && !IsActionRunning() && CVarReloadADSBlendOut.GetValueOnGameThread() > 0.f)
+	{
+		ReloadEndInertiaDelay = 1;
 	}
 
 	auto LocoClass = [](EMW19LocomotionAnimState S) { return S == EMW19LocomotionAnimState::Sprint ? 1 : (S == EMW19LocomotionAnimState::SuperSprint ? 2 : 0); };
@@ -288,7 +339,8 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	if (bPendingActionInertia)
 	{
 		bPendingActionInertia = false;
-		const float Dur = CVarActionInertia.GetValueOnGameThread();
+		const float Dur = PendingInertiaDuration > 0.f ? PendingInertiaDuration : CVarActionInertia.GetValueOnGameThread();
+		PendingInertiaDuration = -1.f;
 		if (Dur > 0.f)
 		{
 			if (FAnimNode_DeadBlending* DB = FindActionInertiaNode())

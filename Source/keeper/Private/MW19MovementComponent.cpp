@@ -10,6 +10,8 @@
 
 static TAutoConsoleVariable<float> CVarSlideDownTime(TEXT("cg_slideDownTime"), 0.4f,
 	TEXT("Duracion (s) de la bajada de la camara al empezar el slide, con curva S. 0 = exponencial vieja."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarJumpHeight(TEXT("cg_jumpHeight"), -1.f,
+	TEXT("Altura del salto en cm (JumpZVelocity = sqrt(2 g h) con la gravedad del componente). -1 = JumpApexHeight del componente (73)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarCrouchTime(TEXT("cg_crouchTime"), -1.f,
 	TEXT("Duración (s) de agacharse / pararse con curva S. -1 = CrouchTransitionTime del componente (0,22), 0 = exponencial vieja."), ECVF_Default);
 
@@ -22,6 +24,12 @@ UMW19MovementComponent::UMW19MovementComponent()
 	// simplemente no pasa nada, que es justo el síntoma que veníamos viendo.
 	NavAgentProps.bCanCrouch = true;
 
+	// Salto con gravedad firme estilo MW19 (ver JumpApexHeight): g = 980 * 1,65 = 1617 cm/s², v = sqrt(2 * 1617 * 73) = 486 cm/s,
+	// 0,3 s hasta el punto más alto. Los escalones hasta 45 cm se suben caminando.
+	GravityScale = 1.65f;
+	JumpZVelocity = 486.f;
+	MaxStepHeight = 45.f;
+
 	MaxWalkSpeed = WalkSpeed;
 	CurrentTargetSpeed = WalkSpeed;
 	MaxWalkSpeedCrouched = CrouchSpeed;
@@ -31,9 +39,22 @@ UMW19MovementComponent::UMW19MovementComponent()
 	OriginalBrakingDeceleration = BrakingDecelerationWalking;
 }
 
+void UMW19MovementComponent::UpdateJumpVelocity()
+{
+	const float Cv = CVarJumpHeight.GetValueOnGameThread();
+	const float H = Cv >= 0.f ? Cv : JumpApexHeight;
+	if (H > 0.f)
+	{
+		JumpZVelocity = FMath::Sqrt(2.f * FMath::Abs(GetGravityZ()) * H);
+	}
+}
+
 void UMW19MovementComponent::BeginPlay()
 {
 	Super::BeginPlay();
+	UpdateJumpVelocity();
+	UE_LOG(LogKeeper, Display, TEXT("[JUMP] %s: gravedad %.0f cm/s² (x%.2f), JumpZVelocity %.0f cm/s -> %.1f cm, MaxStepHeight %.0f"), *GetNameSafe(GetOwner()),
+		-GetGravityZ(), GravityScale, JumpZVelocity, JumpZVelocity * JumpZVelocity / (2.f * FMath::Max(1.f, FMath::Abs(GetGravityZ()))), MaxStepHeight);
 	OriginalGroundFriction = GroundFriction;
 	OriginalBrakingDeceleration = BrakingDecelerationWalking;
 
@@ -125,6 +146,7 @@ float UMW19MovementComponent::GetMaxSpeed() const
 void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
+	UpdateJumpVelocity();
 
 	if (SlideCooldownRemaining > 0.f)
 	{

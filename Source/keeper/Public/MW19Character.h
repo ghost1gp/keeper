@@ -131,7 +131,8 @@ public:
 	// Corrimiento de la malla de primera persona respecto del cuerpo (cm, ejes del actor: X adelante, Z arriba). Negativo en X =
 	// más atrás: se ve menos torso y los pies quedan donde caen al mirar abajo.
 	UPROPERTY(EditDefaultsOnly, Category = "MW19|Cuerpo")
-	FVector FPBodyOffset = FVector(-6.f, 0.f, 0.f);
+	// 2026-12-07: 0 (antes -6 y cg_fpBodyCamFollow 0,5): el cuerpo FP queda exactamente donde el TP, sobre su sombra.
+	FVector FPBodyOffset = FVector::ZeroVector;
 
 	void UpdateFPBody();
 	bool IsFPBodyProne() const;
@@ -991,6 +992,12 @@ private:
 	float SlidePitchCenterDone = 0.f;
 	// Corrimiento del cuerpo en primera persona hacia adelante durante el slide (0-1, cg_slideFPBodyForward).
 	float FPBodySlideAlpha = 0.f;
+	// Arco extra de la columna del cuerpo FP por el slide (cg_slideFPArch, 0-1). Al cortar el slide sigue la cápsula (cg_slideArchSync).
+	float FPBodyArchAlpha = 0.f;
+	bool bSlideArchHold = false; // slide recién terminado: arco entero hasta que la cápsula se estire
+	// Corrimiento de la cabeza del dueño sobre la línea del sol (cg_headShadowSlide), en espacio de la malla.
+	FVector HeadShadowOffset = FVector::ZeroVector;
+	TWeakObjectPtr<class ULightComponent> CachedSun;
 	// Topes de pitch de la cámara cuerpo a tierra (0-1 hacia cg_pronePitchMin/Max) y los del PlayerCameraManager de pie.
 	float PronePitchAlpha = 0.f;
 	float DefaultViewPitchMin = -89.9f, DefaultViewPitchMax = 89.9f;
@@ -998,6 +1005,7 @@ private:
 	void UpdateProneViewPitch(float DeltaTime);
 public:
 	float GetFPBodySlideAlpha() const { return FPBodySlideAlpha; }
+	float GetFPBodyArchAlpha() const { return FPBodyArchAlpha; }
 private:
 	void TickSlidePitchCenter(float DeltaTime, bool bSliding, bool bWasSliding);
 	bool bSlideFired = false;
@@ -1049,7 +1057,13 @@ private:
 	bool bADSFocusRefValid = false;
 	TWeakObjectPtr<const AActor> ADSFocusRefWeapon;
 	float ReloadADSDepthWeight = 0.f;
-	float ReloadADSTiltWeight = 0.f; // entra y sale en ~0,15 s para que ReloadADSSightLock no dé un salto
+	float ReloadADSTiltWeight = 0.f; // entra en 0,3 s y sale en 0,15 s para que ReloadADSSightLock no dé un salto
+	// Filtro del roll del arma recargando en ADS (ver ReloadADSRollScale/Smooth en WeaponStats.h).
+	float ReloadADSHoldTimer = 0.f; // segundos que el peso de la recarga en ADS sigue en 1 tras el clip (mezcla de salida)
+	bool bReloadRollActive = false;
+	float ReloadRollBase = 0.f;
+	float ReloadRollFilt = 0.f;
+	float ReloadRollVel = 0.f;
 	float ADSMoveGapWeight = 0.f; // 0..1: cuánto se afloja el bloqueo alza/poste por caminar (ADSSightLockMoving)
 	FVector2D ADSTurnGap = FVector2D::ZeroVector; // grados (yaw, pitch) que el arma se atrasa alrededor del poste al girar
 	FVector2D ADSTurnGapVel = FVector2D::ZeroVector;

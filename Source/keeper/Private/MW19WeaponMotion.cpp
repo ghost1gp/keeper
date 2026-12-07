@@ -25,6 +25,8 @@ static TAutoConsoleVariable<float> CVarRecoilResetCooldown(
 	TEXT("ms sin disparar tras los que el patrón de recoil vuelve al primer tiro. MW: 300."), ECVF_Default);
 
 // ---------------- Sway ----------------
+static TAutoConsoleVariable<float> CVarSwayScale(TEXT("cg_swayScale"), 0.8f,
+	TEXT("Multiplicador global del sway (2026-12-07: 0,8). Escala el resultado final del atraso del arma al girar, el balanceo orgánico al moverse y la deriva de la mira en ADS; las stats del arma no cambian. 1 = como antes."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSpringADSWeight(
 	TEXT("bg_weaponmotion_cinematicmotion_viewmodel_spring_ads_weight"), 0.1f,
 	TEXT("Peso del sway de giro del viewmodel en ADS (1 = igual que en cadera). MW: 0.1."), ECVF_Default);
@@ -298,6 +300,7 @@ namespace MW19WeaponMotion
 	float GetRecoilResetCooldownSec() { return FMath::Max(CVarRecoilResetCooldown.GetValueOnGameThread(), 0.f) / 1000.f; }
 
 	float GetSpringADSWeight() { return FMath::Max(CVarSpringADSWeight.GetValueOnGameThread(), 0.f); }
+	float GetSwayScale() { return FMath::Max(CVarSwayScale.GetValueOnGameThread(), 0.f); }
 
 	float ComputeIdleMotionTargetFactor(float MoveSpeedInchesPerSec, float TurnDegPerSec)
 	{

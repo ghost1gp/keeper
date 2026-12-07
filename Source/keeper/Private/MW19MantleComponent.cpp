@@ -759,6 +759,30 @@ static void DumpClipBonesCommand(const TArray<FString>& Args, UWorld*)
 	UAnimSequence* Seq = LoadObject<UAnimSequence>(nullptr, *FString::Printf(TEXT("%s.%s"), *Args[0], *Name));
 	USkeleton* Sk = Seq ? Seq->GetSkeleton() : nullptr;
 	if (!Sk) { UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP] no se encontró %s"), *Args[0]); return; }
+	// "serie [n]": tabla en el tiempo de tag_camera/tag_view/tag_weapon (local y en espacio del componente) relativos a la pose de referencia.
+	if (Args.Num() > 1 && Args[1] == TEXT("serie"))
+	{
+		const FReferenceSkeleton& RS = Sk->GetReferenceSkeleton();
+		const int32 N = Args.Num() > 2 ? FMath::Max(FCString::Atoi(*Args[2]), 2) : 16;
+		auto CS = [&](int32 I, float Tm, bool bRef) { FTransform Acc = FTransform::Identity; while (I != INDEX_NONE) { FTransform X; if (bRef) X = RS.GetRefBonePose()[I]; else Seq->GetBoneTransform(X, FSkeletonPoseBoneIndex(I), Tm, true); Acc = Acc * X; I = RS.GetParentIndex(I); } return Acc; };
+		UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP] %s serie largo %.2f"), *Name, Seq->GetPlayLength());
+		for (const TCHAR* B : { TEXT("tag_camera"), TEXT("tag_view"), TEXT("tag_weapon"), TEXT("tag_torso"), TEXT("j_gun") })
+		{
+			const int32 I = RS.FindBoneIndex(B);
+			if (I == INDEX_NONE) continue;
+			const int32 P = RS.GetParentIndex(I);
+			const FTransform R0 = CS(I, 0.f, true);
+			UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP]  %s (padre %s) ref CS T=%s R=%s"), B, P != INDEX_NONE ? *RS.GetBoneName(P).ToString() : TEXT("-"), *R0.GetTranslation().ToCompactString(), *R0.Rotator().ToCompactString());
+			for (int32 k = 0; k < N; ++k)
+			{
+				const float Tm = Seq->GetPlayLength() * k / (N - 1);
+				FTransform L; Seq->GetBoneTransform(L, FSkeletonPoseBoneIndex(I), Tm, true);
+				const FTransform C = CS(I, Tm, false);
+				UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP]   %s a=%.2f local T=%s R=%s | CS T=%s R=%s"), B, Tm / FMath::Max(Seq->GetPlayLength(), 1e-3f), *L.GetTranslation().ToCompactString(), *L.Rotator().ToCompactString(), *C.GetTranslation().ToCompactString(), *C.Rotator().ToCompactString());
+			}
+		}
+		return;
+	}
 	const float T = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 0.f;
 	UE_LOG(LogTemp, Display, TEXT("[CLIPDUMP] %s esqueleto %s largo %.2f t %.2f"), *Name, *Sk->GetName(), Seq->GetPlayLength(), T);
 	for (const TCHAR* B : { TEXT("tag_camera"), TEXT("j_camera"), TEXT("tag_view"), TEXT("tag_torso"), TEXT("j_clavicle_le"), TEXT("j_shoulder_le"), TEXT("j_elbow_le"), TEXT("j_wrist_le"), TEXT("tag_weapon"), TEXT("j_wrist_ri") })

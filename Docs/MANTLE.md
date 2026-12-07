@@ -14,7 +14,7 @@
 - **Curva de la cápsula**: sigue el tag_origin del clip de cuerpo (33 muestras, datos crudos bajo WITH_EDITOR porque el
   comprimido da ceros la primera vez). `cg_mantleClipCurve 0` vuelve a la curva vieja.
 - **VM**: igual que el gesto del slide. El clip izquierdo va por `SetGesture`; el delta de tag_weapon del clip `_rhand` va a
-  `SlideWeaponDelta` + `VMHandOffset` × ventana de apoyo (0,05–0,65). Entra en 0,08 s (`cg_mantleVMBlend`), sale en 0,12 s.
+  `SlideWeaponDelta` + `VMHandOffset` × ventana de apoyo (0,05–0,65). Entra en 0,08 s (`cg_mantleVMBlend`), sale en 0,12 s. (Desde 2026-12-07 `VMHandOffset` ya no se suma; ver Pulido (2) y (3).)
   Disparo y ADS bloqueados; si estaba en ADS lo suelta.
 - **Cuerpo FP**: se oculta durante el mantle (`cg_mantleFPBody 0` por defecto) para que piernas y pecho no entren en cámara.
   `SyncMeshToCapsule` no se toca (solo depende del alto de la cápsula).
@@ -68,11 +68,41 @@
     - cae acelerando.
   - Los tramos salen de cuando el tag_origin del clip _over_ está sobre el 85 % de su altura máxima.
 
+## Pulido 2026-12-07 (3): cámara del clip y arma en tiers 4-5
+- **Jerarquía IW** (`cg_dumpClipBones <clip> serie [n]`): tag_camera → tag_cambone → tag_view → tag_origin, y tag_weapon → tag_torso →
+  tag_ads → … → tag_view. La cámara es tag_view · tag_camera y el arma cuelga de tag_view, así que en pantalla el arma se mueve
+  respecto de la cámara solo por tag_camera (la bajada de tag_view mueve las dos juntas).
+- **Cámara** (`cg_mantleCam "giro bajada"`, por defecto `1 1`):
+  - `MantleViewOffset` = tag_view (la cabeza): se suma a la posición del componente de cámara, como la de postura, y el viewmodel baja con ella.
+  - `MantleCamLocal` = tag_camera respecto de tag_view: solo en `UMW19CameraComponent::GetCameraView`; el viewmodel no gira y queda
+    contra-girado en pantalla, como en el clip. La palma del borde usa esa vista real para la corrección de FOV.
+  - Se resta la recta entre el primer y el último cuadro del clip (los gunless terminan con la cabeza 3,9 cm abajo; el 32_over
+    arranca con 0,27 cm) y todo va por el peso del gesto: arranca y termina en 0 sin salto. El control (mouse) no se toca.
+  - Medido: tier 1 (del clip) roll -2,1 / +1,5° y tag_camera sube 2,3 cm. Tier 2 (vault) pitch -2,8° (mira abajo al pasar por encima), roll -1,3°. Tier 3 roll
+    hasta -7,95°, pitch +1,8°, cabeza -14,4 cm justo cuando la cápsula sube más rápido (la vista queda casi quieta ~0,1 s, el
+    "tirón" de los brazos). Tiers 4-5 roll hasta -5°, cabeza +7,6 / -10,9 cm.
+- **Arma en tiers 4-5** (clips gunless): en IW esos clips esconden el arma (el _rhand gira j_gun hasta 56° y tag_weapon hasta -49°
+  de roll), por eso aplicado tal cual dejaba el arma cruzada tapando media pantalla.
+  - `cg_mantleGunlessDelta 0`: el delta de tag_weapon del _rhand no se aplica en los gunless.
+  - `cg_mantleGunStow "-60 20 -25"` + `cg_mantleGunStowMove "-6 4 -6"`: en `FinalizeBoneTransform` el brazo derecho (j_shoulder_ri y
+    todo lo que cuelga, más el subárbol de j_gun, que en esta malla no cuelga del brazo) gira alrededor del hombro y baja el arma fuera
+    de cuadro por abajo a la derecha. Tramos `cg_mantleGunStowWindow "0 0.2 0.7 0.95"` (alfa del clip): baja al empezar y vuelve al final.
+  - La palma izquierda sigue con su IK; el pegado al arma está apagado durante el gesto.
+
+## Salto contra mantle (2026-12-07)
+- El salto sube 73 cm: `GravityScale` 1,65 (g = 1617 cm/s²) y `JumpZVelocity` = sqrt(2·g·h) = 486 cm/s, unos 0,3 s hasta lo más alto.
+  Antes era 650 cm/s con gravedad x2: 108 cm, y se subía saltando a todo lo que hoy es mantle.
+- `UMW19MovementComponent::JumpApexHeight` (73) recalcula la velocidad cada tick con la gravedad del componente. Con `cg_jumpHeight <cm>`
+  se prueba otra altura en juego (-1 = la del componente). `MaxStepHeight` 45: hasta ahí se sube caminando.
+- Medido en /Game/proto: base de la cápsula de 92,15 a 165,12 (72,97 cm). Una barrera de 80 cm entra como mantle tier 2.
+
 ## Pendiente
-- Clips "gunless" (tiers 4 y 5): el delta de tag_weapon del _rhand deja el arma cruzada abajo en pantalla. Hay que revisar contra video.
-- Los clips _rhand traen movimiento de cámara (tag_camera: roll hasta -7,6°; tag_view: Z hasta -10 cm) que todavía no se aplica.
+- Tiers 1-4: durante el apoyo el borde queda debajo del cuadro, así que la mano no se ve (igual con el clip solo).
 - Al terminar, la cápsula queda 2 cm más baja que la altura de caminar (la CMC la sube sola).
 
 ## Herramientas extra
 - `cg_mantleShotAtPlant 1`: saca una captura cuando la palma termina de apoyarse.
-- `cg_mantleLog 2`: palma antes y después del IK y posición en pantalla de la palma y del borde.
+- `cg_mantleLog 2`: palma antes y después del IK y posición en pantalla de la palma y del borde; `[MANTLECAM]` cabeza, giro,
+  altura de la vista y peso del arma baja. Ojo: en el cuadro que sigue a una captura la altura del log puede verse corrida (lee el
+  componente antes del tick de la cámara); la vista que se dibuja no.
+- `cg_dumpClipBones <clip> serie [n]`: tabla en el tiempo de tag_camera/tag_view/tag_weapon/tag_torso/j_gun (local y espacio del clip).

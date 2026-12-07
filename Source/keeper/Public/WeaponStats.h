@@ -629,9 +629,9 @@ struct FWeaponFeelStats
 	// mano izquierda pegada al arma. En ADS la bala sigue al poste tal como se ve. 0 = delantera fija (default).
 	// Defaults de plantilla (2026-12-04): un poco más de vida que la Kastov aprobada (0,6 / 0,3 / 0,5 / 0,3).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontHip = 0.75f; // grados de pico por tiro, dirección al azar. cg_playFrontHip
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontADS = 0.36f; // cg_playFrontADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontADS = 0.3348f; // cg_playFrontADS. 2026-12-07: x0,93 (0,36), mano izquierda 7 % más firme en ADS
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayHip = 0.65f; // grados de deriva lenta sin disparar. cg_playFrontSwayHip
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayADS = 0.38f; // cg_playFrontSwayADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayADS = 0.3534f; // cg_playFrontSwayADS. 2026-12-07: x0,93 (0,38)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontFreqHz = 8.f; // cg_playFrontFreq
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontDamping = 0.35f; // cg_playFrontDamping
 
@@ -706,6 +706,12 @@ struct FWeaponFeelStats
 	// queda como en el ADS quieto; 0 = la inclinación entera (al entrar el cargador el cajón de la Kastov tapa la mira).
 	// Las armas con bADSAlignRearToFront siguen siempre a 1. cg_reloadADSSightLock
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSSightLock = 0.5f;
+	// Recargando apuntado: el giro (roll) del clip _ads pasa por un resorte crítico (girando alrededor del guión, la mira
+	// delantera no se mueve). Medido 2026-12-07 con [RELADS]: la recarga vacía de la Kastov rolaba 14° -> 1° a 130°/s y la
+	// normal arrancaba con un salto de 2,5° en un frame. RollScale = cuánto del giro (respecto del de antes de recargar)
+	// queda; RollSmooth = tiempo (s) del resorte (0 = sin filtro). cg_reloadADSRollScale / cg_reloadADSRollSmooth
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSRollScale = 0.7f;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSRollSmooth = 0.12f;
 
 	// --- Caminar en ADS (stride): cuánto se corre la mira según la dirección. Medido en MW19 (video
 	// M4-Kastov-ADS-Sway-8dir.mp4, px a 1080p): de costado la mira va hacia el lado contrario (M4 ±9 px, Kastov ±3 px) y

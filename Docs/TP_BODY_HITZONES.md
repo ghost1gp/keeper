@@ -50,7 +50,7 @@
 - Cuerpo a tierra (y mientras la cápsula baja o sube de cuerpo a tierra) la malla FP se apaga: el torso queda horizontal bajo la cámara y las piernas detrás.
 - `GetMesh()` y la cabeza siguen enteros, ocultos para el dueño y con `bCastHiddenShadow`: la sombra y los reflejos tienen brazos y cabeza.
 - `FPBodyOffset` (-6 cm en X) corre la malla hacia atrás. `cg_fpBody 0` lo apaga.
-- Piernas inclinadas hacia atrás `cg_fpBodyPitchOffset` (10°) desde la cadera: los tobillos se corren H·tan(ángulo) hacia atrás a la misma altura y con la planta igual, y el IK dobla la rodilla hacia adelante (si la pierna no llega, la pelvis baja lo que falta). Medido: tobillos 14,2 cm más atrás que con 0 (-21,6 -> -35,8 cm de la cápsula), suela a 0,0 cm. Mirando recto abajo los pies quedan debajo de la cadera.
+- Piernas inclinadas hacia atrás `cg_fpBodyPitchOffset` (era 10°; desde 2026-12-07 vale **0** porque separaba la punta FP 14 cm de la TP y de la sombra) desde la cadera: los tobillos se corren H·tan(ángulo) hacia atrás a la misma altura y con la planta igual, y el IK dobla la rodilla hacia adelante (si la pierna no llega, la pelvis baja lo que falta). Medido: tobillos 14,2 cm más atrás que con 0 (-21,6 -> -35,8 cm de la cápsula), suela a 0,0 cm. Mirando recto abajo los pies quedan debajo de la cadera.
 - Slide: la malla FP se corre 45 cm adelante (`cg_slideFPBodyForward`) y gira -24° (`cg_slideFPBodyYaw`), con fundido de 0,15 s / 0,3 s. Con la cámara a -8° la pierna estirada entra por abajo a la izquierda, al costado del arma del gesto de slide (sin el corrimiento la punta del pie quedaba 8° por debajo del borde, y sin el giro, detrás del arma).
 - `cg_fpBodyLog 2`: cada 0,1 s, grados bajo el centro y a la derecha de rodillas, tobillos y puntas, contra el borde de la pantalla. `cg_drawGun 0` oculta brazos y arma para mirar el cuerpo.
 - Salto: la malla FP copia la pose del salto TP en el mismo cuadro (rodillas flexionadas). Se ven mirando bien abajo (-70° o más): a -30/-50° los pies quedan 58-70° bajo el centro, fuera de cuadro.
@@ -132,6 +132,14 @@
 
 ## Iluminación del viewmodel
 - Iluminación estándar: el viewmodel y el cuerpo están en el canal de luz 0 con el sol del mapa. La sombra del cuerpo puede caer sobre el arma. (Se quitó el canal 1 con sol propio, `cg_vmLightChannel`.)
+- La cámara (y el viewmodel, que cuelga de ella) va 12 cm adelante del centro de la cápsula, en el plano (`cg_fpCameraForwardOffset`). Así los brazos FP quedan por delante de la cabeza y el torso TP, que siguen proyectando sombra. El encuadre del arma no cambia.
+- Sombra de la cabeza sobre el VM (2026-12-07): con `FirstPersonScale` 0,1 el renderer dibuja el VM comprimido a 1-6 cm de la cámara, y la sombra se lee ahí, adentro de la cabeza TP. Por eso adelantar la cámara no alcanzaba. Para el dueño en primera persona, la cabeza (oculta, con sombra) se corre sobre la línea del sol hasta quedar del otro lado de la cámara (`cg_headShadowSlide`, margen 8 cm). Con luz direccional, mover un objeto sobre la línea de la luz no cambia su sombra en el piso, y verificado en captura queda igual. La zona del arma pasó de 119 a 142 de brillo medio. Los demás jugadores ven la cabeza en su lugar.
+- `cg_debugFPCam [dist=110] [ángulo=100] [altura=15]`: cámara de inspección alrededor de la cámara FP, que la sigue. Muestra a la vez VM, cuerpo FP, cuerpo TP, cabeza y arma TP (les saca OnlyOwnerSee/OwnerNoSee mientras dura), con la cámara FP en cian. Desde cada punto del VM (posición aparente, con el FOV y la escala FP) dibuja el rayo al sol: verde si llega, rojo si lo tapa algo propio. `[VMSHADOW]` dice qué hueso lo tapa. `cg_debugFPCam 0` vuelve.
+- Slide cancel (2026-12-07): al saltar, la pose TP pasa de recostada a erguida en 3-4 cuadros, antes que la cápsula, y el chaleco tapaba la pantalla ~0,07 s. Con `cg_slideArchSync 1`, al terminar el slide el arco extra (`cg_slideFPArch`) queda entero mientras la cápsula se estira y después se suelta en `cg_slideArchRelease` 0,25 s. El corrimiento hacia adelante no supera la compresión de la cápsula. Distancia mínima del torso a la cámara: 22,6 cm -> 31,9 cm. `cg_fpBodyLog 3` loguea el torso por cuadro (`[FPTORSO]`).
+- Sprint + salto (2026-12-07): en el aire los brazos dejan el loop de sprint y pasan a la pose quieta con una mezcla inercial de 0,12 s (`cg_airSprintCut`, `cg_airSprintBlend`, `cg_airSprintDelay` 0,04 s). Al aterrizar, si se sigue esprintando, vuelven directo al sprint (sin clip de transición).
+- Pared: `cg_wallAvoidance 0` (default) apaga el repliegue del arma contra la pared y el acercamiento al ojo en ADS. El código queda; con 1 vuelve.
+- El cuerpo FP ya no acompaña ese corrimiento (`cg_fpBodyCamFollow 0`, 2026-12-07; antes 0,5 con `FPBodyOffset` -6). Queda en XY/yaw exactos del cuerpo TP y de su sombra.
+- Brazos blancos: es el albedo de la placeholder white_dummy, que es un traje y un guante blancos. El material IW9_Base tiene conectados el color, el NOG (normal, roughness y AO por NOGConvert) y la máscara; en juego se ven el relieve y las costuras. Los brazos no se proyectan sombra entre sí (`CastShadow` false).
 
 ## Gotcha del commandlet
 Reimportar sobre un `.uasset` que ya existe crashea ("partially loaded"): borrar el asset antes.
@@ -210,3 +218,15 @@ avisa si no). Medido vivo, muerte y ragdoll con física: 0,00 cm / 0,00°.
   de cuadro con y sin tope.
 - **Slide FP**: `cg_slideFPArch 25` agrega arco atrás en j_spinelower con el alfa del slide. El peor punto del torso pasa de
   +0,6° en cuadro a -10°. La pierna sigue visible (+45 cm, -24°).
+
+## 2026-12-07 (2): locomoción TP en 8 direcciones y cuerpo FP sobre la sombra
+
+- **Mezcla de direcciones TP**: `cg_tpDirWeights 1`, `cg_tpDirWeightBlend 0.17` s. La dirección de input/velocidad (`RawDir`) da
+  pesos a las dos direcciones vecinas de las 8. Cada peso sigue a su objetivo con un resorte crítico exacto (ω = 6/T, ~0,17 s
+  hasta el 98 %, curva suave sin pasarse) y se normalizan. `ApplyStance` mezcla los clips con esos pesos; si un gait no tiene
+  esa dirección, usa la de adelante. El peso del sprint pasa por SmoothStep. Con 0, como antes (cambio por cuadrante).
+- **FP = TP**: `cg_fpBodyCamFollow 0`, `FPBodyOffset` 0 (el BP heredaba el -6 del C++) y `cg_fpBodyPitchOffset 0`.
+  `cg_fpBodyLog 4` loguea `[FPALIGN]` cada 0,1 s (FP − TP de puntas, rodilla y pelvis, en ejes del actor), medido al final
+  del tick del mundo. Medido: 55/55 muestras en 0,0 cm (quieto, sprint a 610 u/s, agachado, mirando abajo). Medido en el tick
+  del actor daba ±3 cm porque una malla ya tenía la pose del cuadro y la otra todavía no.
+- Siguen distintos a propósito: el tope del giro en el sitio FP (`cg_fpTurnMax` 20°) y el adelanto del cuerpo FP en el slide.

@@ -526,6 +526,28 @@ cargador fuera de cuadro.
 - El foco fijo del disparo (`FireAnimADSDepthLock`) ya no toma como referencia una pose de recarga o de cadera: usa la del
   ADS quieto del arma (se mide sola; valores iniciales en `[Keeper.ADSFocusRef]` de `Config/DefaultGame.ini`).
 
+### Pulido cuadro por cuadro (2026-12-07)
+
+Medido con `cg_testCamLog 1` → línea `[RELADS]` por cuadro (poste/alza/cargador/muñeca en px, giro del arma, profundidad,
+pesos y acción). Prueba: `ads 1.2;ads+fire 0.5;ads 0.5;ads+reload+name=rn 4.5;...;ads+fire+name=ef 4.6;ads+name=re 3.5`.
+
+| Kastov | antes normal | ahora normal | antes vacía | ahora vacía |
+|---|---|---|---|---|
+| roll máx. (°/s) | 355 (salto de 2,5° en 1 cuadro al empezar) | 32 | 147 (14° → 1°) | 41 |
+| profundidad al terminar (cm/s) | 72 (3 cm en 0,12 s) | 31 | 54 | 17 |
+| alza respecto del poste (px/s) | 177 | 74 | 172 | 70-84 |
+| alza − poste mínimo (px; idle ≈ +8) | −3,1 (tapa el pie del poste) | +4,9 | −2,9 | +3,5 |
+
+- **Roll filtrado** (`ReloadADSRollScale` 0,7, `ReloadADSRollSmooth` 0,12 s; `cg_reloadADSRollScale`/`cg_reloadADSRollSmooth`):
+  el roll del arma pasa por un resorte crítico y queda el 70 % del giro respecto del de antes de recargar. Gira alrededor del
+  eje de la vista por el guión: la mira delantera no se mueve.
+- **Salida de 0,4 s** (`cg_reloadADSBlendOut`): al terminar el clip el ABP volvía a la rama del ADS con la mezcla corta de su
+  nodo. Ahora se pide una mezcla inercial de 0,4 s en el Dead Blending, **un cuadro después** (en el mismo cuadro gana la más
+  corta). Mientras dura, el peso de profundidad sigue en 1 (`ReloadADSHoldTimer`); si no, el arma se alejaba 0,8 cm antes de volver.
+- `ReloadADSTiltWeight` entra en 0,3 s (antes 0,15) y sale en 0,15 s.
+- Kastov `ReloadADSSightLock` 0,5 → **0,75**: con 0,5 el alza subía por encima del poste en 0,9-1,7 s (normal) y 0,4-0,6 s (vacía).
+  Con 0,75 el poste se ve entero toda la secuencia y se sigue viendo el fondo del cajón. La M4 no cambia.
+
 ## Juego de la mano derecha / culata
 
 `Play*` en `FWeaponFeelStats` (`cg_play*`, escala general `cg_gunPlay`, 0 = apagado). Capa visual al final de
@@ -604,6 +626,8 @@ disparo de IW ~11 px, giro del brazo ~9 px, muñeca ~4 px. El clip no se tocó (
 - **Juego de la delantera para todas las armas**: los defaults de `PlayFront*` (`WeaponStats.h`) pasan de 0 a
   0,75 / 0,36 grados por tiro (cadera / ADS) y 0,65 / 0,38 de deriva (plantilla para armas nuevas). M4 con los defaults;
   Kastov 0,85 / 0,42 / 0,7 / 0,42 (`Scripts/front_shoulder_1204.py`). Consola: `cg_playFront*`.
+- **2026-12-07: delantera 7 % más firme solo en ADS** (x0,93 en `PlayFrontADS` y `PlayFrontSwayADS`; cadera igual). Defaults
+  0,3348 / 0,3534 (M4 igual). Kastov 0,3906 / 0,3906.
 - **Golpe al hombro**: desde `d89aff3` el retroceso en X de cadera (`KickBackHip`) usa el resorte lento de la vuelta de
   cadera (`HipRecoveryOmega` 6,5 rad/s, ~1 Hz) y además la rigidez baja durante la espera: llegaba al pico en ~150 ms y en
   ráfaga quedaba como un corrimiento fijo. Antes usaba el resorte de posición (7 Hz). En vez de tocar ese techo de
@@ -641,3 +665,10 @@ crece x1,20 (Kastov, video x1,16) y x1,27 (M4, video x1,48, que se habia bajado 
 Pops de recarga (`m_mag.rel_pop` etc.): el salto de la muneca (4 cm en 3 cuadros, t~2,87 s) ocurre en `ReloadEmpty` cuando la mano
 izquierda va al cargador; el baseline de `m_dry` ya tenia 4,78. No es el pivote (con `cg_hipWristPivotLeft 0` es igual): el paso
 `m_mag` ahora llega a la recarga antes de acabar los 3 s, asi que mide el salto que antes no veia. No se toco.
+
+## Sway global y FOV de la Kastov (2026-12-07)
+
+- `cg_swayScale` (0,8): multiplicador final del sway de movimiento, del atraso al girar (rotación y roll que se aplican, no el
+  estado del resorte), del sway de caminar en gun play y de la deriva idle en ADS. No toca `FWeaponFeelStats` ni los DA.
+  No escala el empuje hacia adelante de `PlayFrontSway*` ni el retroceso.
+- Kastov `ADSZoomFOV` vuelve a 71,4 (igual que la M4). El 63,5 queda solo en `ADSViewmodelFOV`.

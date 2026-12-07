@@ -100,12 +100,16 @@ static TAutoConsoleVariable<int32> CVarTPDirFromInput(TEXT("cg_tpDirFromInput"),
 	TEXT("Cuerpo TP: 1 = la dirección de la locomoción sale del input (aceleración) y gira hasta ella en cg_tpDirBlend s; 0 = de la velocidad suavizada (antes: al invertir la marcha tardaba ~1 s)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPDirBlend(TEXT("cg_tpDirBlend"), 0.12f,
 	TEXT("Cuerpo TP: segundos para girar 180° la dirección de la locomoción."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTPDirWeights(TEXT("cg_tpDirWeights"), 1,
+	TEXT("Cuerpo TP: 1 = cada clip de las 8 direcciones tiene su peso, que va a su objetivo con un resorte críticamente amortiguado (cg_tpDirWeightBlend s, curva en S); al invertir la marcha cruza directo adelante <-> atrás. 0 = ángulo suavizado y mezcla lineal de las dos direcciones vecinas (antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTPDirWeightBlend(TEXT("cg_tpDirWeightBlend"), 0.17f,
+	TEXT("Cuerpo TP: segundos en que el peso de una dirección llega a su objetivo (~98 %)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPDirLog(TEXT("cg_tpDirLog"), 0,
 	TEXT("Pruebas: [TPDIR] cada cuadro con velocidad, input, dirección usada y velocidad suavizada del cuerpo."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPVMLog(TEXT("cg_tpVMLog"), 0, TEXT("Pruebas: [TPVM] cada 0,1 s (clip, error de las muñecas, mano izquierda contra el guardamanos, cañón contra la mira)."), ECVF_Default);
 
-static TAutoConsoleVariable<float> CVarFPBodyPitchOffset(TEXT("cg_fpBodyPitchOffset"), 10.f,
-	TEXT("Cuerpo en primera persona: grados que se inclinan las piernas hacia atrás desde la cadera (los pies quedan debajo de la cadera al mirar abajo; siguen apoyados en el piso)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPBodyPitchOffset(TEXT("cg_fpBodyPitchOffset"), 0.f,
+	TEXT("Cuerpo en primera persona: grados que se inclinan las piernas hacia atrás desde la cadera (los pies siguen apoyados en el piso). 2026-12-07: 0 (antes 10): con 10 las punteras quedaban 14 cm detrás de las del cuerpo TP y no caían sobre su sombra; la cámara ya va 12 cm adelante."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPMantleFootBlend(TEXT("cg_tpMantleFootBlend"), 0.18f,
 	TEXT("Mantle TP: segundos finales del clip en que los pies pasan a apoyar al ras del piso que tienen debajo (después sigue cg_footFloor)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarFootFloor(TEXT("cg_footFloor"), 1,
@@ -505,7 +509,7 @@ void UMW19BodyAnimInstance::ApplyFPArch()
 	const float Chest = CVarFPArchChest.GetValueOnGameThread();
 	// Slide: el clip tira el torso adelante y la malla se corre hacia adelante; arco extra abajo para que el pecho quede detrás.
 	static IConsoleVariable* SlideArch = IConsoleManager::Get().FindConsoleVariable(TEXT("cg_slideFPArch"));
-	const float SlideA = Character ? Character->GetFPBodySlideAlpha() : 0.f;
+	const float SlideA = Character ? Character->GetFPBodyArchAlpha() : 0.f;
 	Bend(ArchSpineLower, CVarFPArchLower.GetValueOnGameThread() + (SlideArch ? SlideArch->GetFloat() : 0.f) * SlideA);
 	Bend(ArchSpineUpper, CVarFPArchUpper.GetValueOnGameThread());
 	Bend(ArchSpine4, Chest);
@@ -769,13 +773,28 @@ void UMW19BodyAnimInstance::ApplyStance(FStanceSet& Set, float Dt, float SprintW
 	}
 	if (bStand && Set.NumGaits >= 3)
 	{
-		GaitW[0] *= 1.f - SprintW;
-		GaitW[1] *= 1.f - SprintW;
-		GaitW[2] = SprintW;
+		// Entrada y salida del sprint con curva suave (SprintAlpha es lineal en 0,2 s) cuando van los pesos por dirección.
+		const float SW = CVarTPDirWeights.GetValueOnGameThread() != 0 ? FMath::SmoothStep(0.f, 1.f, SprintW) : SprintW;
+		GaitW[0] *= 1.f - SW;
+		GaitW[1] *= 1.f - SW;
+		GaitW[2] = SW;
 	}
+	const bool bDirWeights = CVarTPDirWeights.GetValueOnGameThread() != 0;
 	for (int32 G = 0; G < Set.NumGaits; ++G)
 	{
 		if (GaitW[G] <= 0.001f) continue;
+		if (bDirWeights)
+		{
+			// Un clip por dirección con su peso suavizado (UpdateDirWeights). Si al andar le falta una dirección (el sprint solo
+			// tiene 7/8/9), ese peso va al de adelante.
+			for (int32 D = 0; D < 8; ++D)
+			{
+				if (DirW[D] <= 0.001f) continue;
+				const int32 C = Set.Gaits[G][D] ? D : 0;
+				if (Set.Gaits[G][C]) Moving.Add({ Set.Gaits[G][C], GaitW[G] * DirW[D], Set.Speed[G][C] });
+			}
+			continue;
+		}
 		int32 A = D0, B = D1;
 		// El sprint solo tiene 7/8/9: las otras direcciones usan el de adelante.
 		if (!Set.Gaits[G][A]) A = 0;
@@ -805,6 +824,35 @@ void UMW19BodyAnimInstance::ApplyStance(FStanceSet& Set, float Dt, float SprintW
 		Acc += W;
 		ApplyClip(M.Clip, Set.Phase * M.Clip->GetLength(), W / Acc);
 	}
+}
+
+// Pesos de las 8 direcciones: el objetivo son las dos direcciones vecinas a la pedida (mezcla lineal por ángulo) y cada peso
+// llega con un resorte críticamente amortiguado (arranca y frena suave, sin rebote). Con cambios rápidos (W -> A -> S) los
+// clips se funden entre sí en vez de saltar de octante en octante, y W <-> S cruza directo sin pasar por los laterales.
+void UMW19BodyAnimInstance::UpdateDirWeights(float Dt)
+{
+	float Target[8] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+	const float Angle = FMath::RadiansToDegrees(FMath::Atan2(RawDir.Y, RawDir.X));
+	const float Slot = FMath::Fmod(Angle + 360.f, 360.f) / 45.f;
+	const int32 D0 = FMath::FloorToInt(Slot) % 8;
+	const float DA = Slot - FMath::FloorToFloat(Slot);
+	Target[D0] += 1.f - DA;
+	Target[(D0 + 1) % 8] += DA;
+	const float T = FMath::Max(CVarTPDirWeightBlend.GetValueOnGameThread(), 0.01f);
+	const float W = 6.f / T; // crítico: 1 - (1 + wt) e^-wt = 98 % en t = T
+	const float Step = FMath::Min(Dt, 0.05f);
+	float Sum = 0.f;
+	for (int32 D = 0; D < 8; ++D)
+	{
+		// Paso exacto del resorte crítico (estable con cualquier Dt).
+		const float X0 = DirW[D] - Target[D];
+		const float E = FMath::Exp(-W * Step);
+		const float Tmp = (DirWVel[D] + W * X0) * Step;
+		DirWVel[D] = (DirWVel[D] - W * Tmp) * E;
+		DirW[D] = FMath::Max(Target[D] + (X0 + Tmp) * E, 0.f);
+		Sum += DirW[D];
+	}
+	if (Sum > 0.f) { for (float& V : DirW) V /= Sum; }
 }
 
 // ---------------- Giro en el sitio ----------------
@@ -1347,6 +1395,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		const float MaxStep = 180.f / FMath::Max(CVarTPDirBlend.GetValueOnGameThread(), 0.01f) * Dt;
 		const float New = FMath::DegreesToRadians(Cur + FMath::Clamp(FRotator::NormalizeAxis(Tgt - Cur), -MaxStep, MaxStep));
 		SmoothedDir = FVector(FMath::Cos(New), FMath::Sin(New), 0.f);
+		RawDir = Rel.GetSafeNormal2D();
 	}
 	else if (Speed > 20.f)
 	{
@@ -1355,6 +1404,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		const FVector Rel(FVector::DotProduct(FwdCS, V), FVector::CrossProduct(FwdCS, V).Z, 0.f);
 		SmoothedDir = FMath::Lerp(SmoothedDir, Rel, 1.f - FMath::Exp(-Dt * 12.f)).GetSafeNormal2D();
 		if (SmoothedDir.IsNearlyZero()) SmoothedDir = Rel;
+		RawDir = Rel.GetSafeNormal2D();
 	}
 	// Mientras la velocidad todavía no va hacia donde se pide (cambio de sentido), el andar no baja: si no, las piernas pasaban
 	// por quieto en medio de la vuelta.
@@ -1372,6 +1422,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		UE_LOG(LogKeeper, Display, TEXT("[TPDIR] %s: vel (%.0f %.0f) input %d dir %.0f° vel suav %.0f"), *GetNameSafe(GetOwningActor()), LV.X, LV.Y, bDirInput ? 1 : 0,
 			FMath::RadiansToDegrees(FMath::Atan2(SmoothedDir.Y, SmoothedDir.X)), SmoothedSpeed);
 	}
+	UpdateDirWeights(Dt);
 	ADSAlpha = FMath::FInterpConstantTo(ADSAlpha, S.bAiming ? 1.f : 0.f, Dt, 1.f / 0.2f);
 	SprintAlpha = FMath::FInterpConstantTo(SprintAlpha, S.bSprinting && Speed > 100.f && S.Stance == EMW19TPStance::Stand ? 1.f : 0.f, Dt, 1.f / 0.2f);
 	SmoothedPitch = FMath::FInterpTo(SmoothedPitch, FMath::Clamp(Pitch, -80.f, 80.f), Dt, 20.f);

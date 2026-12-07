@@ -234,7 +234,7 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	// El offset de postura (tag_camera) va aparte del suavizado: se saca antes de interpolar y se vuelve a sumar.
 	const FVector BaseLoc = FMath::VInterpTo(GetRelativeLocation() - AppliedStanceCamLoc, HipTargetLocation, DeltaTime, 8.f);
-	AppliedStanceCamLoc = StanceCamOffset.GetLocation();
+	AppliedStanceCamLoc = StanceCamOffset.GetLocation() + MantleViewOffset;
 	SetRelativeLocation(BaseLoc + AppliedStanceCamLoc);
 
 	// ---------------- RECOIL SHAKE (Resorte amortiguado: ω=9.0 rad/s, ζ=0.78 en cadera) ----------------
@@ -278,6 +278,18 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		}
 	}
 	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(FRotator(ShotShakeAngle.Y, ShotShakeAngle.X, ShotShakeRoll + TurnRoll))).Rotator());
+}
+
+void UMW19CameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView)
+{
+	Super::GetCameraView(DeltaTime, DesiredView);
+	// Giro de tag_camera del mantle: solo la vista (ver MantleCamLocal).
+	if (!MantleCamLocal.Equals(FTransform::Identity, 1e-5))
+	{
+		const FQuat Base = DesiredView.Rotation.Quaternion();
+		DesiredView.Location += Base.RotateVector(MantleCamLocal.GetLocation());
+		DesiredView.Rotation = (Base * MantleCamLocal.GetRotation()).Rotator();
+	}
 }
 
 float UMW19CameraComponent::GetEffectiveADSTime(bool bIn) const

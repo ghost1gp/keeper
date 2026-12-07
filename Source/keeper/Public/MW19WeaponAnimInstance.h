@@ -574,6 +574,8 @@ public:
 	// Mantle: la malla de brazos apoya la palma izquierda sobre el borde (UMW19ArmsMeshComponent::PlantLeftHandOnLedge).
 	// Lo carga el Character cada cuadro; peso 0 = apagado.
 	float LedgePlantWeight = 0.f;
+	// Mantle alto (clips gunless, tiers 4-5): peso con que el brazo derecho baja el arma fuera de cuadro (cg_mantleGunStow).
+	float GunStowWeight = 0.f;
 	FVector LedgeWallPointWS = FVector::ZeroVector; // punto de la cara del muro (mundo)
 	FVector LedgeIntoWS = FVector::ForwardVector;    // hacia adentro del muro (horizontal)
 	float LedgeTopZ = 0.f;                           // Z de la cara de arriba del obstáculo
@@ -607,6 +609,8 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UWeaponAnimSet> ResolvedReloadSet;
 	bool bReloadADS = false;
+	// Fin de la recarga apuntando: la mezcla inercial larga se pide un frame después (ver NativeUpdateAnimation).
+	int32 ReloadEndInertiaDelay = 0;
 	float ReloadTargetDuration = 0.f;
 	UPROPERTY(Transient)
 	mutable TArray<TObjectPtr<UAnimSequence>> DerivedClipsHold;
@@ -625,6 +629,11 @@ private:
 	float AirTime = 0.f;
 	// Segundos desde que se tocó el piso (para sostener la pose de sprint al aterrizar esprintando).
 	float TimeSinceLanded = 100.f;
+	// Sprint cortado en el aire (cg_airSprintCut): qué sprint había para retomarlo al aterrizar.
+	bool bAirSprintCut = false;
+	EMW19LocomotionAnimState AirCutSprintState = EMW19LocomotionAnimState::Sprint;
+	bool bSkipLocoTransition = false; // este cuadro el cambio de locomoción va sin clip de transición
+	float PendingInertiaDuration = -1.f; // > 0: duración de la próxima mezcla inercial (si no, cg_actionInertia)
 
 	void TriggerAction(EMW19WeaponAction NewAction);
 	EMW19LocomotionAnimState ComputeLocomotionState(float Speed) const;

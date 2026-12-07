@@ -14,10 +14,23 @@ static TAutoConsoleVariable<int32> CVarMantleHandFovComp(TEXT("cg_mantleHandFovC
 	TEXT("Mantle FP: 1 = el objetivo de la palma se corrige por el FOV del viewmodel para que en pantalla quede sobre el borde real; 0 = sobre el borde en el mundo."), ECVF_Default);
 static TAutoConsoleVariable<FString> CVarMantleHandDepth(TEXT("cg_mantleHandDepth"), TEXT("6 14"),
 	TEXT("Mantle FP: profundidad mínima y máxima (cm) del centro de la palma desde la cara del muro hacia adentro del borde."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarMantleGunStow(TEXT("cg_mantleGunStow"), TEXT("-60 20 -25"),
+	TEXT("Mantle alto (gunless, tiers 4-5): giro \"pitch yaw roll\" (grados, ejes de la malla de brazos) del brazo derecho con el arma alrededor de j_shoulder_ri para sacarla de cuadro."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarMantleGunStowMove(TEXT("cg_mantleGunStowMove"), TEXT("-6 4 -6"),
+	TEXT("Mantle alto: corrimiento (cm, adelante derecha arriba) del brazo derecho con el arma, además del giro de cg_mantleGunStow."), ECVF_Default);
+static FVector ParseArmsVec(const FString& S)
+{
+	TArray<FString> P; S.Replace(TEXT("_"), TEXT(" ")).ParseIntoArrayWS(P);
+	return FVector(P.Num() > 0 ? FCString::Atof(*P[0]) : 0.f, P.Num() > 1 ? FCString::Atof(*P[1]) : 0.f, P.Num() > 2 ? FCString::Atof(*P[2]) : 0.f);
+}
 
 void UMW19ArmsMeshComponent::FinalizeBoneTransform()
 {
 	UMW19WeaponAnimInstance* AI = Cast<UMW19WeaponAnimInstance>(GetAnimInstance());
+	if (AI && AI->GunStowWeight > 0.001f)
+	{
+		StowRightArm(AI->GunStowWeight);
+	}
 	if (AI && AI->LedgePlantWeight > 0.001f)
 	{
 		PlantLeftHandOnLedge();
@@ -39,6 +52,22 @@ void UMW19ArmsMeshComponent::CacheBones()
 	ElbowIdx = Ref.FindBoneIndex(TEXT("j_elbow_le"));
 	WristIdx = Ref.FindBoneIndex(TEXT("j_wrist_le"));
 	GunIdx = Ref.FindBoneIndex(TEXT("j_gun"));
+	RShoulderIdx = Ref.FindBoneIndex(TEXT("j_shoulder_ri"));
+	RightArmBones.Reset();
+	bool bGunInArm = false;
+	for (int32 i = 0; i < Ref.GetNum(); ++i)
+	{
+		for (int32 p = i; p != INDEX_NONE; p = Ref.GetParentIndex(p))
+		{
+			if ((RShoulderIdx != INDEX_NONE && p == RShoulderIdx) || (GunIdx != INDEX_NONE && p == GunIdx))
+			{
+				RightArmBones.Add(i);
+				if (i == GunIdx && p == RShoulderIdx) bGunInArm = true;
+				break;
+			}
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("[MANTLEHAND] brazo derecho: %d huesos, j_gun cuelga del hombro derecho: %d"), RightArmBones.Num(), (int32)bGunInArm);
 	ChainLevel.Init(0, Ref.GetNum());
 	for (int32 i = 0; i < Ref.GetNum(); ++i)
 	{
@@ -122,6 +151,26 @@ bool UMW19ArmsMeshComponent::SolveLeftArm(TArray<FTransform>& CS, const FVector&
 	// El hombro mismo gira (su orientación lleva al brazo).
 	CS[ShoulderIdx].SetRotation(DUpper * CS[ShoulderIdx].GetRotation());
 	return true;
+}
+
+void UMW19ArmsMeshComponent::StowRightArm(float Weight)
+{
+	if (!GetSkeletalMeshAsset()) return;
+	CacheBones();
+	TArray<FTransform>& CS = GetEditableComponentSpaceTransforms();
+	if (RShoulderIdx == INDEX_NONE || !CS.IsValidIndex(RShoulderIdx)) return;
+	const float W = FMath::SmoothStep(0.f, 1.f, FMath::Clamp(Weight, 0.f, 1.f));
+	const FVector R = ParseArmsVec(CVarMantleGunStow.GetValueOnGameThread());
+	const FQuat Q = FQuat::Slerp(FQuat::Identity, FRotator(R.X, R.Y, R.Z).Quaternion(), W);
+	const FVector Move = ParseArmsVec(CVarMantleGunStowMove.GetValueOnGameThread()) * W;
+	const FVector S = CS[RShoulderIdx].GetLocation();
+	for (const int32 i : RightArmBones)
+	{
+		if (!CS.IsValidIndex(i)) continue;
+		FTransform& X = CS[i];
+		X.SetLocation(S + Q.RotateVector(X.GetLocation() - S) + Move);
+		X.SetRotation(Q * X.GetRotation());
+	}
 }
 
 void UMW19ArmsMeshComponent::GlueLeftHand()

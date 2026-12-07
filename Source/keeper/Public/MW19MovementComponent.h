@@ -30,6 +30,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint")
 	float WalkSpeed = 600.f;
 
+	// Altura del salto (cm que sube la base de la cápsula). JumpZVelocity se deriva de acá y de la gravedad real del
+	// componente: v = sqrt(2 * g * h). 73 cm queda 7 cm por debajo de una barrera de hormigón de 80: eso ya es mantle.
+	// 0 = usar JumpZVelocity tal cual. cg_jumpHeight la pisa en juego (-1 = no pisar).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Salto")
+	float JumpApexHeight = 73.f;
+	void UpdateJumpVelocity();
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sprint")
 	float SprintSpeed = 800.f;
 

@@ -22,6 +22,10 @@ private:
 	void CacheBones();
 	void GlueLeftHand();
 	void PlantLeftHandOnLedge();
+	// Mantle alto: gira el brazo derecho (con el arma colgada de j_gun) alrededor del hombro para sacarla de cuadro.
+	void StowRightArm(float Weight);
+	int32 RShoulderIdx = INDEX_NONE;
+	TArray<int32> RightArmBones; // j_shoulder_ri y todo lo que cuelga de él (incluye j_gun y el arma)
 	// IK de dos huesos del brazo izquierdo: la muñeca va a T (espacio del componente) y la mano termina con la rotación que
 	// devuelve WristRot (recibe la rotación de la muñeca después de mover brazo y antebrazo).
 	bool SolveLeftArm(TArray<FTransform>& CS, const FVector& T, TFunctionRef<FQuat(const FQuat&)> WristRot);

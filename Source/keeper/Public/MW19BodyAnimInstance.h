@@ -409,6 +409,12 @@ private:
 	float SmoothedSpeed = 0.f;
 	float SmoothedPitch = 0.f;
 	FVector SmoothedDir = FVector::ForwardVector;
+	// Locomoción en 8 direcciones (cg_tpDirWeights): dirección pedida sin suavizar y peso de cada clip de dirección
+	// (0 adelante, 2 derecha, 4 atrás, 6 izquierda), llevado a su objetivo con un resorte críticamente amortiguado.
+	FVector RawDir = FVector::ForwardVector;
+	float DirW[8] = { 1.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+	float DirWVel[8] = { 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f };
+	void UpdateDirWeights(float Dt);
 	// Después de invertir la marcha con input, el andar se sostiene este tiempo mientras la física vuelve a acelerar.
 	float DirHoldTimer = 0.f;
 	float CrawlVMW = 1.f;
