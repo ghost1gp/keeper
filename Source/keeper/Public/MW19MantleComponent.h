@@ -7,7 +7,10 @@
 
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
+#include "UObject/ObjectKey.h"
 #include "MW19MantleComponent.generated.h"
+
+struct FStreamableHandle;
 
 class UAnimSequence;
 class UCurveFloat;
@@ -190,6 +193,10 @@ public:
 	UFUNCTION(BlueprintPure, Category = "MW19|Mantle", meta = (BlueprintThreadSafe))
 	const FMantleDetectionResult& GetLastDetectionResult() const { return LastDetection; }
 
+	// Clips de cuerpo de todos los tiers ya cargados (precarga asíncrona en BeginPlay): el cuerpo TP los hornea de a uno por
+	// cuadro antes del primer mantle, en vez de todo junto en el cuadro en que se aprieta salto.
+	const TArray<TObjectPtr<UAnimSequence>>& GetPreloadedBodyClips() const { return PreloadedBodyClips; }
+
 	UPROPERTY(BlueprintAssignable, Category = "MW19|Mantle")
 	FOnMW19MantleStarted OnMantleStarted;
 
@@ -278,6 +285,23 @@ private:
 	// clip, así los pies y las manos del cuerpo TP apoyan donde el clip los pone. Vacías = curvas por defecto.
 	TArray<float> ClipVCurve, ClipHCurve;
 	void BuildClipCurves();
+	void BuildClipCurvesUncached();
+	// Curvas por clip (las 33 muestras del tag_origin con datos crudos se sacaban en cada mantle).
+	struct FClipCurveCache { TArray<float> V, H; FVector Travel = FVector::ZeroVector; float A1 = 0.35f, A2 = 0.65f; int32 Mode = -1; };
+	TMap<FObjectKey, FClipCurveCache> CurveCache;
+	// Precarga asíncrona de los clips de todos los tiers (antes LoadSynchronous en el cuadro del salto: tirón de 3 clips).
+	void PreloadClips();
+	void OnClipsPreloaded();
+	TSharedPtr<FStreamableHandle> PreloadHandle;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UAnimSequence>> PreloadedClips;
+	UPROPERTY(Transient)
+	TArray<TObjectPtr<UAnimSequence>> PreloadedBodyClips;
+	// Velocidad con que se llegó al borde (cm/s, hacia el muro) y lugar libre hasta el muro (cm): la cápsula sigue un poco con
+	// esa inercia en vez de frenar en seco al empezar (cg_mantleEntryCarry).
+	float EntrySpeed = 0.f;
+	float EntryGap = 0.f;
+	float EntryCarry(float Time) const;
 	float SampleCurve(const TArray<float>& Curve, float Alpha) const;
 	float SavedMaxFlySpeed = -1.f;
 	// Vault: tramos del alfa en que la cápsula ya está arriba del borde (sale del pico del tag_origin del clip; si no, 0,35/0,65)
@@ -323,5 +347,7 @@ private:
 	float ActiveTPFootOffsetZ = 0.1f;
 
 	ECollisionEnabled::Type SavedCollisionEnabled = ECollisionEnabled::QueryAndPhysics;
+	FVector LastCapsulePos = FVector::ZeroVector;
+	FVector LastCapsuleVel = FVector::ZeroVector;
 	bool bSavedCollisionCaptured = false;
 };

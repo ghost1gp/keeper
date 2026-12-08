@@ -411,9 +411,26 @@ struct FWeaponMobilityStats
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mobility", meta = (ClampMin = "0.0", Units = "s"))
 	float SuperSprintDurationSec = 0.f;
 
-	// "Strafe Speed" y "Firing Move Speed" (m/s). Todavía no se aplican: quedan guardados.
+	// "Strafe Speed" y "Firing Move Speed" (m/s) del panel. Quedan como referencia: la velocidad de costado que se aplica
+	// sale de StrafeSpeedMultiplier (el panel de MWII da StrafeSpeed / MoveSpeed ~0,77; MW19 se siente ~0,8).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mobility", meta = (ClampMin = "0.0"))
 	float StrafeSpeed = 0.f;
+
+	// Velocidad por dirección, como fracción de la velocidad hacia adelante (1 = igual). Se mezclan por el ángulo del input:
+	// adelante 1, costado Strafe, atrás Back, y las diagonales en proporción (W+D ~0,91 con 0,82). Agachado también; no en sprint,
+	// slide ni cuerpo a tierra. 0 = el valor por defecto del componente de movimiento (0,82 / 0,68).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mobility", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float StrafeSpeedMultiplier = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mobility", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float BackSpeedMultiplier = 0.f;
+
+	// Lo mismo apuntando (sobre ADSMoveSpeed). 0 = igual que en cadera.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mobility", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ADSStrafeSpeedMultiplier = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mobility", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ADSBackSpeedMultiplier = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Mobility", meta = (ClampMin = "0.0"))
 	float FiringMoveSpeed = 0.f;

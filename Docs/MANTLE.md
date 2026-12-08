@@ -96,6 +96,27 @@
   se prueba otra altura en juego (-1 = la del componente). `MaxStepHeight` 45: hasta ahí se sube caminando.
 - Medido en /Game/proto: base de la cápsula de 92,15 a 165,12 (72,97 cm). Una barrera de 80 cm entra como mantle tier 2.
 
+## Tirones al saltar y trepar (2026-12-07)
+- **Causa**: el primer mantle de cada tier hacía en el cuadro del salto `LoadSynchronous` de los 3 clips, las 33 muestras
+  crudas del tag_origin para las curvas y, en el cuerpo TP, el horneado del clip entero (todos los huesos x cuadros con datos
+  crudos). Medido (`cg_mantleHitchLog 1`, `[MANTLEDT]`): arranque 42,3 / 23,7 ms y cuadros de 50 / 42 / 27 ms.
+- **Arreglo**:
+  - `PreloadClips`: carga asíncrona de los clips de todos los tiers en `BeginPlay` (`cg_mantlePreload`). Al terminar se
+    sacan las curvas de cada clip de cuerpo y quedan en `CurveCache`.
+  - El cuerpo TP hornea los clips precargados de a uno por cuadro (`MantlePrewarmIndex`).
+  - En el viewmodel, los extremos de la cámara del clip (primer y último cuadro, 4 cadenas de huesos con datos crudos) se
+    cachean por clip; antes se evaluaban cada cuadro.
+  - La colisión de la cápsula solo se cambia si hace falta.
+  - Medido después: arranque 0,16 / 0,13 ms; peor cuadro 11,4 ms (el resto ~7-10).
+- **Entrada y salida**:
+  - Arrastre de entrada `cg_mantleEntryCarry` 0,1 s: la cápsula sigue con la velocidad de llegada hacia el muro, que decae
+    exponencial y sin pasar la cara del muro (`EntryGap`). Antes `StopMovementImmediately`: a 605 u/s la velocidad horizontal
+    caía a 176 en un cuadro; ahora ~460 -> 350 -> 243 en 0,1 s.
+  - Salida `cg_mantleExitCarry 1`: sale con la velocidad horizontal que traía la cápsula si es mayor que
+    `ExitForwardBoostSpeed` (tope 600).
+  - Cuerpo TP: `cg_tpMantleBlendIn` 0,12 / `cg_tpMantleBlendOut` 0,22 s con curva en S (antes 0,08 / 0,2 lineal).
+  - Viewmodel: `cg_mantleVMBlend` 0,12 (antes 0,08).
+
 ## Pendiente
 - Tiers 1-4: durante el apoyo el borde queda debajo del cuadro, así que la mano no se ve (igual con el clip solo).
 - Al terminar, la cápsula queda 2 cm más baja que la altura de caminar (la CMC la sube sola).

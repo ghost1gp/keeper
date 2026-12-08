@@ -914,6 +914,16 @@ private:
 	FVector2D WeaponBobAmplitude = FVector2D::ZeroVector; // pulgadas (X horizontal, Y vertical), ya con lag
 	float WeaponBobRate = 0.f;  // pulgadas/s equivalentes, ya con lag
 	float WeaponBobPhase = 0.f; // rad
+
+	// Pasos del jog / sprint del arma, medidos en vivo: la altura de las manos (espacio del componente, sin el bob procedural)
+	// baja en cada pisada del clip. Mínimos con histéresis -> período del paso y fase. MW19WeaponMotion.cpp.
+	// OutU = 0 en cada pisada, 2π por paso (dos pasos = 4π, para el vaivén lateral). Devuelve false si no hay pasos medidos.
+	bool GetStepPhase(float& OutU, bool& bOutSprint, float& OutTrackWeight);
+	float StepZFilt = 0.f, StepZPrev1 = 0.f, StepZPrev2 = 0.f, StepMaxSinceMin = -1e9f;
+	float StepLastMinTime = -100.f, StepPeriod = 0.5f, StepTrackW = 0.f;
+	int32 StepCount = 0;
+	bool bStepFiltInit = false;
+	float HeadBobAmp = 0.f;     // 0-1 (ya con fundido)
 	float HipBreathPhase = 0.f; // rad, respiración del sway idle de cadera
 	float SmoothedWeaponZVel = 0.f; // m/s, velocidad vertical suavizada (salto/caída)
 	float WeaponZSpringPos = 0.f; // cm, resorte vertical (salto/aterrizaje)
@@ -960,6 +970,8 @@ private:
 	virtual void Landed(const FHitResult& Hit) override;
 	virtual bool CanJumpInternal_Implementation() const override;
 	bool bSlideCancelJump = false;
+	uint32 LastSlideCancelCount = 0;
+	float MantleHitchLogTime = 0.f; // cg_mantleHitchLog: segundos que quedan de log de cuadros después de empezar un mantle // GetSlideCancelCount del movimiento ya visto por la animación del slide
 	// Gestos de slide en los brazos (in -> loop -> out) mientras el movimiento está en Sliding.
 	bool bSlideAnimActive = false;
 	void UpdateSlideAnimation();
@@ -1000,6 +1012,11 @@ private:
 	TWeakObjectPtr<class ULightComponent> CachedSun;
 	// Topes de pitch de la cámara cuerpo a tierra (0-1 hacia cg_pronePitchMin/Max) y los del PlayerCameraManager de pie.
 	float PronePitchAlpha = 0.f;
+	// Tope de pitch del slide (cg_slidePitchMin): piso con trinquete (arranca en el pitch al empezar y solo sube, hasta el tope)
+	// y peso con que se suelta al terminar.
+	float SlidePitchAlpha = 0.f;
+	float SlidePitchFloor = -89.9f;
+	bool bSlidePitchFloorOn = false;
 	float DefaultViewPitchMin = -89.9f, DefaultViewPitchMax = 89.9f;
 	bool bViewPitchDefaultsSaved = false;
 	void UpdateProneViewPitch(float DeltaTime);

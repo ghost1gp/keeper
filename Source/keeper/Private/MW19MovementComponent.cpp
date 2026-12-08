@@ -15,6 +15,19 @@ static TAutoConsoleVariable<float> CVarJumpHeight(TEXT("cg_jumpHeight"), -1.f,
 static TAutoConsoleVariable<float> CVarCrouchTime(TEXT("cg_crouchTime"), -1.f,
 	TEXT("Duración (s) de agacharse / pararse con curva S. -1 = CrouchTransitionTime del componente (0,22), 0 = exponencial vieja."), ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarShowSpeed(TEXT("cg_showSpeed"), 0,
+	TEXT("1 = velocidad horizontal (u/s y m/s), tope, dirección del movimiento y estado en pantalla. 2 = además el detalle de clamps y velocidades del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarDirSpeed(TEXT("cg_dirSpeed"), 1,
+	TEXT("1 = velocidad por dirección del arma (costado / atrás, WeaponStats Mobility). 0 = misma velocidad en todas las direcciones (antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideFriction(TEXT("cg_slideFriction"), -1.f,
+	TEXT("Fricción del slide (-1 = SlideFriction del componente, 0,35; antes 0,15)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideBraking(TEXT("cg_slideBraking"), -1.f,
+	TEXT("Frenado fijo del slide en cm/s² (-1 = SlideBraking del componente, 250)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideJumpScale(TEXT("cg_slideJumpScale"), -1.f,
+	TEXT("Fracción de la velocidad horizontal que conserva el salto desde un slide (-1 = SlideJumpSpeedScale, 0,82; 1 = antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlideJumpAirBraking(TEXT("cg_slideJumpAirBraking"), -1.f,
+	TEXT("Frenado horizontal en el aire tras saltar desde un slide, cm/s² hasta la velocidad de caminar (-1 = SlideJumpAirBraking, 420; 0 = antes)."), ECVF_Default);
+
 UMW19MovementComponent::UMW19MovementComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
@@ -140,17 +153,113 @@ float UMW19MovementComponent::GetMaxSpeed() const
 		Speed = FMath::Min(Speed, WeaponADSMoveSpeed * WeaponSpeedMultiplier);
 	}
 
+	// De costado / hacia atrás más lento, por arma (cadera o ADS).
+	Speed *= GetDirectionalSpeedMultiplier();
+
 	return Speed;
+}
+
+void UMW19MovementComponent::SetWeaponDirectionalSpeed(float HipStrafe, float HipBack, float ADSStrafe, float ADSBack)
+{
+	WeaponStrafeMult = HipStrafe;
+	WeaponBackMult = HipBack;
+	WeaponADSStrafeMult = ADSStrafe;
+	WeaponADSBackMult = ADSBack;
+}
+
+void UMW19MovementComponent::GetDirectionalSpeedScales(float& OutStrafe, float& OutBack) const
+{
+	OutStrafe = WeaponStrafeMult > 0.f ? WeaponStrafeMult : DefaultStrafeSpeedMultiplier;
+	OutBack = WeaponBackMult > 0.f ? WeaponBackMult : DefaultBackSpeedMultiplier;
+	if (bAimingBlocksSprint)
+	{
+		if (WeaponADSStrafeMult > 0.f) OutStrafe = WeaponADSStrafeMult;
+		if (WeaponADSBackMult > 0.f) OutBack = WeaponADSBackMult;
+	}
+}
+
+float UMW19MovementComponent::GetDirectionalSpeedMultiplier() const
+{
+	if (CVarDirSpeed.GetValueOnGameThread() == 0 || !CharacterOwner) return 1.f;
+	if (CurrentState == EMW19MovementState::Sprinting || CurrentState == EMW19MovementState::Sliding
+		|| CurrentState == EMW19MovementState::Mantling || CurrentState == EMW19MovementState::Prone) return 1.f;
+	if (MovementMode != MOVE_Walking && MovementMode != MOVE_NavWalking) return 1.f;
+	// Por el input (la aceleración pedida), no por la velocidad: al soltar las teclas el frenado no cambia.
+	const FVector A = Acceleration.GetSafeNormal2D();
+	if (A.IsNearlyZero()) return 1.f;
+	const float F = FVector::DotProduct(A, CharacterOwner->GetActorForwardVector().GetSafeNormal2D());
+	float Strafe, Back;
+	GetDirectionalSpeedScales(Strafe, Back);
+	// Mezcla por componentes al cuadrado: adelante 1, costado Strafe, atrás Back; W+D = 0,5 + 0,5 x Strafe.
+	const float Fwd = FMath::Max(F, 0.f), Bwd = FMath::Max(-F, 0.f);
+	return Fwd * Fwd + FMath::Max(1.f - F * F, 0.f) * Strafe + Bwd * Bwd * Back;
+}
+
+bool UMW19MovementComponent::DoJump(bool bReplayingMoves, float DeltaTime)
+{
+	const bool bFromSlide = bSlideJumpPending;
+	bSlideJumpPending = false;
+	if (!Super::DoJump(bReplayingMoves, DeltaTime))
+	{
+		return false;
+	}
+	if (bFromSlide)
+	{
+		// Saltar desde el slide ya no conserva todo el impulso (antes salía a la velocidad del slide y no frenaba en el aire).
+		const float Cv = CVarSlideJumpScale.GetValueOnGameThread();
+		const float Scale = FMath::Clamp(Cv >= 0.f ? Cv : SlideJumpSpeedScale, 0.f, 1.f);
+		Velocity.X *= Scale;
+		Velocity.Y *= Scale;
+		bSlideJumpAir = true;
+		SlideJumpAirCap = Velocity.Size2D();
+	}
+	return true;
+}
+
+void UMW19MovementComponent::CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration)
+{
+	Super::CalcVelocity(DeltaTime, Friction, bFluid, BrakingDeceleration);
+	// En el aire después de un salto desde el slide: frena hasta la velocidad de caminar del arma (el aire normal no frena nada:
+	// BrakingDecelerationFalling y FallingLateralFriction están en 0).
+	if (bSlideJumpAir && IsFalling())
+	{
+		const float Cv = CVarSlideJumpAirBraking.GetValueOnGameThread();
+		const float Brake = Cv >= 0.f ? Cv : SlideJumpAirBraking;
+		const float Target = WalkSpeed * WeaponSpeedMultiplier;
+		// Tope que baja con el tiempo (el control en el aire volvía a acelerar hasta el tope de sprint en cada cuadro).
+		SlideJumpAirCap = Brake > 0.f ? FMath::Max(Target, SlideJumpAirCap - Brake * DeltaTime) : SlideJumpAirCap;
+		const float S = Velocity.Size2D();
+		if (S > SlideJumpAirCap && S > KINDA_SMALL_NUMBER)
+		{
+			const float K = SlideJumpAirCap / S;
+			Velocity.X *= K;
+			Velocity.Y *= K;
+		}
+	}
 }
 
 void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 	UpdateJumpVelocity();
+	// El salto ya se procesó en este cuadro (o no se pudo): el aviso de "salto desde slide" no queda para otro salto.
+	bSlideJumpPending = false;
+	if (bSlideJumpAir && !IsFalling())
+	{
+		bSlideJumpAir = false;
+	}
 
 	if (SlideCooldownRemaining > 0.f)
 	{
 		SlideCooldownRemaining -= DeltaTime;
+	}
+	if (SlideExitGraceRemaining > 0.f)
+	{
+		SlideExitGraceRemaining -= DeltaTime;
+	}
+	if (bCrouchedFromSlide && (CurrentState == EMW19MovementState::Prone || !(CharacterOwner && CharacterOwner->bIsCrouched)))
+	{
+		bCrouchedFromSlide = false;
 	}
 
 	TimeSinceLastSprintPress += DeltaTime;
@@ -222,7 +331,7 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		LandingBrakeTimeRemaining -= DeltaTime;
 	}
 
-	if (bShowSpeedDebug)
+	if ((bShowSpeedDebug || CVarShowSpeed.GetValueOnGameThread() > 0) && CharacterOwner && CharacterOwner->IsLocallyControlled())
 	{
 		DrawSpeedDebug();
 	}
@@ -289,6 +398,9 @@ float UMW19MovementComponent::GetSprintSpeedScale() const
 	return DefaultSprint > KINDA_SMALL_NUMBER ? SprintSpeed / DefaultSprint : 1.f;
 }
 
+static TAutoConsoleVariable<float> CVarSlideExitGrace(TEXT("cg_slideExitGrace"), 0.45f,
+	TEXT("Segundos después de que el slide termina solo (tiempo o velocidad) en que saltar o agacharse todavía lo cancelan (la animación de salida sigue ~0,3 s). 0 = solo durante el slide."), ECVF_Default);
+
 // Super sprint apagado por ahora (pedido del usuario 2026-11-25): todo el código sigue, solo no se activa.
 static TAutoConsoleVariable<int32> CVarSuperSprint(
 	TEXT("cg_superSprint"), 0,
@@ -335,7 +447,16 @@ void UMW19MovementComponent::OnSprintPressed()
 		}
 		else if (Owner->bIsCrouched)
 		{
-			// Agachado (p. ej. al terminar un slide): se para y esprinta, no alterna el sprint a apagado.
+			// Agachado (p. ej. al terminar un slide): se para y esprinta, no alterna el sprint a apagado. Si el agachado viene
+			// de un slide completo, sin el recorte de velocidad de pararse (transición + acomodo): antes el sprint quedaba
+			// trabado a ~0,5-0,75 de caminar durante ~0,45 s después del slide.
+			if (bCrouchedFromSlide)
+			{
+				bStandingFromSlideCancel = true;
+				SettleTimeRemaining = 0.f;
+				bCrouchedFromSlide = false;
+				SlideExitGraceRemaining = 0.f;
+			}
 			Owner->UnCrouch();
 			bWantsToSprint = true;
 			bSuperSprintQueued = false;
@@ -500,8 +621,9 @@ void UMW19MovementComponent::TrySlide()
 	OriginalGroundFriction = GroundFriction;
 	OriginalBrakingDeceleration = BrakingDecelerationWalking;
 
-	GroundFriction = SlideFriction;
-	BrakingDecelerationWalking = SlideBraking; // frena más despacio que caminando, para que "deslice"
+	const float FrictionCv = CVarSlideFriction.GetValueOnGameThread(), BrakingCv = CVarSlideBraking.GetValueOnGameThread();
+	GroundFriction = FrictionCv >= 0.f ? FrictionCv : SlideFriction;
+	BrakingDecelerationWalking = BrakingCv >= 0.f ? BrakingCv : SlideBraking; // frena más despacio que caminando, para que "deslice"
 
 	Velocity = SlideDirection * SlideImpulse;
 
@@ -526,6 +648,9 @@ void UMW19MovementComponent::EndSlide()
 
 	SlideCooldownRemaining = SlideCooldown;
 	CurrentState = EMW19MovementState::None;
+	// Terminado solo: sigue agachado, pero el final de la animación todavía acepta el cancel (CancelSlide).
+	bCrouchedFromSlide = true;
+	SlideExitGraceRemaining = FMath::Max(CVarSlideExitGrace.GetValueOnGameThread(), 0.f);
 
 	// Se queda agachado (Crouch) hasta que el jugador suelte la tecla de crouch/slide;
 	// eso lo maneja el Character, no el movement component.
@@ -826,38 +951,61 @@ void UMW19MovementComponent::SyncMeshToCapsule()
 
 void UMW19MovementComponent::DrawSpeedDebug() const
 {
-	if (!GEngine) return;
+	if (!GEngine || !CharacterOwner) return;
 
-	ACharacter* Owner = Cast<ACharacter>(GetOwner());
+	// cg_showSpeed 1: tres líneas fijas (keys 9006-9008, se pisan en su lugar; la pantalla las ordena de mayor a menor). 2: además el detalle de antes.
+	const FVector V2(Velocity.X, Velocity.Y, 0.f);
+	const float Speed = V2.Size();
+	const float MaxSpeed = GetMaxSpeed();
 
-	const float ActualSpeed = Velocity.Size2D();
-	const float ResolvedMaxSpeed = GetMaxSpeed(); // lo que el motor va a usar como techo este frame
+	// Dirección del movimiento respecto de donde mira el personaje (8 sectores).
+	FString DirStr = TEXT("quieto");
+	float DirDeg = 0.f;
+	if (Speed > 5.f)
+	{
+		const FVector Fwd = CharacterOwner->GetActorForwardVector().GetSafeNormal2D();
+		const FVector Right = CharacterOwner->GetActorRightVector().GetSafeNormal2D();
+		DirDeg = FMath::RadiansToDegrees(FMath::Atan2(FVector::DotProduct(V2, Right), FVector::DotProduct(V2, Fwd)));
+		static const TCHAR* Names[8] = { TEXT("adelante"), TEXT("adelante-der"), TEXT("derecha"), TEXT("atrás-der"),
+			TEXT("atrás"), TEXT("atrás-izq"), TEXT("izquierda"), TEXT("adelante-izq") };
+		DirStr = Names[FMath::RoundToInt(FMath::Fmod(DirDeg + 360.f, 360.f) / 45.f) % 8];
+	}
 
-	FString StateStr = TEXT("None");
+	FString StateStr;
 	switch (CurrentState)
 	{
-	case EMW19MovementState::Sprinting: StateStr = TEXT("Sprinting"); break;
-	case EMW19MovementState::Sliding:   StateStr = TEXT("Sliding");   break;
-	case EMW19MovementState::Mantling:  StateStr = TEXT("Mantling");  break;
-	case EMW19MovementState::Prone:     StateStr = TEXT("Prone");     break;
-	default: break;
+	case EMW19MovementState::Sprinting: StateStr = bIsSuperSprinting ? TEXT("super sprint") : TEXT("sprint"); break;
+	case EMW19MovementState::Sliding:   StateStr = TEXT("slide"); break;
+	case EMW19MovementState::Mantling:  StateStr = TEXT("mantle"); break;
+	case EMW19MovementState::Prone:     StateStr = TEXT("cuerpo a tierra"); break;
+	default:
+		StateStr = IsFalling() ? (bSlideJumpAir ? TEXT("aire (salto de slide)") : TEXT("aire"))
+			: CharacterOwner->bIsCrouched ? TEXT("agachado") : (Speed > 5.f ? TEXT("caminando") : TEXT("quieto"));
+		break;
 	}
+	if (bAimingBlocksSprint) StateStr += TEXT(" + ADS");
+
+	float Strafe, Back;
+	GetDirectionalSpeedScales(Strafe, Back);
+	const float DirMult = GetDirectionalSpeedMultiplier();
+
+	GEngine->AddOnScreenDebugMessage(9008, 0.f, FColor::Green,
+		FString::Printf(TEXT("Velocidad %4.0f u/s  (%.2f m/s)   tope %4.0f"), Speed, Speed / 100.f, MaxSpeed));
+	GEngine->AddOnScreenDebugMessage(9007, 0.f, FColor::White,
+		FString::Printf(TEXT("Dirección %s (%+.0f°)   x%.2f  [costado %.2f / atrás %.2f %s]"), *DirStr, DirDeg, DirMult, Strafe, Back,
+			bAimingBlocksSprint ? TEXT("ADS") : TEXT("cadera")));
+	GEngine->AddOnScreenDebugMessage(9006, 0.f, FColor::Yellow, FString::Printf(TEXT("Estado %s"), *StateStr));
+
+	if (!bShowSpeedDebug && CVarShowSpeed.GetValueOnGameThread() < 2) return;
 
 	FString ClampReason = TEXT("- ninguno -");
 	if (bIsCapsuleTransitioning) ClampReason = FString::Printf(TEXT("TRANSITION (x%.2f)"), TransitionSpeedMultiplier);
 	else if (SettleTimeRemaining > 0.f) ClampReason = FString::Printf(TEXT("SETTLE (x%.2f, %.2fs left)"), SettleSpeedMultiplier, SettleTimeRemaining);
 	if (LandingBrakeTimeRemaining > 0.f) ClampReason += FString::Printf(TEXT(" + LANDING BRAKE (x%.2f, %.2fs left)"), LandingBrakeSpeedMultiplier, LandingBrakeTimeRemaining);
 
-	// Keys fijas (0-8) para que cada línea se sobreescriba en su lugar en vez de acumularse.
-	GEngine->AddOnScreenDebugMessage(9000, 0.f, FColor::Green,
-		FString::Printf(TEXT("[SPEED] Actual=%.0f  MaxSpeed(resuelto)=%.0f"), ActualSpeed, ResolvedMaxSpeed));
-	GEngine->AddOnScreenDebugMessage(9001, 0.f, FColor::White,
-		FString::Printf(TEXT("[SPEED] State=%s  bIsCrouched=%s"), *StateStr, (Owner && Owner->bIsCrouched) ? TEXT("true") : TEXT("false")));
-	GEngine->AddOnScreenDebugMessage(9002, 0.f, FColor::White,
-		FString::Printf(TEXT("[SPEED] WalkSpeed=%.0f SprintSpeed=%.0f SuperSprintSpeed=%.0f CrouchSpeed=%.0f ProneSpeed=%.0f"),
-			WalkSpeed, SprintSpeed, SuperSprintSpeed, CrouchSpeed, ProneSpeed));
-	GEngine->AddOnScreenDebugMessage(9003, 0.f, FColor::Yellow,
-		FString::Printf(TEXT("[SPEED] WeaponSpeedMultiplier=%.2f"), WeaponSpeedMultiplier));
+	GEngine->AddOnScreenDebugMessage(9003, 0.f, FColor::White,
+		FString::Printf(TEXT("[SPEED] Walk=%.0f Sprint=%.0f SuperSprint=%.0f Crouch=%.0f Prone=%.0f ADS=%.0f  arma x%.2f"),
+			WalkSpeed, SprintSpeed, SuperSprintSpeed, CrouchSpeed, ProneSpeed, WeaponADSMoveSpeed, WeaponSpeedMultiplier));
 	GEngine->AddOnScreenDebugMessage(9004, 0.f, ClampReason.Contains(TEXT("-")) ? FColor::White : FColor::Orange,
 		FString::Printf(TEXT("[SPEED] Clamp activo: %s"), *ClampReason));
 	GEngine->AddOnScreenDebugMessage(9005, 0.f, FColor::Cyan,
@@ -866,11 +1014,22 @@ void UMW19MovementComponent::DrawSpeedDebug() const
 
 bool UMW19MovementComponent::CancelSlide()
 {
-	if (CurrentState != EMW19MovementState::Sliding)
+	// Tramo final de un slide que terminó solo: la animación de salida sigue y el jugador todavía está en el slide (antes
+	// saltar solo lo paraba y agacharse se paraba con el frenado de pararse).
+	const bool bTail = CurrentState != EMW19MovementState::Sliding && bCrouchedFromSlide && SlideExitGraceRemaining > 0.f
+		&& IsMovingOnGround() && CharacterOwner && CharacterOwner->bIsCrouched;
+	if (CurrentState != EMW19MovementState::Sliding && !bTail)
 	{
 		return false;
 	}
-	EndSlide();
+	if (!bTail)
+	{
+		EndSlide();
+	}
+	bCrouchedFromSlide = false;
+	SlideExitGraceRemaining = 0.f;
+	SettleTimeRemaining = 0.f;
+	++SlideCancelCount;
 	bStandingFromSlideCancel = true;
 	if (ACharacter* Owner = Cast<ACharacter>(GetOwner()))
 	{

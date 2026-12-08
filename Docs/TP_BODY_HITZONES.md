@@ -69,7 +69,7 @@
 
 ## Slide (cuerpo TP)
 - `FMW19TPAnimState.bSliding` (replicado). Clip `sdr_mp_strafe_slide_{7,8,9}` (0,87 s, se queda en el último cuadro) según la dirección, fundido 0,1 / 0,2 s, sobre todo el cuerpo. `cg_slideBody 0` vuelve a la pose de agachado.
-- Pitch de la cámara al empezar el slide (`TickSlidePitchCenter`): si está a más de 5° (`cg_slidePitchCenterMin`) del objetivo `cg_slidePitchCenterTarget` (-8°), en 0,28 s (`cg_slidePitchCenterTime`) se le suma una curva smoothstep hasta el objetivo. Se suma, no se fija: el mouse sigue moviendo la cámara encima. Medido: -31,6° -> -22,2° (0,1 s) -> -6° (0,2 s) -> objetivo (0,3 s).
+- Pitch de la cámara al empezar el slide (`TickSlidePitchCenter`): si está a más de 5° (`cg_slidePitchCenterMin`) del objetivo (desde 2026-12-07 por altura de ojos, ver la sección "Slide, aterrizajes y mantle"; antes `cg_slidePitchCenterTarget` -8°), en 0,28 s (`cg_slidePitchCenterTime`) se le suma una curva smoothstep hasta el objetivo. Se suma, no se fija: el mouse sigue moviendo la cámara encima. Medido: -31,6° -> -22,2° (0,1 s) -> -6° (0,2 s) -> objetivo (0,3 s).
 
 ## Depuración
 - `cg_feetLog 1`: `[FEET]` TP y FP cada 0,1 s (suela sobre el piso, tobillos y bolas, postura, velocidad, giro, corrección, tobillos adelante de la cápsula). Medido con la corrección: mediana del apoyo (mínimo cada 0,4 s) de -0,20 a +0,01 cm de pie, agachado, andando, corriendo y girando en el sitio (antes +2,1 cm quieto, +1,4 andando, +0,4 agachado).
@@ -230,3 +230,62 @@ avisa si no). Medido vivo, muerte y ragdoll con física: 0,00 cm / 0,00°.
   del tick del mundo. Medido: 55/55 muestras en 0,0 cm (quieto, sprint a 610 u/s, agachado, mirando abajo). Medido en el tick
   del actor daba ±3 cm porque una malla ya tenía la pose del cuadro y la otra todavía no.
 - Siguen distintos a propósito: el tope del giro en el sitio FP (`cg_fpTurnMax` 20°) y el adelanto del cuerpo FP en el slide.
+
+## 2026-12-07 (3): slide, aterrizajes
+
+- **Centrado del slide por altura** (`cg_slidePitchCenterMode 1`): el objetivo ya no es -8° fijo (la mira quedaba en el piso
+  a ~6 m). Al empezar se calcula la altura real de los ojos agachado (media altura agachado + altura de la cámara sobre el
+  centro de la cápsula: 98,6 cm; de pie 148,6) y el pitch que pone la mira a la altura de los ojos de alguien parado a
+  `cg_slidePitchCenterDist` (1500 cm): +1,9°. `cg_slidePitchCenterRefZ` cambia la altura de referencia, `cg_slidePitchLog 1`
+  loguea `[SLIDEPITCH]`. Medido: -50,4° -> -27,8° (0,16 s) -> +1,9° (0,3 s); desde +17,8° baja a +1,9°.
+- **Tope de pitch en el slide** (`cg_slidePitchMin` -22°, `cg_slidePitchBlendOut` 0,3 s): piso con trinquete en el
+  PlayerCameraManager. Arranca en el pitch que se tiene al empezar y solo sube siguiendo a la mira hasta -22° (lo sube el
+  centrado). Un tope que subiera solo por tiempo empujaba la mira y se sumaba al centrado (se pasaba del objetivo). Medido:
+  mouse abajo a 150°/s durante el slide se frena en -22,0°. Al terminar el slide se suelta en 0,3 s.
+- **Cancel en el tramo final y sprint después de un slide completo** (`UMW19MovementComponent`):
+  - El slide termina solo (tiempo o velocidad) ~0,3 s antes que su animación de salida. Desde ahí el estado era None: saltar
+    solo te paraba y agacharse se paraba con el frenado de pararse. Ahora `EndSlide` deja `bCrouchedFromSlide` y una
+    ventana `cg_slideExitGrace` (0,45 s) en que `CancelSlide` sigue valiendo: salto = cancel + salto, agacharse = cancel,
+    y la salida del arma se apura a `cg_slideCancelTime` (`GetSlideCancelCount`). Medido: salto 0,25 s después del final:
+    salta (velZ 408); con `cg_slideExitGrace 0` (antes) solo se paraba.
+  - Esprintar desde el agachado del slide pasaba por `TransitionSpeedMultiplier` (0,5 de caminar) mientras la cápsula
+    subía y `SettleSpeedMultiplier` (0,75) 0,2 s más: ~0,45 s trabado. Ahora, si el agachado viene del slide, sale como el
+    slide cancel (sin esos recortes). Medido: 210 -> 610 u/s en 0,25 s.
+- **Doble arranque de sprint al aterrizar quieto** (`cg_vmNoInputStart 1`, `UMW19WeaponAnimInstance`): sprint + salto +
+  soltar las teclas. En el aire el sprint se corta a Idle; al tocar el piso quedan ~490 u/s que frenan solos y por velocidad
+  salía Idle -> sprint (clip de arranque) y al terminar otro encadenado. Sin input la locomoción ya no arranca desde Idle.
+  Medido con `sprintlog`: antes dos clips de transición seguidos (0,76 s + otro desde 0); ahora ninguno.
+- **Destello de 8 direcciones al aterrizar** (`cg_tpLandOrder 1`, `UMW19BodyAnimInstance`): el clip de aterrizaje iba
+  encima del aire con fundido de entrada x (1 - AirW): en los ~5 cuadros en que el aire se iba se veía hasta 31 % de la
+  locomoción (las piernas corriendo). Ahora va debajo, entero, y el aire se funde encima: `[TPLAND]` (`cg_tpLandLog 1`)
+  da 0,00 de locomoción visible en todos los cuadros. La salida del aterrizaje a la locomoción pasa a curva en S.
+
+## 2026-12-08: aterrizaje sin input, velocidad por dirección, slide con peso
+
+- **Aterrizaje seco sin input** (`cg_tpLandNoInput 1`, `UMW19BodyAnimInstance`; el cuerpo FP copia esta pose): saltar con W
+  y soltarla al caer. La causa no era el orden de capas sino el clip: el aterrizaje se elegía por la dirección del despegue
+  (`iw9_mp_strafe_jog_jump_land_8`, que trae pasos de salida) y la velocidad de las piernas quedaba congelada en el aire (448).
+  Al bajar de 100 el clip se reproducía entero (1,4 s): las piernas corrían en el lugar. Ahora, si al tocar el piso no hay
+  input, va `iw9_mp_stand_jump_land` y la velocidad de la locomoción se sostiene en 0 hasta que vuelva el input o el cuerpo
+  frene. `[TPLAND]` suma "piernas en marcha" (lo visible x la velocidad), la velocidad de la locomoción, el input y el clip.
+  Medido saltando a 450 u/s y soltando W 30 ms antes de caer: antes jog_land con locomoción a 448 -> 0 en ~0,7 s; ahora
+  stand_jump_land y 0 en todos los cuadros.
+- **Velocidad por dirección** (`UMW19MovementComponent::GetDirectionalSpeedMultiplier`, `cg_dirSpeed`): por el input, no
+  por la velocidad. Adelante 1, costado `Strafe`, atrás `Back`, mezcla por componentes al cuadrado (W+D = 0,5 + 0,5 x
+  Strafe). Pisa a caminar y agachado, cadera y ADS; no a sprint, slide, mantle ni cuerpo a tierra. Valores por arma en
+  `FWeaponMobilityStats` (0 = default del componente 0,82 / 0,68; ADS en 0 = los de cadera), cargados con
+  `Scripts/dir_speed_1208.py`: M4 0,83 / 0,70 (ADS 0,86 / 0,74), Kastov 0,81 / 0,67 (ADS 0,84 / 0,71). Medido con la Kastov
+  (caminar 450): atrás 302, costado 364, W+D 407.
+- **Debug de velocidad** (`cg_showSpeed 1`, solo el jugador local): velocidad horizontal en u/s y m/s con el tope, dirección
+  respecto de donde mira (8 sectores y grados) con el multiplicador por dirección, y estado (quieto, caminando, agachado,
+  sprint / super sprint, slide, aire o salto de slide, mantle, cuerpo a tierra, + ADS). `cg_showSpeed 2` agrega lo de antes
+  (clamps, velocidades del arma, MaxWalkSpeed).
+- **Slide con peso**: `SlideFriction` 0,15 -> 0,35 (el frenado es fricción x 2 x velocidad + `SlideBraking` 250). De 900 u/s:
+  antes 496 u/s a los 0,9 s y ~6,5 m; ahora 321 y ~5,3 m, misma duración (~1 s). `cg_slideFriction` / `cg_slideBraking`
+  los pisan.
+- **Salto desde el slide**: `DoJump` conserva `SlideJumpSpeedScale` (0,82) de la velocidad horizontal y en el aire un tope
+  que baja `SlideJumpAirBraking` (420 cm/s²) hasta la velocidad de caminar del arma (el control en el aire volvía a acelerar
+  hasta el tope de sprint, por eso es un tope y no un frenado). Antes el aire no frenaba nada (`BrakingDecelerationFalling` y
+  `FallingLateralFriction` en 0). Medido saltando a los 0,25 s del slide: antes 786 u/s todo el vuelo y 5,3 m; ahora
+  715 -> 542 -> 479 -> 450 y 3,5 m. `cg_slideJumpScale 1` + `cg_slideJumpAirBraking 0` = antes. En red el aviso de salto
+  desde slide no viaja en el movimiento guardado: puede haber correcciones chicas en ese salto.

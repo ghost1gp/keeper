@@ -417,8 +417,10 @@ private:
 	void UpdateDirWeights(float Dt);
 	// Después de invertir la marcha con input, el andar se sostiene este tiempo mientras la física vuelve a acelerar.
 	float DirHoldTimer = 0.f;
+	bool bLandNoInputHold = false; // aterrizó sin input: la locomoción no arranca por la inercia (cg_tpLandNoInput)
 	float CrawlVMW = 1.f;
 	float MantleW = 0.f;           // peso del clip de mantle a cuerpo entero
+	int32 MantlePrewarmIndex = 0; // clips de cuerpo del mantle ya horneados de antemano (uno por cuadro)
 	float MantleClipTime = 0.f;
 	const FMW19BakedClip* MantleClip = nullptr;
 	float MantleLogTimer = 0.f;

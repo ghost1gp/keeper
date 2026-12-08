@@ -187,6 +187,10 @@ public:
 	// - MantleCamLocal (tag_camera respecto de tag_view: roll/pitch) se aplica solo a la vista (GetCameraView), así el
 	//   viewmodel no gira con ella y en pantalla queda contra-girado, como en el clip.
 	FVector MantleViewOffset = FVector::ZeroVector;
+	// Head bob sincronizado con los pasos del arma (AMW19Character::UpdateWeaponBob, cg_headBobScale): sin suavizado.
+	FVector HeadBobLoc = FVector::ZeroVector;
+	FRotator HeadBobRot = FRotator::ZeroRotator;
+	void SetHeadBob(const FVector& Loc, const FRotator& Rot) { HeadBobLoc = Loc; HeadBobRot = Rot; }
 	FTransform MantleCamLocal = FTransform::Identity;
 	virtual void GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView) override;
 	// Sensación de disparo del arma equipada (la pone el Character cada cuadro).

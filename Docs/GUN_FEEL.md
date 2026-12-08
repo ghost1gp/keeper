@@ -672,3 +672,21 @@ izquierda va al cargador; el baseline de `m_dry` ya tenia 4,78. No es el pivote 
   estado del resorte), del sway de caminar en gun play y de la deriva idle en ADS. No toca `FWeaponFeelStats` ni los DA.
   No escala el empuje hacia adelante de `PlayFrontSway*` ni el retroceso.
 - Kastov `ADSZoomFOV` vuelve a 71,4 (igual que la M4). El 63,5 queda solo en `ADSViewmodelFOV`.
+
+## Bob sobre el jog y head bob (2026-12-08)
+
+- El `jog_loop` de IW ya balancea el arma en sus huesos; el bob procedural (`UpdateWeaponBob`) se sumaba encima con su propia
+  fase por distancia (un ciclo vertical cada ~0,5 s, el clip pisa cada ~0,3 s): doble balanceo fuera de paso. Ahora:
+  - `cg_vmJogBobScale` (0,4): parte del bob procedural que queda en cadera mientras la locomoción del arma es Jog (de 0,39 /
+    0,18" a 0,15 / 0,07"). ADS, agachado y sprint no cambian.
+  - `cg_vmBobSync 1`: la fase del bob procedural sigue las pisadas del clip (la bajada cae en la pisada).
+- Pisadas del clip (`AMW19Character::GetStepPhase`): el ABP reproduce los bucles con nodos MDA, no con reproductores de
+  secuencia, así que no hay fase que leer. Se mide en vivo la altura de las muñecas en el espacio del componente de los brazos
+  (sin el bob procedural, que mueve el componente): mínimos con histéresis de 0,1 cm = pisadas, período por promedio. Solo en
+  el piso, en cadera y sin acciones. Medido: jog 0,29-0,30 s por paso, sprint ~0,26.
+- **Head bob** (`cg_headBobScale` 1): bajada de 0,3 cm en cada pisada (`cg_headBobZ`), vaivén lateral de 0,12 cm (un lado por
+  paso, `cg_headBobSide`), cabeceo de 0,1° (`cg_headBobPitch`) y roll de 0,15° (`cg_headBobRoll`), a velocidad de caminar.
+  Sprint x1,4 (`cg_headBobSprintScale`), ADS x0,3, agachado x0,6, fundido de 0,15 s. Sin pisadas medidas usa la fase del bob
+  procedural. Va directo a la cámara (sin el suavizado de la postura). `cg_headBobLog 1` = `[HEADBOB]`.
+- El head bob viejo de la cámara (seno propio, `bEnableHeadBob` con `WalkBobAmplitude` 2 cm en el BP) queda apagado:
+  `cg_headBobLegacy 1` lo vuelve a prender.

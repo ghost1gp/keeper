@@ -102,6 +102,12 @@ static TAutoConsoleVariable<float> CVarTPDirBlend(TEXT("cg_tpDirBlend"), 0.12f,
 	TEXT("Cuerpo TP: segundos para girar 180° la dirección de la locomoción."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPDirWeights(TEXT("cg_tpDirWeights"), 1,
 	TEXT("Cuerpo TP: 1 = cada clip de las 8 direcciones tiene su peso, que va a su objetivo con un resorte críticamente amortiguado (cg_tpDirWeightBlend s, curva en S); al invertir la marcha cruza directo adelante <-> atrás. 0 = ángulo suavizado y mezcla lineal de las dos direcciones vecinas (antes)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTPLandLog(TEXT("cg_tpLandLog"), 0,
+	TEXT("1 = [TPLAND] por cuadro al aterrizar: peso del aire, del aterrizaje y fracción de la locomoción que se ve."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTPLandOrder(TEXT("cg_tpLandOrder"), 1,
+	TEXT("Cuerpo TP al aterrizar: 1 = el clip de aterrizaje entra entero debajo del aire que se funde (sin que se cuele la locomoción); 0 = encima con fundido de entrada (antes)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTPLandNoInput(TEXT("cg_tpLandNoInput"), 1,
+	TEXT("Cuerpo TP/FP: 1 = si al tocar el piso no hay input de movimiento, aterrizaje quieto (stand_jump_land) y la locomoción de 8 direcciones no arranca por la inercia que queda (la velocidad que mueve las piernas va a 0 hasta que vuelva el input). 0 = por velocidad (antes)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPDirWeightBlend(TEXT("cg_tpDirWeightBlend"), 0.17f,
 	TEXT("Cuerpo TP: segundos en que el peso de una dirección llega a su objetivo (~98 %)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPDirLog(TEXT("cg_tpDirLog"), 0,
@@ -110,6 +116,10 @@ static TAutoConsoleVariable<int32> CVarTPVMLog(TEXT("cg_tpVMLog"), 0, TEXT("Prue
 
 static TAutoConsoleVariable<float> CVarFPBodyPitchOffset(TEXT("cg_fpBodyPitchOffset"), 0.f,
 	TEXT("Cuerpo en primera persona: grados que se inclinan las piernas hacia atrás desde la cadera (los pies siguen apoyados en el piso). 2026-12-07: 0 (antes 10): con 10 las punteras quedaban 14 cm detrás de las del cuerpo TP y no caían sobre su sombra; la cámara ya va 12 cm adelante."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTPMantleBlendIn(TEXT("cg_tpMantleBlendIn"), 0.12f,
+	TEXT("Mantle TP: segundos de entrada del clip de cuerpo (curva en S; antes 0,08 lineal)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTPMantleBlendOut(TEXT("cg_tpMantleBlendOut"), 0.22f,
+	TEXT("Mantle TP: segundos de salida del clip de cuerpo a la locomoción (curva en S; antes 0,2 lineal)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPMantleFootBlend(TEXT("cg_tpMantleFootBlend"), 0.18f,
 	TEXT("Mantle TP: segundos finales del clip en que los pies pasan a apoyar al ras del piso que tienen debajo (después sigue cg_footFloor)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarFootFloor(TEXT("cg_footFloor"), 1,
@@ -1415,6 +1425,17 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	{
 		SpeedTarget = FMath::Max(Speed, SmoothedSpeed);
 	}
+	// Aterrizó sin input (saltó con W y la soltó al caer): la inercia que queda no mueve las piernas. Se sostiene en 0 hasta que
+	// vuelva el input o el cuerpo frene (cg_tpLandNoInput).
+	if (bLandNoInputHold && (bFalling || bDirInput || Speed < 20.f))
+	{
+		bLandNoInputHold = false;
+	}
+	if (bLandNoInputHold)
+	{
+		SpeedTarget = 0.f;
+		SmoothedSpeed = 0.f;
+	}
 	SmoothedSpeed = FMath::FInterpTo(SmoothedSpeed, bFalling ? SmoothedSpeed : SpeedTarget, Dt, 10.f);
 	if (CVarTPDirLog.GetValueOnGameThread() != 0 && Character && Character->IsLocallyControlled() == (CVarTPDirLog.GetValueOnGameThread() == 1))
 	{
@@ -1508,7 +1529,16 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	if (!bFalling && bWasFalling && AirTime > 0.12f)
 	{
 		Land = FLayer();
-		Land.Clip = JumpLand[AirDir] ? JumpLand[AirDir] : JumpLand[8];
+		// Sin input al tocar el piso: aterrizaje quieto y sin locomoción (antes el aterrizaje del jog traía pasos de salida y,
+		// al cortarse, la locomoción de 8 direcciones arrancaba con la velocidad que quedaba de la caída).
+		const bool bNoInputLand = CVarTPLandNoInput.GetValueOnGameThread() != 0 && AccelCS.SizeSquared() <= 0.01f && !bStaticIdle;
+		if (bNoInputLand)
+		{
+			bLandNoInputHold = true;
+			SmoothedSpeed = 0.f;
+			DirHoldTimer = 0.f;
+		}
+		Land.Clip = (bNoInputLand && JumpLand[8]) ? JumpLand[8] : (JumpLand[AirDir] ? JumpLand[AirDir] : JumpLand[8]);
 		Land.FadeIn = 0.04f;
 		Land.FadeOut = 0.25f;
 		if (Land.Clip && CVarTPAnimLog.GetValueOnGameThread() != 0)
@@ -1519,6 +1549,38 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	bWasFalling = bFalling;
 	if (bFalling) AirTime += Dt;
 	AirW = FMath::FInterpConstantTo(AirW, bFalling && StanceW[2] < 0.5f ? 1.f : 0.f, Dt, bFalling ? 1.f / 0.1f : 1.f / 0.06f);
+	// Aterrizaje DEBAJO del aire (2026-12-07): antes iba encima con peso fundido de entrada (0,04 s) x (1 - AirW), y en los 3
+	// cuadros en que el aire se iba se veía 16-31 % de la locomoción de 8 direcciones (las piernas corriendo un instante antes
+	// del aterrizaje). Ahora el clip de aterrizaje entra entero debajo y el aire se funde encima: aire -> aterrizaje directo, y
+	// la locomoción vuelve recién con la salida del aterrizaje (cg_tpLandOrder 0 = antes).
+	const bool bLandUnder = CVarTPLandOrder.GetValueOnGameThread() != 0;
+	float LandWApplied = 0.f;
+	auto ApplyLand = [&]()
+	{
+		if (!Land.Clip) return;
+		Land.Time += Dt;
+		const float Len = Land.Clip->GetLength();
+		// Corriendo, el aterrizaje del jog trae pasos de salida (1,4 s): se corta a los 0,35 s y vuelve la locomoción.
+		const float End = SmoothedSpeed > 100.f ? FMath::Min(Len, 0.35f + Land.FadeOut) : Len;
+		if (Land.Time >= End)
+		{
+			Land = FLayer();
+			return;
+		}
+		const float Out = FMath::SmoothStep(0.f, 1.f, FMath::Clamp((End - Land.Time) / Land.FadeOut, 0.f, 1.f));
+		if (bLandUnder)
+		{
+			LandWApplied = Out * (1.f - StanceW[2]);
+			ApplyClip(Land.Clip, Land.Time, LandWApplied);
+		}
+		else
+		{
+			const float In = FMath::Clamp(Land.Time / Land.FadeIn, 0.f, 1.f);
+			LandWApplied = FMath::Min(In, Out) * (1.f - StanceW[2]) * (1.f - AirW);
+			ApplyClip(Land.Clip, Land.Time, LandWApplied);
+		}
+	};
+	if (bLandUnder) ApplyLand();
 	if (AirW > 0.001f)
 	{
 		const FMW19BakedClip* Takeoff = bJumped ? (JumpTakeoff[AirDir] ? JumpTakeoff[AirDir] : JumpTakeoff[8]) : nullptr;
@@ -1534,22 +1596,15 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			ApplyClip(Air, FMath::Fmod(AirTime - TakeoffLen, L), AirW);
 		}
 	}
-	if (Land.Clip)
+	if (!bLandUnder) ApplyLand();
+	// cg_tpLandLog 1: fracción de la locomoción que queda a la vista mientras aterriza (las dos capas encima de ella).
+	if (CVarTPLandLog.GetValueOnGameThread() != 0 && (Land.Clip || AirW > 0.001f || bLandNoInputHold) && !bFalling && Character && Character->IsLocallyControlled())
 	{
-		Land.Time += Dt;
-		const float Len = Land.Clip->GetLength();
-		// Corriendo, el aterrizaje del jog trae pasos de salida (1,4 s): se corta a los 0,35 s y vuelve la locomoción.
-		const float End = SmoothedSpeed > 100.f ? FMath::Min(Len, 0.35f + Land.FadeOut) : Len;
-		if (Land.Time >= End)
-		{
-			Land = FLayer();
-		}
-		else
-		{
-			const float In = FMath::Clamp(Land.Time / Land.FadeIn, 0.f, 1.f);
-			const float Out = FMath::Clamp((End - Land.Time) / Land.FadeOut, 0.f, 1.f);
-			ApplyClip(Land.Clip, Land.Time, FMath::Min(In, Out) * (1.f - StanceW[2]) * (1.f - AirW));
-		}
+		// "piernas en marcha" = lo visible x cuánto se mueven (la locomoción con velocidad suavizada < 80 es casi el idle).
+		const float Visible = (1.f - AirW) * (1.f - LandWApplied);
+		UE_LOG(LogKeeper, Display, TEXT("[TPLAND] %s t %.3f aire %.2f aterrizaje %.2f locomoción visible %.2f piernas en marcha %.2f vel %.0f vel loco %.0f input %d clip %s orden %s"),
+			PoseSource.IsValid() ? TEXT("FP") : TEXT("TP"), Land.Time, AirW, LandWApplied, Visible, Visible * FMath::Clamp(SmoothedSpeed / 80.f, 0.f, 1.f), Speed, SmoothedSpeed,
+			AccelCS.SizeSquared() > 0.01f ? 1 : 0, Land.Clip ? *Land.Clip->Name : TEXT("-"), bLandUnder ? TEXT("debajo") : TEXT("encima"));
 	}
 
 	// --- ADS (aditivo del arma) ---
@@ -1628,6 +1683,17 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	// referencia). Mismo reloj que el componente (en los demás equipos, el del inicio replicado). ---
 	{
 		const UMW19MantleComponent* MC = Character ? Character->GetMantleComponent() : nullptr;
+		// Horneado anticipado (2026-12-07): el clip de cuerpo se horneaba entero (todos los huesos x cuadros, con datos crudos en el
+		// editor) en el cuadro en que empezaba el primer mantle de cada tier: tirón al apretar salto. Ahora se hornean de a uno por
+		// cuadro apenas la precarga del componente los tiene.
+		if (MC && !MC->IsMantling() && MantlePrewarmIndex < MC->GetPreloadedBodyClips().Num())
+		{
+			if (UAnimSequence* Pre = MC->GetPreloadedBodyClips()[MantlePrewarmIndex].Get())
+			{
+				if (!ClipCache.Contains(Pre->GetPathName())) BakeSequence(Pre, false);
+			}
+			++MantlePrewarmIndex;
+		}
 		const bool bMantle = CVarTPMantle.GetValueOnGameThread() != 0 && MC && MC->IsMantling() && MC->GetCurrentMantleBodyClip() && !Death.Clip;
 		if (bMantle)
 		{
@@ -1637,10 +1703,13 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			const float Dur = FMath::Max(MC->GetMantleDuration(), 0.05f);
 			MantleClipTime = MantleClip ? FMath::Min(MC->GetMantleTimeElapsed(), Dur) * MantleClip->GetLength() / Dur : 0.f;
 		}
-		MantleW = FMath::FInterpConstantTo(MantleW, bMantle && MantleClip ? 1.f : 0.f, Dt, bMantle ? 1.f / 0.08f : 1.f / 0.2f);
+		MantleW = FMath::FInterpConstantTo(MantleW, bMantle && MantleClip ? 1.f : 0.f, Dt,
+			bMantle ? 1.f / FMath::Max(CVarTPMantleBlendIn.GetValueOnGameThread(), 0.01f) : 1.f / FMath::Max(CVarTPMantleBlendOut.GetValueOnGameThread(), 0.01f));
+		// Entrada y salida con curva en S (antes lineal: el cuerpo arrancaba y terminaba el clip con un quiebre de velocidad).
+		const float MantleWS = FMath::SmoothStep(0.f, 1.f, MantleW);
 		if (MantleW > 0.001f && MantleClip)
 		{
-			ApplyClip(MantleClip, MantleClipTime, MantleW);
+			ApplyClip(MantleClip, MantleClipTime, MantleWS);
 			if (MC && MC->IsMantling())
 			{
 				// Calibración del componente: pies al ras arriba del obstáculo (cm) y manos sobre el borde mientras apoyan.
@@ -1648,7 +1717,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 				const float Plant = FMath::SmoothStep(0.05f, 0.2f, A) * (1.f - FMath::SmoothStep(0.45f, 0.65f, A));
 				const FVector H = MC->GetCurrentTPHandOffset();
 				const FVector Right = FVector::CrossProduct(FVector::UpVector, FwdCS);
-				NudgeArms(FwdCS * H.X + Right * H.Y + FVector::UpVector * H.Z, MantleW * Plant);
+				NudgeArms(FwdCS * H.X + Right * H.Y + FVector::UpVector * H.Z, MantleWS * Plant);
 			}
 		}
 		// Pies al ras al terminar: en los últimos cg_tpMantleFootBlend s del clip (y mientras se desvanece) la pose baja o sube lo

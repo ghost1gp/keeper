@@ -76,7 +76,15 @@ static TAutoConsoleVariable<float> CVarSlidePitchCenterTime(TEXT("cg_slidePitchC
 static TAutoConsoleVariable<float> CVarSlidePitchCenterMin(TEXT("cg_slidePitchCenterMin"), 5.f,
 	TEXT("Grados de inclinación (arriba o abajo) a partir de los que el slide centra el pitch."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlidePitchCenterTarget(TEXT("cg_slidePitchCenterTarget"), -8.f,
-	TEXT("Pitch al que lleva el centrado del slide (0 = horizonte; -8 = apenas abajo, deja ver la pierna estirada al pie de la pantalla)."), ECVF_Default);
+	TEXT("Pitch fijo al que lleva el centrado del slide con cg_slidePitchCenterMode 0 (0 = horizonte)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarSlidePitchCenterMode(TEXT("cg_slidePitchCenterMode"), 1,
+	TEXT("Centrado del slide: 1 = el pitch que pone la mira, desde la altura real de los ojos agachado, en la altura de los ojos de un jugador de pie a cg_slidePitchCenterDist (casi el horizonte, un poco arriba); 0 = pitch fijo cg_slidePitchCenterTarget (antes, -8)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlidePitchCenterDist(TEXT("cg_slidePitchCenterDist"), 1500.f,
+	TEXT("cm a los que se mira la altura de referencia en el centrado del slide (cg_slidePitchCenterMode 1)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlidePitchCenterRefZ(TEXT("cg_slidePitchCenterRefZ"), -1.f,
+	TEXT("Altura (cm sobre el piso) a la que apunta el centrado del slide. -1 = la de los ojos de pie del propio personaje."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarSlidePitchLog(TEXT("cg_slidePitchLog"), 0,
+	TEXT("1 = [SLIDEPITCH] al empezar el slide (alturas de ojos, pitch inicial y objetivo) y cada cuadro mientras centra."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStanceAnim(TEXT("cg_stanceAnim"), 1.f, TEXT("Escala de las animaciones de postura de IW (tirarse, arrastrarse). 0 = apagadas."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStanceAdsSign(TEXT("cg_stanceAdsSign"), 1.f, TEXT("Signo del desplazamiento de tag_ads sobre el arma: 1 = el arma sigue a tag_ads (coincide con el video), -1 = al revés."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarCrawlLoopMode(TEXT("cg_crawlLoopMode"), 1, TEXT("Arrastre: 1 = el loop se suma encima del final de crawl_in (coincide con el video), 0 = el loop reemplaza la pose (el arma se va de pantalla)."), ECVF_Default);
@@ -1596,6 +1604,8 @@ void AMW19Character::RefreshWeaponStats()
 		Move->SetWeaponMobility(Full.Mobility.MoveSpeed, Full.Mobility.CrouchSpeed,
 			Full.Mobility.SprintSpeed, Full.Mobility.ADSMoveSpeed,
 			Full.Mobility.SuperSprintSpeed, Full.Mobility.SuperSprintDurationSec);
+		Move->SetWeaponDirectionalSpeed(Full.Mobility.StrafeSpeedMultiplier, Full.Mobility.BackSpeedMultiplier,
+			Full.Mobility.ADSStrafeSpeedMultiplier, Full.Mobility.ADSBackSpeedMultiplier);
 	}
 
 	// Tiempo de ADS del arma (ya multiplicado por las piezas en RecalculateStats).
@@ -1822,10 +1832,10 @@ void AMW19Character::Input_SlideOrCrouch()
 	{
 		Move->TrySlide();
 	}
-	else if (Move->GetMovementState() == EMW19MovementState::Sliding)
+	else if (Move->CancelSlide())
 	{
-		// MW19: apretar agacharse otra vez en el slide lo cancela y te para.
-		Move->CancelSlide();
+		// MW19: apretar agacharse otra vez en el slide lo cancela y te para (también en el tramo final de la animación de
+		// salida, cg_slideExitGrace, aunque el movimiento ya haya terminado).
 	}
 	else if (bIsCrouched)
 	{
@@ -1869,6 +1879,7 @@ void AMW19Character::Input_JumpOrMantle()
 	if (Move->CancelSlide())
 	{
 		bSlideCancelJump = true; // CanJumpInternal deja saltar aunque la cápsula siga agachada
+		Move->MarkSlideJump(); // conserva solo SlideJumpSpeedScale del impulso y frena en el aire (cg_slideJumpScale)
 		Jump();
 		return;
 	}
@@ -1893,6 +1904,9 @@ bool AMW19Character::IsMantling() const
 static TAutoConsoleVariable<int32> CVarMantleLog(TEXT("cg_mantleLog"), 0,
 	TEXT("1 = [MANTLE] al empezar/terminar y cada 0,1 s (tier, tiempo, posición, pesos del viewmodel)."), ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarMantleHitchLog(TEXT("cg_mantleHitchLog"), 0,
+	TEXT("1 = [MANTLEDT]: ms de la detección y el arranque al apretar salto, y el tiempo de cada cuadro en los primeros 0,3 s del mantle (tirones)."), ECVF_Default);
+
 bool AMW19Character::TryStartMantleFromInput()
 {
 	if (!MantleComponent || bDead || bSwitchingWeapon)
@@ -1900,7 +1914,19 @@ bool AMW19Character::TryStartMantleFromInput()
 		return false;
 	}
 	FMantleDetectionResult D;
-	if (!MantleComponent->CanMantle(D) || !MantleComponent->StartMantle(D, EMW19MantleDrive::Full))
+	const float PressSpeed = GetVelocity().Size2D();
+	const double T0 = FPlatformTime::Seconds();
+	const bool bCan = MantleComponent->CanMantle(D);
+	const double T1 = FPlatformTime::Seconds();
+	const bool bStarted = bCan && MantleComponent->StartMantle(D, EMW19MantleDrive::Full);
+	if (CVarMantleHitchLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLEDT] salto: detección %.3f ms, arranque %.3f ms (%s)"), (T1 - T0) * 1000.0, (FPlatformTime::Seconds() - T1) * 1000.0,
+			bStarted ? TEXT("trepa") : TEXT("no hay borde"));
+		MantleHitchLogTime = bStarted ? 0.3f : 0.f;
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLEDT] velocidad al apretar %.0f"), PressSpeed);
+	}
+	if (!bStarted)
 	{
 		return false;
 	}
@@ -1979,6 +2005,15 @@ void AMW19Character::OnRep_MantleRep()
 
 void AMW19Character::TickMantleNet(float DeltaTime)
 {
+	if (MantleHitchLogTime > 0.f)
+	{
+		MantleHitchLogTime -= DeltaTime;
+		static FVector LastHitchPos = FVector::ZeroVector;
+		const FVector HP = GetActorLocation();
+		UE_LOG(LogKeeper, Display, TEXT("[MANTLEDT] cuadro %.1f ms (mantle t %.3f) vel horiz %.0f vert %.0f"), DeltaTime * 1000.f, MantleComponent ? MantleComponent->GetMantleTimeElapsed() : -1.f,
+			FVector::Dist2D(HP, LastHitchPos) / FMath::Max(DeltaTime, 1e-4f), (HP.Z - LastHitchPos.Z) / FMath::Max(DeltaTime, 1e-4f));
+		LastHitchPos = HP;
+	}
 	if (MantleComponent && CVarMantleLog.GetValueOnGameThread() != 0 && IsMantling())
 	{
 		static float Acc = 0.f;
@@ -4908,7 +4943,10 @@ void AMW19Character::UpdateSlideAnimation()
 	// empieza a volver a los cg_slideOutStart s, antes de que termine el movimiento; cancelado (salto, sprint o agacharse)
 	// vuelve en cg_slideCancelTime. Los tiempos los marca el clip _rhand (el del brazo izquierdo es un poco más corto).
 	const bool bNewSlide = bSliding && !bWasSlidingAnim;
-	const bool bCancelled = !bSliding && bWasSlidingAnim && SlideElapsed < 0.95f;
+	// Cancelado: cortado antes del final o en el tramo final después de que el movimiento terminó (CancelSlide lo cuenta).
+	const bool bTailCancel = Move->GetSlideCancelCount() != LastSlideCancelCount && !bSliding;
+	LastSlideCancelCount = Move->GetSlideCancelCount();
+	const bool bCancelled = (!bSliding && bWasSlidingAnim && SlideElapsed < 0.95f) || bTailCancel;
 	bWasSlidingAnim = bSliding;
 	if (bNewSlide) { SlidePhase = 1; SlidePhaseTime = 0.f; bSlideFired = false; SlideFireBlend = 0.f; }
 	else if ((SlidePhase == 1 || SlidePhase == 2) && (!bSliding || SlideElapsed >= CVarSlideOutStart.GetValueOnGameThread()))
@@ -5016,8 +5054,8 @@ void AMW19Character::UpdateSlideAnimation()
 	}
 }
 
-static TAutoConsoleVariable<float> CVarMantleVMBlend(TEXT("cg_mantleVMBlend"), 0.08f,
-	TEXT("Segundos de entrada (y de salida, x1,5) del gesto de mantle del viewmodel."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMantleVMBlend(TEXT("cg_mantleVMBlend"), 0.12f,
+	TEXT("Segundos de entrada (y de salida, x1,5) del gesto de mantle del viewmodel (antes 0,08: el arma y la cámara arrancaban con un quiebre)."), ECVF_Default);
 
 // Mantle en el viewmodel: igual que el slide, el clip base mueve el brazo izquierdo por la capa de gesto del ABP (la mano
 // apoya en el borde) y el _rhand trae en tag_weapon el movimiento del arma, que se aplica a todo el viewmodel. La calibración
@@ -5119,8 +5157,17 @@ bool AMW19Character::UpdateMantleAnimation(UMW19WeaponAnimInstance* AnimInst)
 				return Acc;
 			};
 			const float Len = Right->GetPlayLength();
-			const FTransform C0 = Chain(CamI, ViewI, 0.f), C1 = Chain(CamI, ViewI, Len), C = Chain(CamI, ViewI, TR);
-			const FVector V0 = Chain(ViewI, INDEX_NONE, 0.f).GetLocation(), V1 = Chain(ViewI, INDEX_NONE, Len).GetLocation();
+			// Extremos del clip (primer y último cuadro) por clip: antes se evaluaban cada cuadro con datos crudos (4 cadenas de huesos).
+			struct FMantleCamEnds { FTransform C0, C1; FVector V0, V1; };
+			static TMap<FObjectKey, FMantleCamEnds> CamEndsCache;
+			FMantleCamEnds* Ends = CamEndsCache.Find(FObjectKey(Right));
+			if (!Ends)
+			{
+				Ends = &CamEndsCache.Add(FObjectKey(Right), FMantleCamEnds{ Chain(CamI, ViewI, 0.f), Chain(CamI, ViewI, Len),
+					Chain(ViewI, INDEX_NONE, 0.f).GetLocation(), Chain(ViewI, INDEX_NONE, Len).GetLocation() });
+			}
+			const FTransform C0 = Ends->C0, C1 = Ends->C1, C = Chain(CamI, ViewI, TR);
+			const FVector V0 = Ends->V0, V1 = Ends->V1;
 			const float LA = Len > 0.f ? TR / Len : 1.f;
 			const FVector2D K = ParseMantleWindow(CVarMantleCam.GetValueOnGameThread());
 			ViewOff = (Chain(ViewI, INDEX_NONE, TR).GetLocation() - FMath::Lerp(V0, V1, LA)) * float(K.Y) * W;
@@ -5535,6 +5582,10 @@ static TAutoConsoleVariable<float> CVarPronePitchMin(TEXT("cg_pronePitchMin"), -
 	TEXT("Cuerpo a tierra: pitch mínimo de la cámara (grados, hacia abajo)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarPronePitchMax(TEXT("cg_pronePitchMax"), 35.f,
 	TEXT("Cuerpo a tierra: pitch máximo de la cámara (grados, hacia arriba)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlidePitchMin(TEXT("cg_slidePitchMin"), -22.f,
+	TEXT("Slide: pitch mínimo de la cámara (grados, hacia abajo): no se mira el piso ni el torso. 0 o más = sin tope."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlidePitchBlendOut(TEXT("cg_slidePitchBlendOut"), 0.3f,
+	TEXT("Segundos en que el tope de pitch del slide se suelta al terminar."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarPronePitchBlend(TEXT("cg_pronePitchBlend"), 0.4f,
 	TEXT("Segundos en que los topes de pitch pasan de los de pie a los de cuerpo a tierra (y vuelven): la mira se acomoda sola, sin salto."), ECVF_Default);
 
@@ -5557,7 +5608,30 @@ void AMW19Character::UpdateProneViewPitch(float DeltaTime)
 	const bool bProne = Move && Move->IsProne() && !bDead;
 	PronePitchAlpha = FMath::FInterpConstantTo(PronePitchAlpha, bProne ? 1.f : 0.f, DeltaTime, 1.f / FMath::Max(CVarPronePitchBlend.GetValueOnGameThread(), 0.01f));
 	const float A = FMath::SmoothStep(0.f, 1.f, PronePitchAlpha);
-	PCM->ViewPitchMin = FMath::Lerp(DefaultViewPitchMin, CVarPronePitchMin.GetValueOnGameThread(), A);
+	// Slide: tope hacia abajo como cuerpo a tierra (2026-12-07). El piso arranca en el pitch que se tenía al empezar (sin salto)
+	// y funciona como trinquete: solo sube, siguiendo a la mira, hasta cg_slidePitchMin. Si se venía mirando al piso, la sube el
+	// centrado del slide (curva suave) y el piso no deja volver a bajarla; un tope que subiera solo por tiempo empujaba la mira
+	// y además se sumaba al centrado (la mira se pasaba del objetivo). Arriba del tope el mouse queda libre.
+	const float SlideMin = CVarSlidePitchMin.GetValueOnGameThread();
+	const bool bSlide = Move && Move->IsSliding() && !bDead && SlideMin < 0.f;
+	if (bSlide)
+	{
+		const float Pitch = FRotator::NormalizeAxis(PC->GetControlRotation().Pitch);
+		if (!bSlidePitchFloorOn)
+		{
+			bSlidePitchFloorOn = true;
+			SlidePitchFloor = FMath::Max(FMath::Min(SlideMin, Pitch), DefaultViewPitchMin);
+		}
+		SlidePitchFloor = FMath::Max(SlidePitchFloor, FMath::Min(SlideMin, Pitch));
+		SlidePitchAlpha = 1.f;
+	}
+	else
+	{
+		bSlidePitchFloorOn = false;
+		SlidePitchAlpha = FMath::Max(SlidePitchAlpha - DeltaTime / FMath::Max(CVarSlidePitchBlendOut.GetValueOnGameThread(), 0.01f), 0.f);
+	}
+	const float StandMin = FMath::Lerp(DefaultViewPitchMin, SlidePitchFloor, FMath::SmoothStep(0.f, 1.f, SlidePitchAlpha));
+	PCM->ViewPitchMin = FMath::Lerp(StandMin, CVarPronePitchMin.GetValueOnGameThread(), A);
 	PCM->ViewPitchMax = FMath::Lerp(DefaultViewPitchMax, CVarPronePitchMax.GetValueOnGameThread(), A);
 }
 
@@ -6076,7 +6150,29 @@ void AMW19Character::TickSlidePitchCenter(float DeltaTime, bool bSliding, bool b
 	if (bSliding && !bWasSliding)
 	{
 		const float Pitch = FRotator::NormalizeAxis(C->GetControlRotation().Pitch);
-		const float Target = CVarSlidePitchCenterTarget.GetValueOnGameThread();
+		float Target = CVarSlidePitchCenterTarget.GetValueOnGameThread();
+		// Objetivo por altura (2026-12-07): con -8° fijo la mira quedaba en el piso a ~6 m. Se calcula la altura real de los ojos
+		// agachado (media altura agachado + la altura de la cámara sobre el centro de la cápsula, la misma de pie) y el pitch que
+		// pone la mira a la altura de los ojos de alguien parado a cg_slidePitchCenterDist: la mira queda en la línea de cabezas.
+		const UMW19MovementComponent* Move = GetMW19Movement();
+		if (CVarSlidePitchCenterMode.GetValueOnGameThread() != 0 && Move && FirstPersonCamera && GetCapsuleComponent())
+		{
+			const float Scale = GetCapsuleComponent()->GetComponentScale().Z;
+			const float CamAboveCenter = FirstPersonCamera->GetComponentLocation().Z - GetActorLocation().Z;
+			const float CrouchEye = Move->GetCrouchedHalfHeight() * Scale + CamAboveCenter; // ojos sobre el piso agachado
+			const float StandEye = Move->GetStandingCapsuleHalfHeight() * Scale + CamAboveCenter;
+			const float RefCfg = CVarSlidePitchCenterRefZ.GetValueOnGameThread();
+			const float RefZ = RefCfg >= 0.f ? RefCfg : StandEye;
+			const float Dist = FMath::Max(CVarSlidePitchCenterDist.GetValueOnGameThread(), 100.f);
+			Target = FMath::RadiansToDegrees(FMath::Atan2(RefZ - CrouchEye, Dist));
+			const float SlideMin = CVarSlidePitchMin.GetValueOnGameThread();
+			if (SlideMin < 0.f) Target = FMath::Max(Target, SlideMin);
+			if (CVarSlidePitchLog.GetValueOnGameThread() != 0)
+			{
+				UE_LOG(LogKeeper, Display, TEXT("[SLIDEPITCH] ojos de pie %.1f cm agachado %.1f (cámara %.1f sobre el centro) ref %.1f a %.0f cm -> objetivo %.2f°, pitch inicial %.2f°"),
+					StandEye, CrouchEye, CamAboveCenter, RefZ, Dist, Target, Pitch);
+			}
+		}
 		SlidePitchCenterTotal = (Dur > 0.f && FMath::Abs(Pitch - Target) >= CVarSlidePitchCenterMin.GetValueOnGameThread()) ? Target - Pitch : 0.f;
 		SlidePitchCenterT = 0.f;
 		SlidePitchCenterDone = 0.f;

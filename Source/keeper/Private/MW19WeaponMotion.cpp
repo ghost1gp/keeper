@@ -10,6 +10,8 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/Engine.h"
+#include "MW19WeaponAnimInstance.h"
+#include "keeper.h"
 
 // ---------------- Recoil ----------------
 static TAutoConsoleVariable<float> CVarViewKickScale(
@@ -249,6 +251,21 @@ static TAutoConsoleVariable<float> CVarBobProneADSRateScale(
 	TEXT("bg_weaponmotion_bob_prone_ads_bob_rate_scale"), 0.69f,
 	TEXT("Escala del ritmo del bob en prone + ADS. MW: 0.69."), ECVF_Default);
 
+// ---------------- Bob sobre el jog del arma y head bob (2026-12-08) ----------------
+static TAutoConsoleVariable<float> CVarVMJogBobScale(TEXT("cg_vmJogBobScale"), 0.4f,
+	TEXT("Cadera: parte del bob procedural que queda mientras suena el jog_loop del arma (el clip ya trae su balanceo). 1 = todo (antes)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarVMBobSync(TEXT("cg_vmBobSync"), 1,
+	TEXT("1 = la fase del bob procedural sigue los pasos del bucle de locomoción del arma (la bajada cae en la pisada del clip). 0 = por distancia recorrida (antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHeadBobScale(TEXT("cg_headBobScale"), 1.f,
+	TEXT("Head bob de cámara sincronizado con los pasos del jog / sprint del arma. 0 = apagado."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHeadBobZ(TEXT("cg_headBobZ"), 0.3f, TEXT("Head bob: bajada de la cámara en cada pisada (cm, a velocidad de caminar)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHeadBobSide(TEXT("cg_headBobSide"), 0.12f, TEXT("Head bob: vaivén lateral (cm, un lado por paso)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHeadBobPitch(TEXT("cg_headBobPitch"), 0.1f, TEXT("Head bob: cabeceo hacia abajo en la pisada (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHeadBobRoll(TEXT("cg_headBobRoll"), 0.15f, TEXT("Head bob: roll hacia el pie que pisa (grados)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHeadBobSprintScale(TEXT("cg_headBobSprintScale"), 1.4f, TEXT("Head bob en sprint respecto del jog."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHeadBobADSScale(TEXT("cg_headBobADSScale"), 0.3f, TEXT("Head bob en ADS respecto de la cadera."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarHeadBobLog(TEXT("cg_headBobLog"), 0, TEXT("1 = [HEADBOB] por cuadro: fase del paso, pasos por ciclo del clip, desfase medido y desplazamiento."), ECVF_Default);
+
 #define MW19_BOB_RATE_CVARS(Name, RateDefault, MappedDefault) \
 	static TAutoConsoleVariable<float> CVarBobRateMin_##Name( \
 		TEXT("bg_weaponmotion_bob_rate_min_" #Name), RateDefault, \
@@ -339,6 +356,11 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 	float TargetRate = 0.f;
 	float ADSBobRateK = 1.f;
 
+	// Pasos del bucle de locomoción del arma (jog / sprint): u = 0 en cada pisada del clip.
+	float StepU = 0.f, StepClipW = 0.f;
+	bool bStepSprint = false;
+	const bool bStepClip = GetStepPhase(StepU, bStepSprint, StepClipW);
+
 	if (CVarWeaponBobEnable.GetValueOnGameThread() != 0 && Move && Move->IsMovingOnGround())
 	{
 		const float SpeedIps = Move->Velocity.Size2D() / CmPerInch;
@@ -361,6 +383,13 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 		// paso en ADS marca ~0,8 s de lado a lado y ~0,4 s arriba/abajo; con el ritmo de la velocidad de ADS keeper daba el doble.
 		auto FeelOrCVarB = [](const TAutoConsoleVariable<float>& C, float Stat) { const float V = C.GetValueOnGameThread(); return V != 999.f ? V : Stat; };
 		TargetAmplitude *= FMath::Lerp(1.f, FMath::Max(FeelOrCVarB(CVarADSBobAmp, CurrentFeel.ADSBobAmpScale), 0.f), ADSAlpha);
+		// El jog_loop de IW ya balancea el arma en sus huesos: el bob procedural encima lo duplicaba (más liviano y fuera de paso).
+		// En cadera queda cg_vmJogBobScale de él, en fase con el clip (abajo).
+		const UMW19WeaponAnimInstance* ArmsAI = GetArmsAnimInstance();
+		if (ArmsAI && ArmsAI->LocomotionState == EMW19LocomotionAnimState::Jog && !bProne && !bCrouch)
+		{
+			TargetAmplitude *= FMath::Lerp(1.f, FMath::Max(CVarVMJogBobScale.GetValueOnGameThread(), 0.f), 1.f - ADSAlpha);
+		}
 		ADSBobRateK = FMath::Lerp(1.f, FMath::Max(FeelOrCVarB(CVarADSBobRate, CurrentFeel.ADSBobRateScale), 0.1f), ADSAlpha);
 
 		// Ritmo: la velocidad real, pero nunca por debajo de rate_min a partir de mapped_speed
@@ -390,6 +419,40 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 
 	const float CycleLength = FMath::Max(CVarWeaponBobCycleLength.GetValueOnGameThread(), 1.f);
 	WeaponBobPhase = FMath::Fmod(WeaponBobPhase + DeltaTime * 2.f * PI * WeaponBobRate / CycleLength, 2.f * PI);
+	const float VOff = CVarBobVerticalCycleOffset.GetValueOnGameThread();
+	if (bStepClip && CVarVMBobSync.GetValueOnGameThread() != 0)
+	{
+		// VWave = sin(2 fase + VOff) llega a -1 (arma abajo) en la pisada del clip; se corrige de a poco, sin saltos.
+		const float Target = StepU * 0.5f - (0.5f * PI + VOff) * 0.5f;
+		const float Err = FMath::FindDeltaAngleRadians(WeaponBobPhase, Target);
+		WeaponBobPhase = FMath::Fmod(WeaponBobPhase + Err * FMath::Min(1.f, DeltaTime * 6.f) + 2.f * PI, 2.f * PI);
+	}
+
+	// ---- Head bob de cámara: mínimo, en las pisadas del jog / sprint del arma ----
+	{
+		const float U = bStepClip ? StepU : 2.f * WeaponBobPhase + VOff + 0.5f * PI; // sin bucle: los pasos del bob procedural
+		const bool bOnFoot = Move && Move->IsMovingOnGround() && !Move->IsProne() && !Move->IsSliding() && !IsMantling();
+		float Target = bOnFoot ? FMath::Clamp(Move->Velocity.Size2D() / 460.f, 0.f, 1.3f) : 0.f;
+		if (Move && Move->GetMovementState() == EMW19MovementState::Sprinting) Target *= CVarHeadBobSprintScale.GetValueOnGameThread();
+		if (bIsCrouched) Target *= 0.6f;
+		Target *= FMath::Lerp(1.f, CVarHeadBobADSScale.GetValueOnGameThread(), ADSAlpha);
+		HeadBobAmp = FMath::Lerp(HeadBobAmp, Target, 1.f - FMath::Exp(-DeltaTime / 0.15f));
+		const float K = HeadBobAmp * FMath::Max(CVarHeadBobScale.GetValueOnGameThread(), 0.f);
+		const float Vert = -FMath::Cos(U);          // -1 en la pisada
+		const float Side = FMath::Sin(U * 0.5f);    // un lado por paso
+		const FVector Loc(0.f, Side * CVarHeadBobSide.GetValueOnGameThread() * K, Vert * CVarHeadBobZ.GetValueOnGameThread() * K);
+		const FRotator Rot(Vert * CVarHeadBobPitch.GetValueOnGameThread() * K, 0.f, Side * CVarHeadBobRoll.GetValueOnGameThread() * K);
+		if (FirstPersonCamera)
+		{
+			FirstPersonCamera->SetHeadBob(Loc, Rot);
+		}
+		if (CVarHeadBobLog.GetValueOnGameThread() != 0 && IsLocallyControlled())
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[HEADBOB] pasos %d (peso %.2f sprint %d) n %d período %.3f manos %.2f u %.2f amp %.2f z %.2f lado %.2f bob arma %.2f,%.2f fase %.2f"),
+				bStepClip ? 1 : 0, StepClipW, bStepSprint ? 1 : 0, StepCount, StepPeriod, StepZFilt, FMath::Fmod(U + 20.f * PI, 4.f * PI), HeadBobAmp, Loc.Z, Loc.Y,
+				WeaponBobAmplitude.X, WeaponBobAmplitude.Y, WeaponBobPhase);
+		}
+	}
 
 	// ---- Salto / caída: el arma reacciona a la velocidad vertical, suavizada con z_vel_time_jump/fall ----
 	// Al subir el arma queda abajo (inercia) y al caer queda arriba. Se apaga solo al volver al piso.
@@ -654,4 +717,62 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 
 	FirstPersonArmsMesh->SetRelativeLocation(FirstPersonArmsMesh->GetRelativeLocation() + OffsetCm);
 	FirstPersonArmsMesh->SetRelativeRotation(FQuat(FRotator(PitchDeg, YawDeg, RollDeg)) * FirstPersonArmsMesh->GetRelativeRotation().Quaternion());
+}
+
+bool AMW19Character::GetStepPhase(float& OutU, bool& bOutSprint, float& OutTrackWeight)
+{
+	OutU = 0.f;
+	const UMW19MovementComponent* Move = GetMW19Movement();
+	bOutSprint = Move && Move->GetMovementState() == EMW19MovementState::Sprinting;
+	const UWorld* World = GetWorld();
+	const float Dt = World ? World->GetDeltaSeconds() : 0.f;
+	const float Now = World ? World->GetTimeSeconds() : 0.f;
+	const UMW19WeaponAnimInstance* AI = GetArmsAnimInstance();
+	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+	static const FName WristL(TEXT("j_wrist_le")), WristR(TEXT("j_wrist_ri"));
+	// Solo con el bucle de locomoción del arma a la vista: en el piso, moviéndose, en cadera y sin acciones (recarga, disparo...).
+	const bool bGate = Dt > 0.f && AI && FirstPersonArmsMesh && Move && Move->IsMovingOnGround() && !Move->IsProne() && !Move->IsSliding()
+		&& !IsMantling() && Move->Velocity.Size2D() > 100.f && ADSAlpha < 0.5f && AI->GetActionWeightValue() < 0.05f
+		&& FirstPersonArmsMesh->GetBoneIndex(WristL) != INDEX_NONE && FirstPersonArmsMesh->GetBoneIndex(WristR) != INDEX_NONE;
+	if (!bGate)
+	{
+		StepCount = 0;
+		bStepFiltInit = false;
+		StepTrackW = FMath::Max(StepTrackW - Dt / 0.2f, 0.f);
+		OutTrackWeight = StepTrackW;
+		return false;
+	}
+	const float Z = 0.5f * (FirstPersonArmsMesh->GetSocketTransform(WristL, RTS_Component).GetLocation().Z
+		+ FirstPersonArmsMesh->GetSocketTransform(WristR, RTS_Component).GetLocation().Z);
+	if (!bStepFiltInit)
+	{
+		StepZFilt = StepZPrev1 = StepZPrev2 = Z;
+		StepMaxSinceMin = Z;
+		bStepFiltInit = true;
+	}
+	StepZFilt = FMath::Lerp(StepZFilt, Z, 1.f - FMath::Exp(-Dt / 0.02f));
+	// Mínimo local del cuadro anterior que bajó al menos 0,1 cm desde el último máximo = una pisada.
+	if (StepZPrev1 < StepZPrev2 && StepZPrev1 <= StepZFilt && StepMaxSinceMin - StepZPrev1 > 0.1f)
+	{
+		const float TMin = Now - Dt - 0.02f; // el filtro atrasa ~20 ms
+		const float Interval = TMin - StepLastMinTime;
+		if (Interval > 0.18f && Interval < 1.f)
+		{
+			StepPeriod = StepCount >= 2 ? FMath::Lerp(StepPeriod, Interval, 0.4f) : Interval;
+		}
+		StepLastMinTime = TMin;
+		StepMaxSinceMin = StepZPrev1;
+		++StepCount;
+	}
+	StepMaxSinceMin = FMath::Max(StepMaxSinceMin, StepZFilt);
+	StepZPrev2 = StepZPrev1;
+	StepZPrev1 = StepZFilt;
+
+	const float Frac = (Now - StepLastMinTime) / FMath::Max(StepPeriod, 0.05f);
+	const bool bValid = StepCount >= 2 && Frac < 1.5f;
+	StepTrackW = FMath::Clamp(StepTrackW + (bValid ? Dt : -Dt) / 0.2f, 0.f, 1.f);
+	OutTrackWeight = StepTrackW;
+	// Paridad del paso: el vaivén lateral va a un lado en uno y al otro en el siguiente.
+	OutU = 2.f * PI * ((StepCount % 2) + FMath::Min(Frac, 1.f));
+	return bValid;
 }

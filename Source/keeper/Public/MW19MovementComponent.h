@@ -108,11 +108,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
 	float SlideDuration = 1.0f; // medido en el video de Ghost (00-10-11): ~1.0 s de pose de slide
 
-	// Fricción durante el slide (mucho más baja que la fricción normal, para que "deslice")
+	// Fricción durante el slide (más baja que caminando, para que deslice). El frenado es fricción x BrakingFrictionFactor (2) x
+	// velocidad + SlideBraking. 2026-12-08: 0,15 -> 0,35 (Ghost: "pista enjabonada"): de 900 u/s el slide termina a ~270 en
+	// 1 s y recorre ~5,5 m (antes ~450 u/s y ~6,6 m). cg_slideFriction / cg_slideBraking los pisan en juego.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
-	float SlideFriction = 0.15f;
+	float SlideFriction = 0.35f;
 
-	// Frenado durante el slide (cm/s²). Con 0.15 de fricción y 250 el slide dura ~1 s como en MW (video de Ghost 00-10-11).
+	// Frenado fijo durante el slide (cm/s²). Con la fricción de arriba el slide sigue durando ~1 s como en MW (video de Ghost 00-10-11).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
 	float SlideBraking = 250.f;
 
@@ -129,6 +131,11 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "MW19|Slide")
 	bool IsSliding() const { return CurrentState == EMW19MovementState::Sliding; }
+
+	// Sigue agachado por un slide que terminó solo (no por agacharse a mano): pararse desde acá para esprintar no frena.
+	bool IsCrouchedFromSlide() const { return bCrouchedFromSlide; }
+	// Cuenta los slides cortados (en el slide o en el tramo final de cg_slideExitGrace): la animación de salida se apura.
+	uint32 GetSlideCancelCount() const { return SlideCancelCount; }
 
 	// ---------------- MANTLE / VAULT ----------------
 	// Altura máxima de obstáculo que se puede mantlear
@@ -266,6 +273,36 @@ public:
 	UFUNCTION(BlueprintPure, Category = "MW19|Sprint")
 	float GetWeaponSpeedMultiplier() const { return WeaponSpeedMultiplier; }
 
+	// ---------------- VELOCIDAD POR DIRECCIÓN ----------------
+	// Fracción de la velocidad hacia adelante al ir de costado / hacia atrás (estilo IW: player_strafeSpeedScale /
+	// player_backSpeedScale). El arma la pisa con SetWeaponDirectionalSpeed (WeaponStats.h, Mobility); 0 en el arma = estos.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float DefaultStrafeSpeedMultiplier = 0.82f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Movement", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float DefaultBackSpeedMultiplier = 0.68f;
+
+	// Multiplicadores del arma (0 = default del componente; los de ADS en 0 = los de cadera).
+	UFUNCTION(BlueprintCallable, Category = "MW19|Movement")
+	void SetWeaponDirectionalSpeed(float HipStrafe, float HipBack, float ADSStrafe, float ADSBack);
+
+	// Multiplicador por dirección que se aplica este cuadro (1 = adelante o sin efecto) y los que lo forman.
+	float GetDirectionalSpeedMultiplier() const;
+	void GetDirectionalSpeedScales(float& OutStrafe, float& OutBack) const;
+
+	// ---------------- SALTO DESDE EL SLIDE ----------------
+	// Fracción de la velocidad horizontal que se conserva al saltar cortando un slide (1 = toda, como antes).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float SlideJumpSpeedScale = 0.82f;
+
+	// Frenado horizontal en el aire (cm/s²) después de saltar desde un slide, hasta la velocidad de caminar del arma.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide", meta = (ClampMin = "0.0"))
+	float SlideJumpAirBraking = 420.f;
+
+	// El Character avisa que el salto que viene corta un slide (DoJump aplica SlideJumpSpeedScale).
+	void MarkSlideJump() { bSlideJumpPending = true; }
+	bool IsInSlideJump() const { return bSlideJumpAir; }
+
 protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
 	virtual void BeginPlay() override;
@@ -282,6 +319,8 @@ protected:
 	// esto FRESCO cada frame sin persistir nada, así que no hay riesgo de dejar una propiedad
 	// pisada para siempre después de que termine una transición.
 	virtual float GetMaxSpeed() const override;
+	virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
+	virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
 
 private:
 	EMW19MovementState CurrentState = EMW19MovementState::None;
@@ -318,6 +357,13 @@ private:
 	float SlideTimeRemaining = 0.f;
 	float SlideCooldownRemaining = 0.f;
 	bool bStandingFromSlideCancel = false; // parándose por cancelar el slide: sin el frenado de pararse
+	bool bCrouchedFromSlide = false;       // agachado porque el slide terminó solo (se limpia al pararse)
+	float SlideExitGraceRemaining = 0.f;   // tramo final después de un slide completo en que saltar/agacharse lo cancela
+	uint32 SlideCancelCount = 0;
+	bool bSlideJumpPending = false; // el próximo DoJump corta un slide
+	bool bSlideJumpAir = false;     // en el aire después de saltar desde un slide (frenado aparte)
+	float SlideJumpAirCap = 0.f;    // tope horizontal en ese aire, baja SlideJumpAirBraking por segundo
+	float WeaponStrafeMult = 0.f, WeaponBackMult = 0.f, WeaponADSStrafeMult = 0.f, WeaponADSBackMult = 0.f;
 	FVector SlideDirection = FVector::ZeroVector;
 	float OriginalGroundFriction = 8.f;
 	float OriginalBrakingDeceleration = 2048.f;

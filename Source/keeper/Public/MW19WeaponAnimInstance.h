@@ -91,6 +91,7 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "MW19|Anim", meta = (BlueprintThreadSafe))
 	UWeaponAnimSet* GetAnimSet() const { return CurrentAnimSet; }
+	float GetActionWeightValue() const { return ActionWeight; }
 
 	// ---------------- ACCESORES SEGUROS PARA LOCOMOCIÓN (evitan "Accessed None") ----------------
 	// Usá ESTAS funciones en el grafo (no "Get CurrentAnimSet -> Target: Idle" a mano) — ya

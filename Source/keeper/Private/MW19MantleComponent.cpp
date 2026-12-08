@@ -9,6 +9,20 @@
 #include "Engine/World.h"
 #include "Animation/Skeleton.h"
 #include "HAL/IConsoleManager.h"
+#include "Engine/StreamableManager.h"
+
+static TAutoConsoleVariable<float> CVarMantleEntryCarry(TEXT("cg_mantleEntryCarry"), 0.1f,
+	TEXT("Mantle: constante de tiempo (s) con que la cápsula conserva la velocidad de llegada hacia el muro al empezar (sin pasar la cara del muro). 0 = frena en seco (antes)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarMantleExitCarry(TEXT("cg_mantleExitCarry"), 1,
+	TEXT("Mantle: 1 = al terminar sale con la velocidad horizontal que traía la cápsula en el último tramo si es mayor que ExitForwardBoostSpeed (sin escalón de velocidad)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarMantlePreload(TEXT("cg_mantlePreload"), 1,
+	TEXT("1 = los clips de mantle de todos los tiers se cargan en segundo plano al aparecer el personaje (antes: carga síncrona en el cuadro del salto)."), ECVF_Default);
+
+static FStreamableManager& MantleStreamer()
+{
+	static FStreamableManager Manager;
+	return Manager;
+}
 
 UMW19MantleComponent::UMW19MantleComponent()
 {
@@ -29,6 +43,70 @@ void UMW19MantleComponent::BeginPlay()
 	{
 		InitDefaultTiers();
 	}
+	PreloadClips();
+}
+
+void UMW19MantleComponent::PreloadClips()
+{
+	if (CVarMantlePreload.GetValueOnGameThread() == 0 || PreloadHandle.IsValid())
+	{
+		return;
+	}
+	TArray<FSoftObjectPath> Paths;
+	for (const FMantleTierConfig& T : MantleTiers)
+	{
+		for (const TSoftObjectPtr<UAnimSequence>* S : { &T.VMClip, &T.VMRHandClip, &T.BodyClip, &T.VaultVMClip, &T.VaultVMRHandClip, &T.VaultBodyClip })
+		{
+			if (!S->IsNull()) Paths.AddUnique(S->ToSoftObjectPath());
+		}
+	}
+	if (Paths.Num() == 0)
+	{
+		return;
+	}
+	PreloadHandle = MantleStreamer().RequestAsyncLoad(Paths, FStreamableDelegate::CreateUObject(this, &UMW19MantleComponent::OnClipsPreloaded),
+		FStreamableManager::AsyncLoadHighPriority);
+}
+
+void UMW19MantleComponent::OnClipsPreloaded()
+{
+	PreloadedClips.Reset();
+	PreloadedBodyClips.Reset();
+	for (const FMantleTierConfig& T : MantleTiers)
+	{
+		for (const TSoftObjectPtr<UAnimSequence>* S : { &T.VMClip, &T.VMRHandClip, &T.BodyClip, &T.VaultVMClip, &T.VaultVMRHandClip, &T.VaultBodyClip })
+		{
+			if (UAnimSequence* Seq = S->Get())
+			{
+				PreloadedClips.AddUnique(Seq);
+				if (S == &T.BodyClip || S == &T.VaultBodyClip) PreloadedBodyClips.AddUnique(Seq);
+			}
+		}
+	}
+	// Las curvas de la cápsula se sacan acá, no en el cuadro del salto.
+	UAnimSequence* Saved = CurrentBodyClip;
+	for (UAnimSequence* Body : PreloadedBodyClips)
+	{
+		CurrentBodyClip = Body;
+		BuildClipCurves();
+	}
+	CurrentBodyClip = Saved;
+	if (bIsMantling)
+	{
+		BuildClipCurves(); // terminó de cargar a mitad de un mantle: las curvas vuelven a ser las del clip actual
+	}
+	else
+	{
+		ClipVCurve.Reset();
+		ClipHCurve.Reset();
+	}
+}
+
+float UMW19MantleComponent::EntryCarry(float Time) const
+{
+	const float Tau = CVarMantleEntryCarry.GetValueOnGameThread();
+	if (Tau <= 0.f || EntrySpeed <= 0.f || EntryGap <= 0.f) return 0.f;
+	return FMath::Min(EntrySpeed * Tau * (1.f - FMath::Exp(-Time / Tau)), EntryGap);
 }
 
 void UMW19MantleComponent::InitDefaultTiers()
@@ -392,6 +470,28 @@ static TAutoConsoleVariable<int32> CVarMantleClipCurve(TEXT("cg_mantleClipCurve"
 
 void UMW19MantleComponent::BuildClipCurves()
 {
+	const int32 Mode = CVarMantleClipCurve.GetValueOnGameThread();
+	if (CurrentBodyClip)
+	{
+		if (const FClipCurveCache* C = CurveCache.Find(FObjectKey(CurrentBodyClip)))
+		{
+			if (C->Mode == Mode)
+			{
+				ClipVCurve = C->V; ClipHCurve = C->H; ClipRootTravel = C->Travel; VaultA1 = C->A1; VaultA2 = C->A2;
+				return;
+			}
+		}
+	}
+	BuildClipCurvesUncached();
+	if (CurrentBodyClip)
+	{
+		FClipCurveCache& C = CurveCache.FindOrAdd(FObjectKey(CurrentBodyClip));
+		C.V = ClipVCurve; C.H = ClipHCurve; C.Travel = ClipRootTravel; C.A1 = VaultA1; C.A2 = VaultA2; C.Mode = Mode;
+	}
+}
+
+void UMW19MantleComponent::BuildClipCurvesUncached()
+{
 	ClipVCurve.Reset();
 	ClipHCurve.Reset();
 	ClipRootTravel = FVector::ZeroVector;
@@ -505,9 +605,11 @@ bool UMW19MantleComponent::StartMantle(const FMantleDetectionResult& Detection, 
 	const TSoftObjectPtr<UAnimSequence>& VMRSoft = (Detection.bIsVault && !TierCfg->VaultVMRHandClip.IsNull()) ? TierCfg->VaultVMRHandClip : TierCfg->VMRHandClip;
 	const TSoftObjectPtr<UAnimSequence>& BodySoft = (Detection.bIsVault && !TierCfg->VaultBodyClip.IsNull()) ? TierCfg->VaultBodyClip : TierCfg->BodyClip;
 
-	CurrentVMClip = VMSoft.IsNull() ? nullptr : VMSoft.LoadSynchronous();
-	CurrentVMRHandClip = VMRSoft.IsNull() ? nullptr : VMRSoft.LoadSynchronous();
-	CurrentBodyClip = BodySoft.IsNull() ? nullptr : BodySoft.LoadSynchronous();
+	// Ya cargados por la precarga (PreloadClips); la carga síncrona queda solo si se salta antes de que termine.
+	auto Resolve = [](const TSoftObjectPtr<UAnimSequence>& S) -> UAnimSequence* { return S.IsNull() ? nullptr : (S.Get() ? S.Get() : S.LoadSynchronous()); };
+	CurrentVMClip = Resolve(VMSoft);
+	CurrentVMRHandClip = Resolve(VMRSoft);
+	CurrentBodyClip = Resolve(BodySoft);
 
 	// Sincronizar duración con el clip real (prioridad VM -> Body -> Fallback).
 	float Duration = TierCfg->FallbackDuration;
@@ -552,6 +654,19 @@ bool UMW19MantleComponent::StartMantle(const FMantleDetectionResult& Detection, 
 		VaultH2 = FMath::Clamp(Front + Detection.VaultThicknessCm + R + 1.f, VaultH1, PathLen);
 		VaultApexZ = FMath::Max(MantleStartLocation.Z, Detection.LedgeTopPoint.Z + CapsuleHalfHeight + VaultArcClearanceCm);
 	}
+	// Inercia de llegada: la velocidad hacia el muro y el lugar libre hasta tocarlo con la cápsula.
+	EntrySpeed = 0.f;
+	EntryGap = 0.f;
+	if (OwnerMovement && Drive == EMW19MantleDrive::Full && OwnerCharacter->GetCapsuleComponent())
+	{
+		const FVector Into = MantleForwardDir.GetSafeNormal2D();
+		const float R = OwnerCharacter->GetCapsuleComponent()->GetScaledCapsuleRadius();
+		EntrySpeed = FMath::Max(FVector::DotProduct(OwnerMovement->Velocity, Into), 0.f);
+		EntryGap = FMath::Max(FVector::DotProduct(Detection.WallImpactPoint - MantleStartLocation, Into) - R - 1.f, 0.f);
+		if (bCurrentVault) EntryGap = FMath::Min(EntryGap, VaultH1);
+	}
+	LastCapsulePos = MantleStartLocation;
+	LastCapsuleVel = FVector::ZeroVector;
 	if (OwnerMovement && Drive != EMW19MantleDrive::Visual)
 	{
 		OwnerMovement->StopMovementImmediately();
@@ -567,7 +682,7 @@ bool UMW19MantleComponent::StartMantle(const FMantleDetectionResult& Detection, 
 		SavedCollisionEnabled = Capsule->GetCollisionEnabled();
 		bSavedCollisionCaptured = true;
 		// Desactivamos colisión física durante el trayecto ya validado por clearance check para no trabarse contra el borde.
-		Capsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+		if (SavedCollisionEnabled != ECollisionEnabled::QueryOnly) Capsule->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
 	}
 
 	SetComponentTickEnabled(true);
@@ -587,7 +702,13 @@ void UMW19MantleComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	MantleTimeElapsed += DeltaTime;
 	const float Alpha = GetMantleAlpha();
-	if (Drive == EMW19MantleDrive::Full) UpdateCapsuleTransform(Alpha);
+	if (Drive == EMW19MantleDrive::Full)
+	{
+		UpdateCapsuleTransform(Alpha);
+		const FVector Pos = OwnerCharacter->GetActorLocation();
+		if (DeltaTime > KINDA_SMALL_NUMBER) LastCapsuleVel = (Pos - LastCapsulePos) / DeltaTime;
+		LastCapsulePos = Pos;
+	}
 
 	// Servidor de un cliente remoto: la posición la manda el cliente; si sus movimientos vienen atrasados (un tirón del cliente),
 	// se espera a que llegue arriba o avise que terminó (hasta 4 s) antes de volver a caminar, o el servidor lo dejaría caer del borde.
@@ -623,6 +744,7 @@ FVector UMW19MantleComponent::VaultPos(float Alpha) const
 		H = FMath::Lerp(VaultH2, VaultHL, 1.f - FMath::Square(1.f - U) * 0.5f - 0.5f * (1.f - U));
 		Z = FMath::Lerp(VaultApexZ, MantleTargetLocation.Z, U * U);
 	}
+	H = FMath::Max(H, FMath::Min(EntryCarry(MantleTimeElapsed), VaultHL));
 	const FVector Flat = FVector(MantleTargetLocation.X - MantleStartLocation.X, MantleTargetLocation.Y - MantleStartLocation.Y, 0.f) * (H / FMath::Max(VaultHL, 1.f));
 	return FVector(MantleStartLocation.X + Flat.X, MantleStartLocation.Y + Flat.Y, Z);
 }
@@ -649,6 +771,11 @@ void UMW19MantleComponent::UpdateCapsuleTransform(float Alpha)
 	float HAlpha = ClipHCurve.Num() > 1 ? SampleCurve(ClipHCurve, Alpha) : HorizontalMotionCurve
 		? FMath::Clamp(HorizontalMotionCurve->GetFloatValue(Alpha), 0.f, 1.f)
 		: FMath::SmoothStep(0.15f, 1.f, Alpha);
+	// Inercia de llegada (sin pasar la cara del muro): no frena en seco al empezar.
+	{
+		const float PathLen = FVector::Dist2D(MantleStartLocation, MantleTargetLocation);
+		if (PathLen > 1.f) HAlpha = FMath::Max(HAlpha, EntryCarry(MantleTimeElapsed) / PathLen);
+	}
 
 	const float X = FMath::Lerp(MantleStartLocation.X, MantleTargetLocation.X, HAlpha);
 	const float Y = FMath::Lerp(MantleStartLocation.Y, MantleTargetLocation.Y, HAlpha);
@@ -667,7 +794,7 @@ void UMW19MantleComponent::FinishMantle()
 		{
 			if (bSavedCollisionCaptured)
 			{
-				Capsule->SetCollisionEnabled(SavedCollisionEnabled);
+				if (Capsule->GetCollisionEnabled() != SavedCollisionEnabled) Capsule->SetCollisionEnabled(SavedCollisionEnabled);
 				bSavedCollisionCaptured = false;
 			}
 			else
@@ -684,7 +811,13 @@ void UMW19MantleComponent::FinishMantle()
 		OwnerMovement->SetMovementMode(MOVE_Walking);
 		if (ExitForwardBoostSpeed > 0.f)
 		{
-			OwnerMovement->Velocity = MantleForwardDir * ExitForwardBoostSpeed;
+			// Sin escalón: si la cápsula ya venía más rápido hacia adelante en el último tramo, sigue con esa velocidad.
+			float Speed = ExitForwardBoostSpeed;
+			if (CVarMantleExitCarry.GetValueOnGameThread() != 0 && Drive == EMW19MantleDrive::Full)
+			{
+				Speed = FMath::Clamp(FVector::DotProduct(LastCapsuleVel, MantleForwardDir.GetSafeNormal2D()), ExitForwardBoostSpeed, 600.f);
+			}
+			OwnerMovement->Velocity = MantleForwardDir.GetSafeNormal2D() * Speed;
 		}
 	}
 

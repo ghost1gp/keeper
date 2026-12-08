@@ -47,6 +47,8 @@ static TAutoConsoleVariable<int32> CVarAirSprintCut(TEXT("cg_airSprintCut"), 1,
 // enderezaba 2,3° en ~0,1 s (medido con [RELADS]). Con más tiempo la vuelta es pareja.
 static TAutoConsoleVariable<float> CVarReloadADSBlendOut(TEXT("cg_reloadADSBlendOut"), 0.4f, TEXT("Segundos de la mezcla inercial al terminar la recarga apuntando (0 = la de siempre)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarAirSprintBlend(TEXT("cg_airSprintBlend"), 0.12f, TEXT("Segundos de la mezcla al cortar el sprint en el aire y al retomarlo al aterrizar."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarVMNoInputStart(TEXT("cg_vmNoInputStart"), 1,
+	TEXT("1 = sin input de movimiento la locomoción de los brazos no arranca desde quieto (Idle -> jog/sprint) aunque la velocidad que queda lo pida: al aterrizar quieto después de un salto esprintando (o al terminar un slide sin input) iba directo a idle sin clips de arranque. 0 = por velocidad (antes)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarAirSprintDelay(TEXT("cg_airSprintDelay"), 0.04f, TEXT("Segundos en el aire antes de cortar el sprint (los escalones y bordes chicos no lo cortan)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarVMHoldLocoOnReverse(TEXT("cg_vmHoldLocoOnReverse"), 1,
 	TEXT("1 = al invertir la marcha con la tecla apretada (W<->S, A<->D) el viewmodel sigue en trote/caminar en vez de pasar por Idle. 0 = por velocidad (antes)."), ECVF_Default);
@@ -142,6 +144,14 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 						bSkipLocoTransition = true;
 						PendingInertiaDuration = CVarAirSprintBlend.GetValueOnGameThread();
 					}
+				}
+				// Sprint + salto + soltar las teclas (2026-12-07): en el aire el sprint se corta a Idle y al aterrizar quedan ~400-600
+				// cm/s de inercia que frenan solos. Por velocidad salía Idle -> sprint (clip de arranque) y enseguida otra entrada al
+				// sprint encadenada antes del frenado: el doble arranque. Sin input no se arranca a moverse desde quieto.
+				if (CVarVMNoInputStart.GetValueOnGameThread() != 0 && LogicLocoState == EMW19LocomotionAnimState::Idle
+					&& NewState != EMW19LocomotionAnimState::Idle && Move->GetCurrentAcceleration().IsNearlyZero())
+				{
+					NewState = EMW19LocomotionAnimState::Idle;
 				}
 			}
 

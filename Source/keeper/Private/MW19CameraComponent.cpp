@@ -108,6 +108,8 @@ void UMW19CameraComponent::SetIsAiming(bool bNewIsAiming)
 	bIsAiming = bNewIsAiming;
 }
 
+static TAutoConsoleVariable<int32> CVarHeadBobLegacy(TEXT("cg_headBobLegacy"), 0,
+	TEXT("1 = el head bob viejo de la cámara (seno propio, bEnableHeadBob / WalkBobAmplitude). 0 = solo el sincronizado con los pasos (cg_headBobScale)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarShotShakePitch(TEXT("cg_shotShakePitch"), -1.f, TEXT("Golpe de cámara por tiro hacia arriba (grados aprox. del pico; MW19 ADS ~0,3)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarShotShakeYaw(TEXT("cg_shotShakeYaw"), -1.f, TEXT("Sacudón lateral al azar por tiro (grados aprox. del pico; MW19 ADS ~0,45)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarShotShakeFreq(TEXT("cg_shotShakeFreq"), -1.f, TEXT("Frecuencia (Hz) del resorte del golpe de cámara por tiro."), ECVF_Default);
@@ -219,7 +221,7 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	// ADS la maneja AMW19Character moviendo los brazos, no esta cámara.
 	FVector HipTargetLocation = CameraBaseRelativeLocation;
 
-	if (bEnableHeadBob && Move && Move->IsMovingOnGround() && Speed > 10.f)
+	if (bEnableHeadBob && CVarHeadBobLegacy.GetValueOnGameThread() != 0 && Move && Move->IsMovingOnGround() && Speed > 10.f)
 	{
 		const bool bSprinting = Speed > WalkSpeed * 1.1f;
 		const float BobMultiplier = FMath::Lerp(bSprinting ? SprintBobMultiplier : 1.f, ADSBobMultiplier, ADSAlpha);
@@ -234,7 +236,7 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	// El offset de postura (tag_camera) va aparte del suavizado: se saca antes de interpolar y se vuelve a sumar.
 	const FVector BaseLoc = FMath::VInterpTo(GetRelativeLocation() - AppliedStanceCamLoc, HipTargetLocation, DeltaTime, 8.f);
-	AppliedStanceCamLoc = StanceCamOffset.GetLocation() + MantleViewOffset;
+	AppliedStanceCamLoc = StanceCamOffset.GetLocation() + MantleViewOffset + HeadBobLoc;
 	SetRelativeLocation(BaseLoc + AppliedStanceCamLoc);
 
 	// ---------------- RECOIL SHAKE (Resorte amortiguado: ω=9.0 rad/s, ζ=0.78 en cadera) ----------------
@@ -277,7 +279,7 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			TurnRoll += TurnRollVel * Hs;
 		}
 	}
-	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(FRotator(ShotShakeAngle.Y, ShotShakeAngle.X, ShotShakeRoll + TurnRoll))).Rotator());
+	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(FRotator(ShotShakeAngle.Y + HeadBobRot.Pitch, ShotShakeAngle.X + HeadBobRot.Yaw, ShotShakeRoll + TurnRoll + HeadBobRot.Roll))).Rotator());
 }
 
 void UMW19CameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView)
