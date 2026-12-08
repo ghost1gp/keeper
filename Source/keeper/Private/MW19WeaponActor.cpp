@@ -977,6 +977,32 @@ void AMW19WeaponActor::SetOwnerVisibility(bool bOnlyOwnerSee, bool bOwnerNoSee)
 		Comp->SetOnlyOwnerSee(bOnlyOwnerSee);
 		Comp->SetOwnerNoSee(bOwnerNoSee);
 	}
+	// Cartuchos del cargador (estáticos, aparte de las piezas): se crean copiando la visibilidad del cargador, a veces antes de
+	// esta llamada. Sin esto, en el arma TP el dueño veía las balas flotando junto a las piernas al mirar abajo.
+	for (UStaticMeshComponent* C : RoundComps)
+	{
+		if (!C) continue;
+		C->SetOnlyOwnerSee(bOnlyOwnerSee);
+		C->SetOwnerNoSee(bOwnerNoSee);
+	}
+}
+
+void AMW19WeaponActor::SetHiddenShadow(bool bCastHidden)
+{
+	for (USkeletalMeshComponent* Comp : GetAllMeshComponents())
+	{
+		if (!Comp) continue;
+		Comp->SetCastShadow(true);
+		Comp->bCastHiddenShadow = bCastHidden;
+		Comp->MarkRenderStateDirty();
+	}
+	for (UStaticMeshComponent* C : RoundComps)
+	{
+		if (!C) continue;
+		C->SetCastShadow(true);
+		C->bCastHiddenShadow = bCastHidden;
+		C->MarkRenderStateDirty();
+	}
 }
 
 static TAutoConsoleVariable<int32> CVarForceOptic(TEXT("cg_forceOptic"), 0,
@@ -1067,6 +1093,7 @@ void AMW19WeaponActor::SetVisibleRounds(int32 Rounds)
 			C->FirstPersonPrimitiveType = Mag->FirstPersonPrimitiveType;
 			C->SetOnlyOwnerSee(Mag->bOnlyOwnerSee);
 			C->SetOwnerNoSee(Mag->bOwnerNoSee);
+			C->bCastHiddenShadow = Mag->bCastHiddenShadow;
 			C->SetupAttachment(Mag, Bone);
 			C->RegisterComponent();
 			RoundComps.Add(C);
@@ -1097,7 +1124,9 @@ void AMW19WeaponActor::SetVisibleRounds(int32 Rounds)
 			// Munición = cargador + recámara (30+1): con munición hay una bala en la recámara y el resto en el cargador.
 			const bool bChamberOn = CVarChamberRound.GetValueOnGameThread() != 0;
 			const int32 InMag = (bChamberOn && Rounds > 0) ? Rounds - 1 : Rounds;
-			const bool bVis = Slot == 0 ? (bChamberOn && Rounds > 0) : (Slot > 0 ? (bMag1 && Slot <= InMag) : bMag2);
+			// Con el cargador oculto (cg_drawGun 0, brazos ocultos) tampoco: antes esto los volvía a prender cada cuadro y quedaban
+			// flotando delante de la cámara.
+			const bool bVis = Mag->IsVisible() && (Slot == 0 ? (bChamberOn && Rounds > 0) : (Slot > 0 ? (bMag1 && Slot <= InMag) : bMag2));
 			if (C->IsVisible() != bVis) C->SetVisibility(bVis);
 			if (Slot != 0) (Slot > 0 ? Vis1 : Vis2) += bVis ? 1 : 0;
 		}

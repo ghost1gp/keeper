@@ -690,3 +690,15 @@ izquierda va al cargador; el baseline de `m_dry` ya tenia 4,78. No es el pivote 
   procedural. Va directo a la cámara (sin el suavizado de la postura). `cg_headBobLog 1` = `[HEADBOB]`.
 - El head bob viejo de la cámara (seno propio, `bEnableHeadBob` con `WalkBobAmplitude` 2 cm en el BP) queda apagado:
   `cg_headBobLegacy 1` lo vuelve a prender.
+
+## Ataque del golpe e inspección (2026-12-08)
+
+- `cg_kickAttackMs` (18): los impulsos de velocidad de cada tiro (punch de la mira, giro/posición/roll del viewmodel, muñeca de
+  cadera) entraban enteros en el cuadro del disparo; ahora se reparten con smoothstep en ~2-3 cuadros (`ReleaseKickAttacks`).
+  Mismo total, mismos resortes y tiempos (135 ms, 6,5 / 0,82 sin tocar). `cg_kickOrganic` (0,04): ruido suave por índice de
+  tiro (Perlin, media 1) sobre la amplitud y la duración del ataque: tiros seguidos varían poco entre sí. Medido en ráfaga de
+  cadera: total de kick de la mira 17,02° contra 17,06° antes; la velocidad de la mira en los primeros 20 ms sube en escalones
+  de ~1,2 °/s por 10 ms (antes ~2,5).
+- `cg_inspectPitchOff 1` / `cg_inspectPitchBlend` 0,15 s: durante Inspect se apagan con curva S las correcciones por pitch:
+  hombro / codo / muñeca izquierda (UpdateLeftElbowLag), giro del arma hacia la mira (ApplyPitchAim) y pose del viewmodel por
+  pitch (cg_viewmodelPitch*).

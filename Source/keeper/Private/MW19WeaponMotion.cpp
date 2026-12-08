@@ -692,7 +692,9 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 		{
 			const float ViewPitch = FRotator::NormalizeAxis(GetControlRotation().Pitch);
 			const float StartFrac = ViewPitch > 0.f ? CVarViewmodelPitchUpStart.GetValueOnGameThread() : CVarViewmodelPitchDownStart.GetValueOnGameThread();
-			const float W = FMath::SmoothStep(StartFrac, 1.f, FMath::Clamp(FMath::Abs(ViewPitch) / 90.f, 0.f, 1.f)) * HipW; // arriba casi no cambia hasta ~30°; abajo arranca antes (a -30 ya se adelanta)
+			const UMW19WeaponAnimInstance* PitchAI = GetArmsAnimInstance();
+			const float W = FMath::SmoothStep(StartFrac, 1.f, FMath::Clamp(FMath::Abs(ViewPitch) / 90.f, 0.f, 1.f)) * HipW
+				* (PitchAI ? 1.f - PitchAI->GetInspectPitchOff() : 1.f); // inspección: sin pose por pitch // arriba casi no cambia hasta ~30°; abajo arranca antes (a -30 ya se adelanta)
 			const bool bUp = ViewPitch > 0.f;
 			const FVector POff = ParseVec3((bUp ? CVarViewmodelPitchUpOffset : CVarViewmodelPitchDownOffset).GetValueOnGameThread());
 			const FVector PRot = ParseVec3((bUp ? CVarViewmodelPitchUpRot : CVarViewmodelPitchDownRot).GetValueOnGameThread());

@@ -1,12 +1,14 @@
 // MW19Character.cpp
 #include "MW19Character.h"
 #include "UnrealClient.h"
+#include "Misc/ScopeExit.h"
 #include "GameFramework/WorldSettings.h"
 #include "AssetRegistry/IAssetRegistry.h"
 #include "WorldPartition/WorldPartition.h"
 #include "AssetRegistry/AssetData.h"
 #include "keeper.h"
 #include "MW19MovementComponent.h"
+#include "MW19AudioComponent.h"
 #include "MW19CameraComponent.h"
 #include "MW19WeaponComponent.h"
 #include "MW19WeaponActor.h"
@@ -75,6 +77,12 @@ static TAutoConsoleVariable<float> CVarSlidePitchCenterTime(TEXT("cg_slidePitchC
 	TEXT("Segundos del comienzo del slide en que el pitch de la cámara se lleva suave al horizonte (0 = apagado). El mouse sigue sumando encima."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlidePitchCenterMin(TEXT("cg_slidePitchCenterMin"), 5.f,
 	TEXT("Grados de inclinación (arriba o abajo) a partir de los que el slide centra el pitch."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarKickAttackMs(TEXT("cg_kickAttackMs"), 18.f,
+	TEXT("Ataque del golpe de cada tiro (ms): los impulsos de velocidad de la mira y del viewmodel entran con curva S en este tiempo (~2-3 cuadros) en vez de enteros en el cuadro del disparo. Mismo total. 0 = antes."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarKickOrganic(TEXT("cg_kickOrganic"), 0.04f,
+	TEXT("Variación orgánica del golpe entre tiros consecutivos: amplitud (fracción) de un ruido suave (no al azar puro) sobre el golpe y su duración de ataque. Media 1. 0 = apagado."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSlidePitchCenterMinTrigger(TEXT("cg_slidePitchCenterMinTrigger"), -28.f,
+	TEXT("El centrado del slide solo se activa si al empezar el slide el pitch está por debajo de este valor (grados, negativo = abajo). Mirando al frente o un poco abajo el pitch no se toca. 90 = siempre (antes)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlidePitchCenterTarget(TEXT("cg_slidePitchCenterTarget"), -8.f,
 	TEXT("Pitch fijo al que lleva el centrado del slide con cg_slidePitchCenterMode 0 (0 = horizonte)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarSlidePitchCenterMode(TEXT("cg_slidePitchCenterMode"), 1,
@@ -281,6 +289,7 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	// Cuerpo en primera persona (ver el header): solo lo ve el dueño, sin sombra ni colisión. Arranca apagado; UpdateFPBody lo
 	// prende cuando el personaje es local.
 	MantleComponent = CreateDefaultSubobject<UMW19MantleComponent>(TEXT("MantleComponent"));
+	AudioComponent = CreateDefaultSubobject<UMW19AudioComponent>(TEXT("AudioComponent"));
 	FPBodyMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("FPBodyMesh"));
 	FPBodyMesh->SetupAttachment(GetMesh());
 	FPBodyMesh->SetOnlyOwnerSee(true);
@@ -411,6 +420,7 @@ void AMW19Character::BeginPlay()
 {
 	Super::BeginPlay();
 	if (MantleComponent) MantleComponent->OnMantleEnded.AddUniqueDynamic(this, &AMW19Character::HandleMantleEnded);
+	if (MantleComponent) MantleComponent->OnMantleStarted.AddUniqueDynamic(this, &AMW19Character::HandleMantleStartedAudio);
 	if (HasAuthority())
 	{
 		Health = MaxHealth;
@@ -652,8 +662,25 @@ static TAutoConsoleVariable<int32> CVarGripLog(TEXT("cg_gripLog"), 0, TEXT("Prue
 
 static void MaybeLogHeadAlive(AMW19Character* C, float Dt);
 
+void AMW19Character::ReleaseKickAttacks(float DeltaTime)
+{
+	for (int32 i = KickAttacks.Num() - 1; i >= 0; --i)
+	{
+		FKickAttack& K = KickAttacks[i];
+		K.T += DeltaTime;
+		// Curva S (smoothstep) del impulso acumulado: arranca y termina redondeado.
+		const float A = FMath::Clamp(K.T / FMath::Max(K.Len, 0.001f), 0.f, 1.f);
+		const float Cur = A * A * (3.f - 2.f * A);
+		const float F = Cur - K.Done;
+		K.Done = Cur;
+		AimKickVelocity += K.Aim * F; GunKickVel += K.Gun * F; VmKickPosVel += K.Pos * F; HipWristVel += K.Wrist * F; VmKickRollVel += K.Roll * F;
+		if (A >= 1.f) KickAttacks.RemoveAtSwap(i);
+	}
+}
+
 void AMW19Character::Tick(float DeltaTime)
 {
+	ReleaseKickAttacks(DeltaTime);
 	MaybeLogHeadAlive(this, DeltaTime);
 	if (CVarGripLog.GetValueOnGameThread() != 0 && CurrentWeapon && CurrentWeapon->ReceiverMeshComp && FirstPersonArmsMesh
 		&& FirstPersonArmsMesh->GetBoneIndex(TEXT("j_gun")) != INDEX_NONE && CurrentWeapon->ReceiverMeshComp->GetBoneIndex(CurrentWeapon->GripAlignBoneName) != INDEX_NONE)
@@ -1968,6 +1995,15 @@ void AMW19Character::Server_StartMantle_Implementation(FMantleDetectionResult De
 	}
 }
 
+void AMW19Character::HandleMantleStartedAudio(EMW19MantleTier Tier, bool bIsVault)
+{
+	if (!AudioComponent) return;
+	int32 AudioTier = 1;
+	if (Tier == EMW19MantleTier::Medium_48) AudioTier = 2;
+	else if (Tier == EMW19MantleTier::High_64 || Tier == EMW19MantleTier::Extreme_72) AudioTier = 3;
+	AudioComponent->PlayMantleAudio(AudioTier);
+}
+
 void AMW19Character::HandleMantleEnded(EMW19MantleTier Tier)
 {
 	MantleFlyGuard = 2.f;
@@ -2292,6 +2328,36 @@ void AMW19Character::Input_Fire()
 			Omega = (FeelOv(CVarKickSpring, CurrentFeel.AimKickSpring) * KickOmegaScale) / SmoothingSec;
 		}
 		const float Punch = FMath::Clamp(FeelOv(CVarKickPunch, CurrentFeel.AimKickPunch), 0.f, 1.f);
+		// Impulsos de velocidad de este tiro: se toman, se deshacen y van a la cola del ataque (ReleaseKickAttacks).
+		const FVector2D Aim0 = AimKickVelocity, Gun0 = GunKickVel;
+		const FVector Pos0 = VmKickPosVel, Wrist0 = HipWristVel;
+		const float Roll0 = VmKickRollVel;
+		ON_SCOPE_EXIT
+		{
+			const float AttackSec = CVarKickAttackMs.GetValueOnGameThread() / 1000.f;
+			const float Org = FMath::Clamp(CVarKickOrganic.GetValueOnGameThread(), 0.f, 0.2f);
+			// Ruido suave por índice de tiro: tiros seguidos varían poco entre sí (orgánico), media 1.
+			if (FMath::IsNearlyZero(KickOrganicSeed)) KickOrganicSeed = FMath::FRandRange(1.f, 100.f);
+			const float N1 = FMath::PerlinNoise1D(KickOrganicSeed + KickOrganicShot * 0.37f);
+			const float N2 = FMath::PerlinNoise1D(KickOrganicSeed * 1.7f + 31.f + KickOrganicShot * 0.29f);
+			++KickOrganicShot;
+			const float Amp = 1.f + Org * N1 * 2.f;
+			if (AttackSec > KINDA_SMALL_NUMBER)
+			{
+				FKickAttack K;
+				K.Aim = (AimKickVelocity - Aim0) * Amp; K.Gun = (GunKickVel - Gun0) * Amp;
+				K.Pos = (VmKickPosVel - Pos0) * Amp; K.Wrist = (HipWristVel - Wrist0) * Amp; K.Roll = (VmKickRollVel - Roll0) * Amp;
+				K.Len = AttackSec * (1.f + Org * N2 * 4.f);
+				AimKickVelocity = Aim0; GunKickVel = Gun0; VmKickPosVel = Pos0; HipWristVel = Wrist0; VmKickRollVel = Roll0;
+				KickAttacks.Add(K);
+			}
+			else if (Org > 0.f)
+			{
+				AimKickVelocity = Aim0 + (AimKickVelocity - Aim0) * Amp; GunKickVel = Gun0 + (GunKickVel - Gun0) * Amp;
+				VmKickPosVel = Pos0 + (VmKickPosVel - Pos0) * Amp; HipWristVel = Wrist0 + (HipWristVel - Wrist0) * Amp;
+				VmKickRollVel = Roll0 + (VmKickRollVel - Roll0) * Amp;
+			}
+		};
 		const FVector2D ShotJittered(
 			ShotRecoil.X * FMath::FRandRange(0.92f, 1.08f),
 			ShotRecoil.Y * FMath::FRandRange(0.92f, 1.08f));
@@ -2300,10 +2366,10 @@ void AMW19Character::Input_Fire()
 		{
 			AimKickVelocity += ShotJittered * (Punch * Omega);
 		}
+		AddGunKickImpulse(); // dentro del bloque: sus impulsos también pasan por el ataque
 	}
 	FireLogTime = 0.f;
 	++FireLogShots;
-	AddGunKickImpulse();
 	if (CVarFireLog.GetValueOnGameThread() != 0)
 	{
 		UE_LOG(LogKeeper, Display, TEXT("[FIRELOG] SHOT %d t=%.4f recoil p=%.3f y=%.3f ammo=%d"), FireLogShots, GetWorld()->GetTimeSeconds(), ShotRecoil.Y, ShotRecoil.X, WeaponComponent->GetAmmoInMagazine());
@@ -2636,7 +2702,12 @@ bool AMW19Character::IsTracerRound() const
 
 void AMW19Character::OnBulletImpact(const FHitResult& Hit)
 {
-	MW19Effects::SpawnImpactFX(GetWorld(), Hit, (Hit.TraceEnd - Hit.TraceStart).GetSafeNormal());
+	// El sonido lo pone UMW19AudioComponent (3D logarítmico, LPF por distancia y retardo por velocidad del sonido).
+	MW19Effects::SpawnImpactFX(GetWorld(), Hit, (Hit.TraceEnd - Hit.TraceStart).GetSafeNormal(), !AudioComponent);
+	if (AudioComponent)
+	{
+		AudioComponent->PlayBulletImpactAtLocation(Hit, Hit.TraceStart);
+	}
 }
 
 FVector AMW19Character::ViewmodelToVisualWorld(const FVector& WorldPos) const
@@ -2744,6 +2815,11 @@ bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 			return true;
 		}
 		B.Traveled += FVector::Dist(B.Pos, NewPos);
+		// Crack supersónico / whiz-by si la bala pasa cerca del oyente (no suena en los primeros metros del propio disparo).
+		if (AudioComponent && B.Vel.SizeSquared() > FMath::Square(30000.f))
+		{
+			AudioComponent->CheckAndPlayBulletWhizBy(B.Pos, NewPos);
+		}
 		B.Pos = NewPos;
 		B.Age += H;
 		if (B.Traveled >= MaxFireRange || B.Age >= CVarBulletLifetime.GetValueOnGameThread())
@@ -3387,8 +3463,10 @@ void AMW19Character::ApplyPitchAim(FTransform& InOutArmsRel, float ADSAlpha)
 	const float ViewPitch = FRotator::NormalizeAxis(GetControlRotation().Pitch);
 	const float Strength = FMath::Clamp(CVarViewmodelPitchAim.GetValueOnGameThread(), 0.f, 1.f)
 		* (ViewPitch > 0.f ? CVarViewmodelPitchAimUp.GetValueOnGameThread() : 1.f);
+	const UMW19WeaponAnimInstance* PitchAI = GetArmsAnimInstance();
 	const float W = Strength * FMath::SmoothStep(0.35f, 1.f, FMath::Clamp(FMath::Abs(ViewPitch) / 90.f, 0.f, 1.f))
-		* (1.f - FMath::SmoothStep(0.f, 1.f, ADSAlpha));
+		* (1.f - FMath::SmoothStep(0.f, 1.f, ADSAlpha))
+		* (PitchAI ? 1.f - PitchAI->GetInspectPitchOff() : 1.f); // inspección: sin giro hacia la mira (cg_inspectPitchOff)
 	if (W <= KINDA_SMALL_NUMBER || !FirstPersonArmsMesh)
 	{
 		return;
@@ -3723,6 +3801,10 @@ void AMW19Character::UpdateThirdPersonWeapon()
 		ThirdPersonWeapon->InitializeWorldModel(Weapon);
 		ThirdPersonWeapon->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, Socket);
 		ThirdPersonWeapon->SetOwnerVisibility(false, true);
+		// Sombra del arma TP (2026-12-08): oculta para el dueño, pero con sombra (bCastHiddenShadow) como el cuerpo, así la
+		// sombra del jugador en el piso tiene el arma en las manos. Va con la del cuerpo (cg_ownerBodyShadow).
+		const bool bShadow = !Body || Body->bCastHiddenShadow || !IsLocallyControlled();
+		ThirdPersonWeapon->SetHiddenShadow(bShadow);
 	}
 }
 
@@ -5571,6 +5653,8 @@ static TAutoConsoleVariable<float> CVarSlideFPBodyForward(TEXT("cg_slideFPBodyFo
 static TAutoConsoleVariable<float> CVarSlideFPBodyYaw(TEXT("cg_slideFPBodyYaw"), -24.f,
 	TEXT("Grados que gira la malla del cuerpo en primera persona durante el slide (negativo = a la izquierda): la pierna estirada entra en diagonal por abajo a la izquierda, al costado del arma del gesto de slide."), ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarFPBodySelfShadow(TEXT("cg_fpBodySelfShadow"), 1,
+	TEXT("1 = el cuerpo FP no recibe la sombra del propio cuerpo TP oculto (torso, brazos, arma): va en el canal de luz 1, iluminado por una copia del sol sin sombras, y la sombra del mundo sobre las piernas sale de rayos hacia el sol. La sombra del jugador en el piso no cambia. 0 = antes."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHeadShadowSlide(TEXT("cg_headShadowSlide"), 8.f,
 	TEXT("cm de margen con que la cabeza del dueño (oculta, con sombra) se corre sobre la línea del sol hasta quedar del otro lado de la cámara: su sombra en el piso no cambia y deja de caer sobre el viewmodel. 0 = apagado."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlideArchRelease(TEXT("cg_slideArchRelease"), 0.25f, TEXT("Segundos en que se suelta el arco del slide una vez que la cápsula terminó de estirarse (cg_slideArchSync 1)."), ECVF_Default);
@@ -5637,6 +5721,84 @@ void AMW19Character::UpdateProneViewPitch(float DeltaTime)
 
 static TAutoConsoleVariable<int32> CVarMantleFPBody(TEXT("cg_mantleFPBody"), 0,
 	TEXT("Cuerpo en primera persona durante el mantle: 0 = oculto (el clip sube las rodillas y el torso al borde, delante de la cámara; la sombra la da la malla entera); 1 = visible."), ECVF_Default);
+
+// Sombra propia sobre el cuerpo FP (2026-12-08). El renderer de escritorio no tiene "no recibir sombras" por malla y los canales
+// de luz solo filtran quién PROYECTA sombra de cada luz. FPBody pasa al canal 1 (el sol del mapa, canal 0, no lo ilumina) y lo
+// ilumina una copia del sol en el canal 1 sin sombras: el torso, los brazos y el arma TP ocultos (que siguen proyectando la sombra
+// del jugador en el piso con el sol de verdad) ya no le caen encima. Lo que sí debe darle sombra (paredes, techos, otros jugadores)
+// sale de 4 rayos hacia el sol desde la cadera, las rodillas y los pies, ignorando al propio personaje: la copia se apaga en
+// proporción. Las luces locales del canal 0 (puntuales, focos) dejan de iluminar las piernas FP.
+void AMW19Character::UpdateFPBodySun(bool bVisible)
+{
+	const bool bWant = bVisible && CVarFPBodySelfShadow.GetValueOnGameThread() != 0 && IsLocallyControlled() && FPBodyMesh;
+	if (FPBodyMesh)
+	{
+		const bool bCh1 = FPBodyMesh->LightingChannels.bChannel1 && !FPBodyMesh->LightingChannels.bChannel0;
+		if (bWant != bCh1) FPBodyMesh->SetLightingChannels(!bWant, bWant, false);
+	}
+	if (!bWant)
+	{
+		if (FPBodySun && FPBodySun->IsVisible()) FPBodySun->SetVisibility(false);
+		return;
+	}
+	if (!CachedSun.IsValid())
+	{
+		for (TActorIterator<ADirectionalLight> It(GetWorld()); It; ++It) { if (It->GetComponent() && It->GetComponent()->CastShadows) { CachedSun = It->GetComponent(); break; } }
+	}
+	const UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(CachedSun.Get());
+	if (!Sun)
+	{
+		// Sin sol: FPBody vuelve al canal 0 (si no, quedaría sin luz directa).
+		FPBodyMesh->SetLightingChannels(true, false, false);
+		if (FPBodySun) FPBodySun->SetVisibility(false);
+		return;
+	}
+	if (!FPBodySun)
+	{
+		FPBodySun = NewObject<UDirectionalLightComponent>(this, TEXT("FPBodySun"));
+		FPBodySun->SetMobility(EComponentMobility::Movable);
+		FPBodySun->SetUsingAbsoluteLocation(true);
+		FPBodySun->SetUsingAbsoluteRotation(true);
+		FPBodySun->SetCastShadows(false);
+		FPBodySun->SetLightingChannels(false, true, false);
+		FPBodySun->SetAtmosphereSunLight(false);
+		FPBodySun->SetVolumetricScatteringIntensity(0.f);
+		FPBodySun->SetIndirectLightingIntensity(0.f);
+		FPBodySun->SetAffectTranslucentLighting(false);
+		FPBodySun->bAffectsWorld = true;
+		FPBodySun->RegisterComponent();
+	}
+	// Sombra del mundo: rayos hacia el sol (ignorando al personaje y sus armas).
+	const FVector ToSun = -Sun->GetForwardVector();
+	float Lit = 1.f;
+	if (Sun->CastShadows && Sun->IsVisible())
+	{
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(FPBodySun), false, this);
+		if (ThirdPersonWeapon) Params.AddIgnoredActor(ThirdPersonWeapon);
+		if (CurrentWeapon) Params.AddIgnoredActor(CurrentWeapon);
+		static const TCHAR* Bones[4] = { TEXT("j_mainroot"), TEXT("j_knee_le"), TEXT("j_knee_ri"), TEXT("j_ball_le") };
+		int32 N = 0, Open = 0;
+		for (const TCHAR* B : Bones)
+		{
+			if (FPBodyMesh->GetBoneIndex(B) == INDEX_NONE) continue;
+			const FVector P = FPBodyMesh->GetBoneLocation(B) + ToSun * 5.f;
+			++N;
+			if (!GetWorld()->LineTraceTestByChannel(P, P + ToSun * 5000.f, ECC_Visibility, Params)) ++Open;
+		}
+		Lit = N > 0 ? float(Open) / N : 1.f;
+	}
+	FPBodySunLit = FMath::FInterpTo(FPBodySunLit, Lit, GetWorld()->GetDeltaSeconds(), 15.f);
+	// Copia del sol (puede cambiar en juego: hora del día, scripts).
+	FPBodySun->SetWorldRotation(Sun->GetComponentRotation());
+	FPBodySun->SetIntensity(Sun->Intensity * FPBodySunLit);
+	FPBodySun->SetLightColor(Sun->GetLightColor(), false);
+	FPBodySun->SetTemperature(Sun->Temperature);
+	FPBodySun->SetUseTemperature(Sun->bUseTemperature);
+	FPBodySun->SetSpecularScale(Sun->SpecularScale);
+	FPBodySun->SetLightSourceAngle(Sun->LightSourceAngle);
+	const bool bOn = Sun->IsVisible() && FPBodySunLit > 0.001f;
+	if (FPBodySun->IsVisible() != bOn) FPBodySun->SetVisibility(bOn);
+}
 
 // Cuerpo a tierra el torso queda horizontal debajo de la cámara: el arco lo metería en cuadro y las piernas quedan detrás (no
 // se ven), así que la malla de primera persona se apaga (también mientras la cápsula baja o sube de cuerpo a tierra).
@@ -5731,6 +5893,7 @@ void AMW19Character::UpdateFPBody()
 		const FRotator Rot(0.f, CVarSlideFPBodyYaw.GetValueOnGameThread() * FPBodySlideAlpha, 0.f);
 		if (!FPBodyMesh->GetRelativeRotation().Equals(Rot, 0.01f)) FPBodyMesh->SetRelativeRotation(Rot);
 	}
+	UpdateFPBodySun(bFPBodyLinked && FPBodyMesh->IsVisible());
 	if (bGDebugCamFollow && IsLocallyControlled()) PlaceDebugCam(this);
 	// Sombra de la cabeza sobre el VM (2026-12-07). Con FirstPersonScale 0,1 el renderer dibuja el VM comprimido a pocos cm de la
 	// cámara, y la sombra se lee ahí: adentro de la cabeza TP (oculta al dueño pero con sombra). Medido con cg_debugFPCam: los
@@ -6173,7 +6336,14 @@ void AMW19Character::TickSlidePitchCenter(float DeltaTime, bool bSliding, bool b
 					StandEye, CrouchEye, CamAboveCenter, RefZ, Dist, Target, Pitch);
 			}
 		}
-		SlidePitchCenterTotal = (Dur > 0.f && FMath::Abs(Pitch - Target) >= CVarSlidePitchCenterMin.GetValueOnGameThread()) ? Target - Pitch : 0.f;
+		// 2026-12-08: solo mirando muy abajo (cg_slidePitchCenterMinTrigger, -28°); si no, el pitch queda como estaba.
+		const bool bTrigger = Pitch < CVarSlidePitchCenterMinTrigger.GetValueOnGameThread();
+		SlidePitchCenterTotal = (bTrigger && Dur > 0.f && FMath::Abs(Pitch - Target) >= CVarSlidePitchCenterMin.GetValueOnGameThread()) ? Target - Pitch : 0.f;
+		if (CVarSlidePitchLog.GetValueOnGameThread() != 0)
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[SLIDEPITCH] pitch inicial %.2f° umbral %.1f° -> %s"), Pitch, CVarSlidePitchCenterMinTrigger.GetValueOnGameThread(),
+				SlidePitchCenterTotal != 0.f ? TEXT("centra") : TEXT("no toca el pitch"));
+		}
 		SlidePitchCenterT = 0.f;
 		SlidePitchCenterDone = 0.f;
 	}

@@ -12,6 +12,7 @@
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
+class UMW19AudioComponent;
 
 // Inicio de un mantle que el servidor replica a los demás (COND_SkipOwner): +1 por mantle, tier y si pasa por encima.
 USTRUCT()
@@ -393,6 +394,10 @@ protected:
 	void Server_SetTPAnimState(FMW19TPAnimState NewState);
 	void UpdateTPAnimState(float DeltaTime);
 
+	// Audio de movimiento (pasos por superficie, salto, aterrizaje, slide, postura, mantle) y balística (impactos, whizby).
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Audio", meta = (AllowPrivateAccess = "true"))
+	TObjectPtr<UMW19AudioComponent> AudioComponent;
+
 	// ---------------- Mantle (UMW19MantleComponent) ----------------
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Mantle", meta = (AllowPrivateAccess = "true"))
 	TObjectPtr<UMW19MantleComponent> MantleComponent;
@@ -409,6 +414,9 @@ protected:
 	void Server_EndMantle();
 	UFUNCTION()
 	void HandleMantleEnded(EMW19MantleTier Tier);
+	// Audio de trepado por tier (también en los remotos: StartMantleVisual dispara el mismo delegado).
+	UFUNCTION()
+	void HandleMantleStartedAudio(EMW19MantleTier Tier, bool bIsVault);
 	// Después de un mantle: movimientos atrasados del cliente (o una corrección) podían dejar el modo de vuelo puesto.
 	float MantleFlyGuard = 0.f;
 	// Servidor de un cliente remoto: durante el mantle (y un poco después) acepta la posición del cliente.
@@ -708,6 +716,18 @@ private:
 	FVector2D PendingAimAttack = FVector2D::ZeroVector; // filtro de 2do orden (ataque en S de 35-45 ms)
 	FVector2D AimAttackVelocity = FVector2D::ZeroVector;
 	float KickOmegaScale = 1.f; // variación por tiro del ritmo de subida
+	// Ataque del golpe de cada tiro (cg_kickAttackMs): los impulsos de velocidad del tiro (mira y viewmodel) no entran enteros en
+	// el cuadro del disparo sino repartidos con curva S en ~2-3 cuadros. Mismo total: no cambia stats ni tiempos de vuelta.
+	struct FKickAttack
+	{
+		FVector2D Aim = FVector2D::ZeroVector, Gun = FVector2D::ZeroVector;
+		FVector Pos = FVector::ZeroVector, Wrist = FVector::ZeroVector;
+		float Roll = 0.f, Len = 0.018f, T = 0.f, Done = 0.f;
+	};
+	TArray<FKickAttack> KickAttacks;
+	int32 KickOrganicShot = 0;      // índice para la variación orgánica (ruido suave entre tiros)
+	float KickOrganicSeed = 0.f;
+	void ReleaseKickAttacks(float DeltaTime);
 	// Kick de cada tiro repartido en el tiempo hasta el tiro siguiente (estilo procedural): en fuego sostenido los
 	// tramos se solapan y la mira sube de forma continua en vez de a escalones. Total y patrón por bala = los de IW.
 	struct FShotKick { FVector2D Total; FVector2D Applied; float Elapsed; float Duration; float Punch; };
@@ -1010,6 +1030,13 @@ private:
 	// Corrimiento de la cabeza del dueño sobre la línea del sol (cg_headShadowSlide), en espacio de la malla.
 	FVector HeadShadowOffset = FVector::ZeroVector;
 	TWeakObjectPtr<class ULightComponent> CachedSun;
+	// Sol espejo del cuerpo FP (cg_fpBodySelfShadow): FPBody va en el canal de luz 1 y solo lo ilumina esta copia del sol, sin
+	// sombras; así la sombra del cuerpo TP oculto (torso, brazos, arma) no le cae encima. La sombra del mundo se aproxima con
+	// rayos hacia el sol desde la cadera, rodillas y pies (FPBodySunLit).
+	UPROPERTY(Transient)
+	TObjectPtr<class UDirectionalLightComponent> FPBodySun;
+	float FPBodySunLit = 1.f;
+	void UpdateFPBodySun(bool bVisible);
 	// Topes de pitch de la cámara cuerpo a tierra (0-1 hacia cg_pronePitchMin/Max) y los del PlayerCameraManager de pie.
 	float PronePitchAlpha = 0.f;
 	// Tope de pitch del slide (cg_slidePitchMin): piso con trinquete (arranca en el pitch al empezar y solo sube, hasta el tope)

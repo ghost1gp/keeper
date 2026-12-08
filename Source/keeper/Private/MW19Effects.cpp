@@ -160,7 +160,7 @@ void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, cons
 	}
 }
 
-void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVector& BulletDir)
+void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVector& BulletDir, bool bPlaySound)
 {
 	if (!World || CVarImpactFX.GetValueOnGameThread() == 0)
 	{
@@ -189,7 +189,7 @@ void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVec
 	case EMW19Surface::Cloth:     Snd = TEXT("blt_imp_canvas_near"); break;
 	default: break;
 	}
-	if (S != EMW19Surface::Flesh)
+	if (S != EMW19Surface::Flesh && bPlaySound)
 	{
 		if (USoundBase* Sound = RandomSound(TEXT("/Game/_main/audio/impacts/"), Snd, 8))
 		{

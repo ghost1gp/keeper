@@ -27,5 +27,5 @@ namespace MW19Effects
 	void SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, const FVector& Forward, bool bADS, int32 ShotIndexInBurst);
 
 	// Polvo / chispas según la superficie + sonido de impacto.
-	void SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVector& BulletDir);
+	void SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVector& BulletDir, bool bPlaySound = true);
 }

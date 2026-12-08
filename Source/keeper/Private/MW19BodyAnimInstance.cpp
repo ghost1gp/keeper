@@ -114,8 +114,8 @@ static TAutoConsoleVariable<int32> CVarTPDirLog(TEXT("cg_tpDirLog"), 0,
 	TEXT("Pruebas: [TPDIR] cada cuadro con velocidad, input, dirección usada y velocidad suavizada del cuerpo."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPVMLog(TEXT("cg_tpVMLog"), 0, TEXT("Pruebas: [TPVM] cada 0,1 s (clip, error de las muñecas, mano izquierda contra el guardamanos, cañón contra la mira)."), ECVF_Default);
 
-static TAutoConsoleVariable<float> CVarFPBodyPitchOffset(TEXT("cg_fpBodyPitchOffset"), 0.f,
-	TEXT("Cuerpo en primera persona: grados que se inclinan las piernas hacia atrás desde la cadera (los pies siguen apoyados en el piso). 2026-12-07: 0 (antes 10): con 10 las punteras quedaban 14 cm detrás de las del cuerpo TP y no caían sobre su sombra; la cámara ya va 12 cm adelante."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFPBodyPitchOffset(TEXT("cg_fpBodyPitchOffset"), 5.f,
+	TEXT("Cuerpo en primera persona: grados que se inclinan las piernas hacia atrás desde la cadera (los pies siguen apoyados en el piso). 2026-12-07: 0 (antes 10): con 10 las punteras quedaban 14 cm detrás de las del cuerpo TP y no caían sobre su sombra; la cámara ya va 12 cm adelante. 2026-12-08: 5 (Ghost: al mirar abajo las piernas se veían pegadas a la cámara); las punteras quedan ~8 cm detrás de las del TP."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPMantleBlendIn(TEXT("cg_tpMantleBlendIn"), 0.12f,
 	TEXT("Mantle TP: segundos de entrada del clip de cuerpo (curva en S; antes 0,08 lineal)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPMantleBlendOut(TEXT("cg_tpMantleBlendOut"), 0.22f,

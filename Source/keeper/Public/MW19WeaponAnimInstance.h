@@ -92,6 +92,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "MW19|Anim", meta = (BlueprintThreadSafe))
 	UWeaponAnimSet* GetAnimSet() const { return CurrentAnimSet; }
 	float GetActionWeightValue() const { return ActionWeight; }
+	// 0-1: cuánto está la inspección a la vista (curva S, cg_inspectPitchBlend s de entrada y salida). Las correcciones de
+	// brazos/muñecas por el pitch de la cámara se multiplican por (1 - esto): la inspección se ve igual mires donde mires.
+	float GetInspectPitchOff() const { return FMath::SmoothStep(0.f, 1.f, InspectPitchOffLinear); }
 
 	// ---------------- ACCESORES SEGUROS PARA LOCOMOCIÓN (evitan "Accessed None") ----------------
 	// Usá ESTAS funciones en el grafo (no "Get CurrentAnimSet -> Target: Idle" a mano) — ya
@@ -625,6 +628,7 @@ private:
 	void TryPlayLocomotionTransition(EMW19LocomotionAnimState From, EMW19LocomotionAnimState To);
 	float ActionBlendDuration = 0.15f;
 	float HandIKLinear = 1.f;
+	float InspectPitchOffLinear = 0.f;
 	float ActionWeight = 0.f;
 	float LocomotionStateTime = 0.f;
 	float AirTime = 0.f;

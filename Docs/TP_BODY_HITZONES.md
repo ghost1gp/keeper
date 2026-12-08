@@ -289,3 +289,23 @@ avisa si no). Medido vivo, muerte y ragdoll con física: 0,00 cm / 0,00°.
   `FallingLateralFriction` en 0). Medido saltando a los 0,25 s del slide: antes 786 u/s todo el vuelo y 5,3 m; ahora
   715 -> 542 -> 479 -> 450 y 3,5 m. `cg_slideJumpScale 1` + `cg_slideJumpAirBraking 0` = antes. En red el aviso de salto
   desde slide no viaja en el movimiento guardado: puede haber correcciones chicas en ese salto.
+
+## 2026-12-08 (2): sombra propia sobre el cuerpo FP, arma TP con sombra, piernas FP, centrado del slide
+
+- **Sombra del cuerpo TP sobre FPBody** (`cg_fpBodySelfShadow 1`, `AMW19Character::UpdateFPBodySun`): el renderer de escritorio
+  no tiene "no recibir sombras" por malla y los canales de luz solo filtran quién proyecta sombra. FPBody va al canal de luz 1
+  y lo ilumina una copia del sol (canal 1, sin sombras, sin atmósfera, sin luz indirecta ni volumétrica) que copia cada cuadro
+  rotación, intensidad, color y temperatura del sol del mapa. La sombra del mundo sobre las piernas sale de 4 rayos hacia el
+  sol (cadera, rodillas, pie) que ignoran al personaje y sus armas: la copia se apaga en proporción (suavizado). La sombra del
+  jugador en el piso la sigue haciendo el cuerpo TP oculto con el sol de verdad. Limitaciones: la sombra del mundo sobre las
+  piernas es todo o nada por zona (sin bordes nítidos) y las luces locales del canal 0 no iluminan las piernas FP.
+- **Arma TP con sombra** (`UpdateThirdPersonWeapon`): todas las mallas del arma en tercera persona con `CastShadow` y
+  `bCastHiddenShadow` (sigue a la sombra del cuerpo, `cg_ownerBodyShadow`).
+- **Piernas FP**: `cg_fpBodyPitchOffset` 0 -> 5°: las piernas se inclinan hacia atrás desde la cadera (pies apoyados, ~8 cm
+  detrás de la sombra). No se bajó la malla en Z: los pies se meterían en el piso.
+- **Centrado del slide solo mirando muy abajo** (`cg_slidePitchCenterMinTrigger` -28°): medido, entrando a -16° el pitch queda
+  en -16,1° todo el slide; entrando a -47° centra a +1,9°. `cg_slidePitchLog 1` dice si centra o no. 90 = siempre (antes).
+- **Balas doradas junto a las piernas** (mirando abajo): eran las balas del cargador del arma **FP**, que `SetVisibleRounds`
+  volvía a mostrar cada frame aunque el cargador estuviera oculto (se veían con `cg_drawGun 0`). Ahora solo se muestran si
+  `Mag->IsVisible()`. Además las balas del arma TP siguen `SetOwnerVisibility` (OwnerNoSee para el dueño) y copian
+  `bCastHiddenShadow` del cargador.

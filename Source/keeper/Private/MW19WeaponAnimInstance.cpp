@@ -326,6 +326,17 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		? FMath::FInterpConstantTo(HandIKLinear, TargetIKAlpha, DeltaSeconds, 1.f / HandIKBlendTime)
 		: TargetIKAlpha;
 	HandIKAlpha = FMath::SmoothStep(0.f, 1.f, HandIKLinear);
+	{
+		// Inspección: las correcciones por pitch (hombro/codo/muñeca izquierda, giro del arma hacia la mira, pose del viewmodel
+		// por pitch) se apagan con entrada y salida suaves.
+		static IConsoleVariable* CVarInspectPitchBlend = IConsoleManager::Get().RegisterConsoleVariable(TEXT("cg_inspectPitchBlend"), 0.15f,
+			TEXT("Segundos de entrada/salida con que se apagan durante la inspección las correcciones de brazos y muñecas por el pitch de la cámara. 0 = al instante; cg_inspectPitchOff 0 = no se apagan (antes)."), ECVF_Default);
+		static IConsoleVariable* CVarInspectPitchOffOn = IConsoleManager::Get().RegisterConsoleVariable(TEXT("cg_inspectPitchOff"), 1,
+			TEXT("1 = durante Inspect no se aplican las correcciones de brazos/muñecas por el pitch de la cámara."), ECVF_Default);
+		const bool bInspect = CVarInspectPitchOffOn->GetInt() != 0 && CurrentAction == EMW19WeaponAction::Inspect && IsActionRunning();
+		const float Bt = CVarInspectPitchBlend->GetFloat();
+		InspectPitchOffLinear = Bt > KINDA_SMALL_NUMBER ? FMath::FInterpConstantTo(InspectPitchOffLinear, bInspect ? 1.f : 0.f, DeltaSeconds, 1.f / Bt) : (bInspect ? 1.f : 0.f);
+	}
 
 	// Mano pegada al arma: el Dead Blending del final del ABP inercializa hueso por hueso, así en las transiciones de la
 	// máquina de estados de locomoción (sprint -> sprint rápido, entrar al slide) la cadena del brazo y j_gun se interpolaban
@@ -1369,8 +1380,9 @@ void UMW19WeaponAnimInstance::UpdateLeftElbowLag(float DeltaSeconds)
 	if (Pawn)
 	{
 		const float P = FRotator::NormalizeAxis(Ctrl.Pitch);
-		const float WDown = FMath::SmoothStep(0.f, 1.f, FMath::Clamp(-P / 90.f, 0.f, 1.f));
-		const float WUp = FMath::SmoothStep(0.35f, 1.f, FMath::Clamp(P / 90.f, 0.f, 1.f));
+		const float PitchOn = 1.f - GetInspectPitchOff(); // inspección: sin correcciones por pitch
+		const float WDown = FMath::SmoothStep(0.f, 1.f, FMath::Clamp(-P / 90.f, 0.f, 1.f)) * PitchOn;
+		const float WUp = FMath::SmoothStep(0.35f, 1.f, FMath::Clamp(P / 90.f, 0.f, 1.f)) * PitchOn;
 		FVector Vd = FVector::ZeroVector, Vu = FVector::ZeroVector;
 		{
 			TArray<FString> S; CVarLeftElbowPitchDown.GetValueOnGameThread().Replace(TEXT("_"), TEXT(" ")).ParseIntoArrayWS(S);
