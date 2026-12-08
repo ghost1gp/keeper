@@ -13,6 +13,14 @@ namespace MW19WeaponMotion
 	float GetViewKickScale();
 	float GetGunKickScale(bool bAnyThread = false);
 
+	// Pulido del recoil: escala de frecuencia de yaw/roll y del golpe al hombro (cg_recoilAxisPhase/Lateral/Shoulder; 1 si
+	// el desfase está apagado) y réplica del cerrojo (cg_boltCycleKick/DelayMs/AttackMs).
+	float GetRecoilAxisLateralScale();
+	float GetRecoilAxisShoulderScale();
+	float GetBoltCycleKick();
+	float GetBoltCycleDelaySec();
+	float GetBoltCycleAttackSec();
+
 	// bg_weaponmotion_recoil_anim_time_reset_cooldown (ms): tiempo sin disparar tras el que el
 	// patrón de recoil vuelve al primer tiro.
 	float GetRecoilResetCooldownSec();

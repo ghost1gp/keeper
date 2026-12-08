@@ -764,6 +764,13 @@ private:
 	int32 TracerShotCounter = 0;
 	float LastSagShotTime = -10.f;
 	void AddGunKickImpulse();
+	// Asentamiento del arma al entrar en ADS justo después de sprint/slide (cg_adsSettleFromMove): solo viewmodel.
+	void UpdateAdsSettle(float DeltaTime);
+	FVector AdsSettle = FVector::ZeroVector; // (pitch°, roll°, cm de altura) aplicado este cuadro
+	float AdsSettleT = -1.f;                 // segundos desde que arrancó (< 0 = inactivo)
+	float AdsSettleMoveTime = -10.f;         // último instante en sprint o slide
+	float AdsSettleRollSign = 1.f;
+	bool bAdsSettleArmed = false, bAdsSettlePrevAim = false;
 	bool bFeelInitialized = false;
 	void UpdateWeaponFeel(float DeltaTime);
 	void ClampADSFrontPost();
@@ -1217,7 +1224,8 @@ private:
 public:
 private:
 	void PlayDryFireSound();
-	void PlayReflections(const struct FMW19WeaponReflections& R, float Volume);
+	// Env: lectura acústica del disparo (UMW19AudioComponent); nullptr = traza de techo propia.
+	void PlayReflections(const struct FMW19WeaponReflections& R, float Volume, const struct FMW19AcousticEnv* Env = nullptr);
 	void UpdateActionSoundCues(const class UMW19WeaponAnimInstance* AnimInst);
 	FName LastCueClip;
 	float LastCueTime = 0.f;

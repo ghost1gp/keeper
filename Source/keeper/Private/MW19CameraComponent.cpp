@@ -1,5 +1,6 @@
 // MW19CameraComponent.cpp
 #include "MW19CameraComponent.h"
+#include "MW19WeaponMotion.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Engine/Engine.h"
@@ -137,7 +138,9 @@ void UMW19CameraComponent::AddRecoilShake(float VerticalDegrees, float Horizonta
 	// En cadera: ω = 9.0 rad/s (retorno lento de ~480-550 ms); en ADS: más lento y chico (CameraKickADS*).
 	const float BaseW = 2.f * PI * FMath::Max(FeelOvCam(CVarShotShakeFreq, Feel.CameraKickFreqHz) * FeelOvCam(CVarShotShakeADSFreq, Feel.CameraKickADSFreqScale), 0.1f);
 	const float W = FMath::Lerp(9.0f, BaseW, ADSAlpha);
-	const float WRoll = W * 0.85f;
+	// Desfase por eje (cg_recoilAxisPhase): yaw y roll con frecuencia más baja y el impulso escalado igual (mismo pico).
+	const float Lat = MW19WeaponMotion::GetRecoilAxisLateralScale();
+	const float WRoll = W * 0.85f * Lat;
 	const bool bLink = CVarShotShakeRecoilLink.GetValueOnGameThread() != 0;
 	const float RV = FMath::Abs(RawVertical), RH = FMath::Abs(RawHorizontal);
 	const float KP = FeelOvCam(CVarShotShakePitch, Feel.CameraKickPitch) * (bLink ? FMath::Max(RV, 0.45f) : 1.f);
@@ -150,11 +153,20 @@ void UMW19CameraComponent::AddRecoilShake(float VerticalDegrees, float Horizonta
 	const float PitchJitter = FMath::FRandRange(0.88f, 1.12f);
 	const float YawImpulse = FMath::FRandRange(-1.f, 1.f) * KY * ADSYawScale + HorizontalDegrees * RecoilShakeScale * 0.5f * ADSYawScale;
 	const float PitchImpulse = KP * PitchJitter * PitchScale + VerticalDegrees * RecoilShakeScale * 0.35f * PitchScale;
-	ShotShakeVel += FVector2D(YawImpulse, PitchImpulse) * (A * W);
+	ShotShakeVel += FVector2D(YawImpulse * Lat, PitchImpulse) * (A * W);
+	LastShotPitchVel = PitchImpulse * A * W;
 
 	// Micro-roll de cámara por resorte con variación aleatoria por tiro.
 	const float RollAmp = CVarRecoilShakeRoll.GetValueOnGameThread() * FMath::Lerp(1.5f, FeelOvCam(CVarShotShakeADSRoll, Feel.CameraKickADSRollScale), ADSAlpha);
-	ShotShakeRollVel += FMath::FRandRange(-1.f, 1.f) * RollAmp * WRoll * 1.4f;
+	LastShotRollVel = FMath::FRandRange(-1.f, 1.f) * RollAmp * WRoll * 1.4f;
+	ShotShakeRollVel += LastShotRollVel;
+}
+
+void UMW19CameraComponent::QueueBoltKick(float Fraction, float DelaySec)
+{
+	if (Fraction <= 0.f) return;
+	// Pitch y roll del golpe de este tiro, a una fracción: el cerrojo llegando al tope trasero.
+	PendingBoltKicks.Add(FBoltKick{ DelaySec, LastShotPitchVel * Fraction, LastShotRollVel * Fraction });
 }
 
 float UMW19CameraComponent::GetCurrentSpeed2D() const
@@ -243,14 +255,27 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	{
 		const float BaseW = 2.f * PI * FMath::Max(FeelOvCam(CVarShotShakeFreq, Feel.CameraKickFreqHz) * FeelOvCam(CVarShotShakeADSFreq, Feel.CameraKickADSFreqScale), 0.1f);
 		const float W = FMath::Lerp(9.0f, BaseW, ADSAlpha);
-		const float WRoll = W * 0.85f;
+		const float WY = W * MW19WeaponMotion::GetRecoilAxisLateralScale(); // desfase por eje: yaw y roll más lentos
+		const float WRoll = W * 0.85f * MW19WeaponMotion::GetRecoilAxisLateralScale();
+		for (int32 i = PendingBoltKicks.Num() - 1; i >= 0; --i)
+		{
+			FBoltKick& B = PendingBoltKicks[i];
+			B.Delay -= DeltaTime;
+			if (B.Delay <= 0.f)
+			{
+				ShotShakeVel.Y += B.PitchVel;
+				ShotShakeRollVel += B.RollVel;
+				PendingBoltKicks.RemoveAtSwap(i);
+			}
+		}
 		const float Z = FMath::Lerp(0.78f, FMath::Clamp(FeelOvCam(CVarShotShakeADSDamping, Feel.CameraKickADSDamping), 0.05f, 2.f), ADSAlpha);
 		const float Dts = FMath::Min(DeltaTime, 0.033f);
 		const int32 N = FMath::Clamp(FMath::CeilToInt(Dts / 0.004f), 1, 16);
 		const float Hs = Dts / N;
 		for (int32 i = 0; i < N; ++i)
 		{
-			const FVector2D Acc = -ShotShakeAngle * (W * W) - ShotShakeVel * (2.f * Z * W);
+			const FVector2D Wv(WY, W);
+			const FVector2D Acc = -ShotShakeAngle * (Wv * Wv) - ShotShakeVel * (2.f * Z * Wv);
 			ShotShakeVel += Acc * Hs;
 			ShotShakeAngle += ShotShakeVel * Hs;
 

@@ -702,3 +702,24 @@ izquierda va al cargador; el baseline de `m_dry` ya tenia 4,78. No es el pivote 
 - `cg_inspectPitchOff 1` / `cg_inspectPitchBlend` 0,15 s: durante Inspect se apagan con curva S las correcciones por pitch:
   hombro / codo / muñeca izquierda (UpdateLeftElbowLag), giro del arma hacia la mira (ApplyPitchAim) y pose del viewmodel por
   pitch (cg_viewmodelPitch*).
+
+## Pulido del recoil: control activo, desfase por eje, cerrojo y asentamiento ADS (2026-12-08)
+
+Sin tocar FWeaponFeelStats ni los tiempos base (cadera 135 ms, ω 6,5, ζ 0,82 en pitch). Todo con CVars para comparar en vivo.
+
+- **Control activo** (`cg_counterRecoilDamp` 1, `cg_counterRecoilRef` 5 °/s, `cg_counterRecoilRelease` 0,25 s; MW19WeaponComponent):
+  el tirón del mouse hacia abajo frena el reloj de la recuperación del pitch en proporción (entra en ~30 ms, suelta en 0,25 s).
+  Se suma al descuento que ya existía (`KickOpposedInputScalar`). Medido con tirón de 1,5 °/s: la recuperación durante el
+  tirón baja de 1,34° a 0,80° (ADS) y de 2,90° a 1,80° (cadera); el total recuperado es el mismo (3,01° / 5,70°).
+- **Desfase por eje** (`cg_recoilAxisPhase` 1, `cg_recoilAxisLateral` 0,85, `cg_recoilAxisShoulder` 1,25): yaw y roll a 0,85x
+  de frecuencia (~18 % más lentos) en PendingAimKick, recuperación de yaw, GunKick/VmKickRoll, roll de GunPlay y yaw/roll del
+  golpe de cámara; el golpe axial al hombro a 1,25x. Los impulsos se escalan con la frecuencia: mismo pico. El pitch no cambia.
+- **Cerrojo** (`cg_boltCycleKick` 0,11, `cg_boltCycleDelayMs` 47, `cg_boltCycleAttackMs` 10): solo en automático, réplica del 11 %
+  de la amplitud del golpe visual del tiro (viewmodel por la cola de ataque, pitch/roll de cámara). Nunca la mira.
+- **Asentamiento ADS desde sprint/slide** (`cg_adsSettleFromMove` 1, `cg_adsSettleTime` 0,2, `cg_adsSettleWindow` 0,3,
+  `cg_adsSettleAt` 0,7, `cg_adsSettlePitch` 0,4°, `cg_adsSettleRoll` 0,5°, `cg_adsSettleDrop` 0,15 cm, log `cg_adsSettleLog`):
+  oscilación amortiguada (ζ 0,3) solo del viewmodel, arranca con la transición de ADS al 70 %: baja 0,39° a ~45 ms, rebota
+  0,15° y se apaga a ~220 ms. No toca la vista, el punto de impacto ni el disparo.
+- **Medición** (semilla fija, 60 fps, todo apagado = código anterior): trepada idéntica (ADS 6,711°, pico 7,142°; cadera
+  7,341°, pico 8,683°); recoil por tiro idéntico. Asentamiento del arma en cadera 0,533 s sin el cerrojo (igual que antes),
+  0,550 s con él.

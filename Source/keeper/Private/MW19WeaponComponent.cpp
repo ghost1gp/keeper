@@ -22,6 +22,15 @@ static TAutoConsoleVariable<float> CVarRecoverTau(TEXT("cg_recoilRecoverTau"), -
 static TAutoConsoleVariable<float> CVarRecoverRamp(TEXT("cg_recoilRecoverRamp"), -1.f,
 	TEXT("Segundos que tarda la recuperación en tomar velocidad (arranque suave). 0 = instantáneo. -1 = la del arma."), ECVF_Default);
 
+// Control activo del jugador: mientras tira el mouse hacia abajo (durante o justo después de la ráfaga) la recuperación
+// automática se frena en proporción, para no sumar su bajada encima de la mano ni hundir la mira al soltar el gatillo.
+static TAutoConsoleVariable<float> CVarCounterRecoilDamp(TEXT("cg_counterRecoilDamp"), 1.f,
+	TEXT("Control activo: cuánto frena la recuperación automática del pitch el tirón del mouse hacia abajo (0 = apagado, 1 = la frena entera a cg_counterRecoilRef)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCounterRecoilRef(TEXT("cg_counterRecoilRef"), 5.f,
+	TEXT("Control activo: °/s de tirón hacia abajo con el que la recuperación se frena del todo (proporcional por debajo)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCounterRecoilRelease(TEXT("cg_counterRecoilRelease"), 0.25f,
+	TEXT("Control activo: segundos en que la recuperación vuelve a su ritmo después de soltar el mouse (entra en ~30 ms)."), ECVF_Default);
+
 // Misma convención que FeelOv del Character: variable negativa (por defecto) = manda el stat del arma.
 static float RecoilOv(const TAutoConsoleVariable<float>& C, float StatValue)
 {
@@ -348,6 +357,8 @@ void UMW19WeaponComponent::ApplyPlayerAimCompensation(const FVector2D& LookDelta
 	};
 	Discount(AccumulatedRecoilOffset.X, LookDeltaDeg.X);
 	Discount(AccumulatedRecoilOffset.Y, LookDeltaDeg.Y);
+	// Tirón hacia abajo de este cuadro (control activo, cg_counterRecoilDamp).
+	if (LookDeltaDeg.Y < 0.0) CounterPullDeg += -LookDeltaDeg.Y;
 }
 
 FVector2D UMW19WeaponComponent::ConsumeRecoilRecoveryDelta()
@@ -607,6 +618,19 @@ void UMW19WeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	const float DelayRampWindow = FMath::Max(RecoveryDelay * 0.75f, 0.08f);
 	const float RawAlpha = FMath::Clamp((TimeSinceLastShot - RecoveryDelay) / DelayRampWindow, 0.f, 1.f);
 	const float RecoveryAlpha = FMath::SmoothStep(0.f, 1.f, RawAlpha);
+	// Control activo (cg_counterRecoilDamp): envolvente del tirón hacia abajo del jugador (°/s respecto de cg_counterRecoilRef),
+	// rápida al entrar y suave al soltar. Frena solo la recuperación del pitch, como si su reloj fuera más lento: no se acumula
+	// velocidad mientras está frenada y retoma sin saltos.
+	float PitchTimeScale = 1.f;
+	{
+		const float Rate = DeltaTime > 0.f ? CounterPullDeg / DeltaTime : 0.f;
+		CounterPullDeg = 0.f;
+		const float Damp = FMath::Clamp(CVarCounterRecoilDamp.GetValueOnGameThread(), 0.f, 1.f);
+		const float Target = Damp > 0.f ? FMath::Clamp(Rate / FMath::Max(CVarCounterRecoilRef.GetValueOnGameThread(), 0.1f), 0.f, 1.f) : 0.f;
+		const float Tau = Target > CounterPullEnv ? 0.03f : FMath::Max(CVarCounterRecoilRelease.GetValueOnGameThread(), 0.01f);
+		CounterPullEnv += (Target - CounterPullEnv) * (1.f - FMath::Exp(-DeltaTime / Tau));
+		PitchTimeScale = 1.f - Damp * CounterPullEnv;
+	}
 	if (RecoveryAlpha > 0.f && DeltaTime > 0.f)
 	{
 		const FVector2D Before = AccumulatedRecoilOffset;
@@ -618,7 +642,7 @@ void UMW19WeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		const float Omega = (bIsAiming ? ADSOmega : HipRecoveryOmega) * FMath::Sqrt(RecoveryAlpha);
 		const float Zeta = bIsAiming ? 0.78f : HipRecoveryZeta;
 
-		auto RecoverSpring = [&](double& Off, double& Vel, float MaxSpeed)
+		auto RecoverSpring = [&](double& Off, double& Vel, float MaxSpeed, float Dt, float W)
 		{
 			if (FMath::IsNearlyZero(Off, 1e-4) && FMath::IsNearlyZero(Vel, 1e-3))
 			{
@@ -626,18 +650,19 @@ void UMW19WeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 				Vel = 0.0;
 				return;
 			}
-			const double Acc = -Off * (Omega * Omega) - Vel * (2.0 * Zeta * Omega);
-			Vel += Acc * DeltaTime;
+			const double Acc = -Off * (W * W) - Vel * (2.0 * Zeta * W);
+			Vel += Acc * Dt;
 			if (MaxSpeed > 0.f)
 			{
 				Vel = FMath::Clamp(Vel, -(double)MaxSpeed, (double)MaxSpeed);
 			}
-			Off += Vel * DeltaTime;
+			Off += Vel * Dt;
 		};
 
 		const float FallbackSpeed = FMath::Max(RecoilRecoverySpeed, 1.f) * 15.f;
-		RecoverSpring(AccumulatedRecoilOffset.X, RecoveryVelocity.X, HSpeed > 0.f ? HSpeed : FallbackSpeed);
-		RecoverSpring(AccumulatedRecoilOffset.Y, RecoveryVelocity.Y, VSpeed > 0.f ? VSpeed : FallbackSpeed);
+		// Desfase por eje (cg_recoilAxisPhase): el yaw vuelve algo más lento que el pitch.
+		RecoverSpring(AccumulatedRecoilOffset.X, RecoveryVelocity.X, HSpeed > 0.f ? HSpeed : FallbackSpeed, DeltaTime, Omega * MW19WeaponMotion::GetRecoilAxisLateralScale());
+		RecoverSpring(AccumulatedRecoilOffset.Y, RecoveryVelocity.Y, VSpeed > 0.f ? VSpeed : FallbackSpeed, DeltaTime * PitchTimeScale, Omega);
 		PendingRecoveryDelta += AccumulatedRecoilOffset - Before;
 	}
 

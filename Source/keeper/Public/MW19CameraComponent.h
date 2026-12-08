@@ -155,6 +155,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MW19|RecoilShake")
 	// RawVertical/RawHorizontal: recoil real del tiro (grados), al que se vincula el golpe de cámara (cg_shotShakeRecoilLink).
 	void AddRecoilShake(float VerticalDegrees, float HorizontalDegrees, float RawVertical = 0.f, float RawHorizontal = 0.f);
+	// Réplica del cerrojo (cg_boltCycleKick): Fraction del golpe de pitch/roll del último AddRecoilShake, DelaySec después.
+	void QueueBoltKick(float Fraction, float DelaySec);
 
 protected:
 	virtual void BeginPlay() override;
@@ -176,6 +178,9 @@ private:
 	float ShotShakeRoll = 0.f;
 	float ShotShakeRollVel = 0.f;
 	float PendingCamRollImpulse = 0.f;
+	float LastShotPitchVel = 0.f, LastShotRollVel = 0.f; // impulsos del último tiro (para la réplica del cerrojo)
+	struct FBoltKick { float Delay; float PitchVel; float RollVel; };
+	TArray<FBoltKick> PendingBoltKicks;
 	float TurnRoll = 0.f, TurnRollVel = 0.f, PrevTurnYaw = 0.f;
 	bool bHasPrevTurnYaw = false;
 public:

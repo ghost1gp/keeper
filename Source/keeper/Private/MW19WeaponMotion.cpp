@@ -305,9 +305,38 @@ namespace
 	}
 }
 
+// ---------------- Pulido del recoil (2026-12-08). Ninguno toca FWeaponFeelStats ni la trepada de la mira. ----------------
+// Desfase de recuperación por eje: el pitch queda en su frecuencia; yaw y roll vuelven más lento y el golpe axial al hombro
+// asienta más rápido, así los tres ejes no se mueven en bloque.
+static TAutoConsoleVariable<int32> CVarRecoilAxisPhase(TEXT("cg_recoilAxisPhase"), 1,
+	TEXT("1 = desfase de recuperación entre ejes (yaw/roll más lentos, golpe al hombro más rápido; pitch igual). 0 = todos en bloque (antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRecoilAxisLateral(TEXT("cg_recoilAxisLateral"), 0.85f,
+	TEXT("Desfase por eje: escala de frecuencia de yaw y roll (0,85 = vuelven ~18 % más lento). Los impulsos se escalan igual: mismo pico."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRecoilAxisShoulder(TEXT("cg_recoilAxisShoulder"), 1.25f,
+	TEXT("Desfase por eje: escala de frecuencia del golpe axial al hombro (ShoulderKick); > 1 = asienta antes. Mismo pico."), ECVF_Default);
+// Golpe del cerrojo contra el tope trasero: réplica chica del golpe del tiro, un rato después, solo en automático.
+static TAutoConsoleVariable<float> CVarBoltCycleKick(TEXT("cg_boltCycleKick"), 0.11f,
+	TEXT("Réplica del cerrojo por tiro automático: fracción de la amplitud del golpe del tiro (viewmodel y pitch/roll de cámara). 0 = apagado."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBoltCycleDelayMs(TEXT("cg_boltCycleDelayMs"), 47.f,
+	TEXT("Réplica del cerrojo: ms después del disparo."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarBoltCycleAttackMs(TEXT("cg_boltCycleAttackMs"), 10.f,
+	TEXT("Réplica del cerrojo: ms en que entra el impulso (curva S)."), ECVF_Default);
+
 namespace MW19WeaponMotion
 {
 	float GetViewKickScale() { return FMath::Max(CVarViewKickScale.GetValueOnGameThread(), 0.f); }
+
+	float GetRecoilAxisLateralScale()
+	{
+		return CVarRecoilAxisPhase.GetValueOnGameThread() != 0 ? FMath::Clamp(CVarRecoilAxisLateral.GetValueOnGameThread(), 0.3f, 2.f) : 1.f;
+	}
+	float GetRecoilAxisShoulderScale()
+	{
+		return CVarRecoilAxisPhase.GetValueOnGameThread() != 0 ? FMath::Clamp(CVarRecoilAxisShoulder.GetValueOnGameThread(), 0.3f, 3.f) : 1.f;
+	}
+	float GetBoltCycleKick() { return FMath::Clamp(CVarBoltCycleKick.GetValueOnGameThread(), 0.f, 1.f); }
+	float GetBoltCycleDelaySec() { return FMath::Max(CVarBoltCycleDelayMs.GetValueOnGameThread(), 0.f) / 1000.f; }
+	float GetBoltCycleAttackSec() { return FMath::Max(CVarBoltCycleAttackMs.GetValueOnGameThread(), 1.f) / 1000.f; }
 
 	float GetGunKickScale(bool bAnyThread)
 	{

@@ -12,6 +12,26 @@
 #include "Engine/HitResult.h"
 #include "MW19AudioComponent.generated.h"
 
+// Resultado de la lectura acústica del entorno alrededor del oyente (techo + 8 rayos horizontales).
+USTRUCT(BlueprintType)
+struct FMW19AcousticEnv
+{
+	GENERATED_BODY()
+
+	// Hay techo cerca: habitación / bajo cubierta (usa AtmoInterior y ecos cortos) en vez de cielo abierto (AtmoExterior).
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Audio") bool bIndoor = false;
+	// 0 = totalmente encerrado, 1 = campo abierto (fracción de rayos que no chocan con nada).
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Audio") float Openness = 1.f;
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Audio") float CeilingDistCm = 99999.f;
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Audio") float NearestWallCm = 99999.f;
+	// Distancia media a las paredes que sí chocaron (tamaño de la sala).
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Audio") float MeanWallCm = 99999.f;
+	// Retardo del eco de la sala = ida y vuelta a la pared media (s). Eco cercano en interior, lejano en cañón urbano.
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Audio") float EchoDelaySec = 0.f;
+	// Ganancia sugerida del eco (0-1): sube con el encierro.
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Audio") float EchoGain = 0.f;
+};
+
 class USoundBase;
 class USoundAttenuation;
 class UAudioComponent;
@@ -76,6 +96,47 @@ public:
 	// Radio máximo (cm) para detectar que una bala pasó cerca del oyente y disparar bullet crack / whiz-by.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Ballistics", meta = (ClampMin = "50.0"))
 	float WhizByDetectRadiusCm = 600.f;
+
+	// ---------------- ACÚSTICA: INTERIOR / EXTERIOR ----------------
+	// Techo a menos de esta distancia (cm) = interior (mismo criterio que Reflections.IndoorCeilingDistance de las armas).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Acoustics", meta = (ClampMin = "100.0"))
+	float IndoorCeilingDistanceCm = 600.f;
+
+	// Alcance (cm) de los 8 rayos horizontales que miden el tamaño de la sala.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Acoustics", meta = (ClampMin = "200.0"))
+	float EnvRayLengthCm = 3000.f;
+
+	// Segundos que se reutiliza la lectura del entorno (los rayos no se lanzan en cada paso).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Acoustics", meta = (ClampMin = "0.0"))
+	float EnvCacheSec = 0.25f;
+
+	// Volumen base del eco de los impactos (interior: eco cercano; exterior encajonado y lejano: eco lejano).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Acoustics", meta = (ClampMin = "0.0"))
+	float ImpactEchoVolume = 0.28f;
+
+	// ---------------- ACÚSTICA: OCLUSIÓN ----------------
+	// Un muro entre la fuente y el oyente baja la ganancia entre estos dB (1 pared .. 3+ paredes) y aplica un LPF entre estos Hz.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Occlusion", meta = (ClampMin = "0.0"))
+	float OcclusionGainDbMin = 6.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Occlusion", meta = (ClampMin = "0.0"))
+	float OcclusionGainDbMax = 10.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Occlusion", meta = (ClampMin = "100.0"))
+	float OcclusionLPFMaxHz = 1200.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Occlusion", meta = (ClampMin = "100.0"))
+	float OcclusionLPFMinHz = 700.f;
+	// Los pasos de otros jugadores solo se ocluyen más allá de esta distancia (cm).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Occlusion", meta = (ClampMin = "0.0"))
+	float FarFootstepOcclusionCm = 600.f;
+
+	// ---------------- RESPIRACIÓN / FATIGA / DOLOR ----------------
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Breath", meta = (ClampMin = "0.0"))
+	float BreathVolume = 0.8f;
+	// Segundos de sprint acumulados para llegar a fatiga total (super sprint cuenta 1,6x).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Breath", meta = (ClampMin = "1.0"))
+	float FatigueFullSec = 8.f;
+	// Vida (fracción) por debajo de la cual el operador respira con dolor.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Breath", meta = (ClampRange = "0.0, 1.0"))
+	float LowHealthFraction = 0.35f;
 
 	// ---------------- CONFIGURACIÓN MOVIMIENTO ----------------
 	// Distancia (cm) de la traza hacia abajo desde los pies para detectar PhysicalMaterial.
@@ -163,6 +224,20 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MW19|Audio|Movement")
 	void PlayStanceChangeAudio(bool bToProne, bool bStandingUp);
 
+	// ---------------- ACÚSTICA ----------------
+	/**
+	 * Lee el entorno desde Origin: un rayo hacia arriba (techo) y 8 horizontales. Resultado cacheado EnvCacheSec.
+	 * Úsalo al disparar o recibir impactos para elegir AtmoInterior/AtmoExterior y escalar EchoNear/EchoFar.
+	 */
+	UFUNCTION(BlueprintCallable, Category = "MW19|Audio|Acoustics")
+	FMW19AcousticEnv QueryAcousticEnvironment(const FVector& Origin, bool bForceRefresh = false);
+
+	/**
+	 * Traza de visibilidad acústica (ECC_Visibility) de la fuente al oyente. Devuelve true si hay geometría en medio y
+	 * entrega la ganancia lineal (6-10 dB menos) y el LPF (1200-700 Hz) que corresponden al número de paredes.
+	 */
+	bool ComputeAcousticObstruction(const FVector& SourceLoc, float& OutGain, float& OutLPFHz, int32* OutBlockers = nullptr) const;
+
 	// ---------------- UTILIDADES ----------------
 	UFUNCTION(BlueprintPure, Category = "MW19|Audio")
 	EMW19AudioSurface DetectSurfaceFromHit(const FHitResult& Hit) const;
@@ -214,6 +289,30 @@ private:
 	bool bStateInitialized = false;
 	int32 PrevStance = 0; // 0 de pie, 1 agachado, 2 tumbado, 3 slide (sin sonido de postura)
 	void TickMovementAudio(float DeltaTime);
+
+	// Lectura del entorno cacheada.
+	FMW19AcousticEnv CachedEnv;
+	FVector CachedEnvOrigin = FVector(1e9);
+	double CachedEnvTime = -100.0;
+
+	// Respiración / fatiga / dolor (solo el jugador local, en 2D).
+	float SprintTimeSec = 0.f;
+	float NextBreathTime = 0.f;
+	float PrevHealth = -1.f;
+	float NextPainBreathTime = 0.f;
+	float LastPainInitTime = -10.f;
+	int32 RecoveryBreathsLeft = 0;
+	bool bBreathInhale = true;
+	bool bPrevSprinting = false;
+	bool bPrevSuperSprint = false;
+	bool bPainBreathing = false;
+	void TickBreathAudio(float DeltaTime, const class AMW19Character* Char, const class UMW19MovementComponent* Move, bool bSprintingNow, bool bSuperNow);
+	void PlayBreath(const TCHAR* Prefix, int32 MaxVars, float Volume, float Pitch = 1.f);
+	float ReadOwnerFloat(const TCHAR* PropName, float Default) const;
+
+	// Reproduce con oclusión opcional (LPF por componente + ganancia) y atenuación 3D.
+	UAudioComponent* PlaySpatial(USoundBase* Sound, const FVector& Loc, float Volume, float Pitch, USoundAttenuation* Attenuation, bool bOcclude) const;
+	void ScheduleImpactSound(USoundBase* Sound, const FVector& Point, float Volume, float Pitch, float DelaySec, bool bOcclude);
 
 	// Anti-metralleta: último índice elegido por grupo.
 	TMap<FString, int32> LastVariationMap;

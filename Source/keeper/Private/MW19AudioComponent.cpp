@@ -330,6 +330,145 @@ void UMW19AudioComponent::TickComponent(float DeltaTime, ELevelTick TickType, FA
 	TickMovementAudio(DeltaTime);
 }
 
+float UMW19AudioComponent::ReadOwnerFloat(const TCHAR* PropName, float Default) const
+{
+	// Vida del AMW19Character por reflexión (el miembro no es público y este componente no toca el personaje).
+	if (const AActor* Owner = GetOwner())
+	{
+		if (const FFloatProperty* P = FindFProperty<FFloatProperty>(Owner->GetClass(), PropName))
+		{
+			return P->GetPropertyValue_InContainer(Owner);
+		}
+	}
+	return Default;
+}
+
+void UMW19AudioComponent::PlayBreath(const TCHAR* Prefix, int32 MaxVars, float Volume, float Pitch)
+{
+	UWorld* World = GetWorld();
+	if (!World || Volume <= KINDA_SMALL_NUMBER)
+	{
+		return;
+	}
+	if (USoundBase* Snd = PickRandomSound(TEXT("/Game/_main/audio/player/"), Prefix, MaxVars))
+	{
+		// La respiración del operador está dentro de su cabeza: 2D, sin atenuación.
+		UGameplayStatics::PlaySound2D(World, Snd, Volume * BreathVolume * FMath::FRandRange(0.92f, 1.06f), Pitch * FMath::FRandRange(0.97f, 1.03f));
+	}
+}
+
+void UMW19AudioComponent::TickBreathAudio(float DeltaTime, const AMW19Character* Char, const UMW19MovementComponent* Move, bool bSprintingNow, bool bSuperNow)
+{
+	const UWorld* World = GetWorld();
+	if (!World || !Char || !IsLocallyControlledOwner())
+	{
+		return;
+	}
+	const float Now = World->GetTimeSeconds();
+
+	// ---- Fatiga por sprint: acumula (el super sprint cansa 1,6x) y se recupera caminando ----
+	if (bSprintingNow)
+	{
+		SprintTimeSec += DeltaTime * (bSuperNow ? 1.6f : 1.f);
+	}
+	else
+	{
+		SprintTimeSec = FMath::Max(0.f, SprintTimeSec - DeltaTime * 0.6f);
+	}
+	const float Fatigue = FMath::Clamp(SprintTimeSec / FMath::Max(FatigueFullSec, 1.f), 0.f, 1.f);
+
+	// Ropa de fatiga al arrancar el sprint (el super sprint tiene su propio clip).
+	if (bSprintingNow && (!bPrevSprinting || (bSuperNow && !bPrevSuperSprint)))
+	{
+		if (USoundBase* Pre = PickRandomSound(TEXT("/Game/_main/audio/player/"), bSuperNow ? TEXT("iw9_mvmtstep_fatigue_light_plr_super_sprint_pre") : TEXT("iw9_mvmtstep_fatigue_light_plr_sprint_pre"), 12))
+		{
+			UGameplayStatics::PlaySound2D(World, Pre, 0.30f * MasterMovementVolume * FMath::FRandRange(0.9f, 1.1f), FMath::FRandRange(0.97f, 1.04f));
+		}
+		NextBreathTime = FMath::Max(NextBreathTime, Now + 1.4f);
+	}
+
+	// ---- Respiración durante el sprint: tras ~1,5 s, más rápida y más fuerte con la fatiga ----
+	if (bSprintingNow && SprintTimeSec > 1.5f && Now >= NextBreathTime)
+	{
+		const float Vol = FMath::Lerp(0.14f, 0.62f, Fatigue);
+		if (bBreathInhale) PlayBreath(TEXT("plr_breath_sprint_inh"), 8, Vol);
+		else PlayBreath(TEXT("plr_breath_sprint_exh"), 6, Vol * 1.1f);
+		bBreathInhale = !bBreathInhale;
+		NextBreathTime = Now + FMath::Lerp(0.85f, 0.55f, Fatigue);
+	}
+
+	// ---- Recuperación al soltar el sprint: más respiraciones y más largas cuanto más cansado ----
+	if (!bSprintingNow && bPrevSprinting && SprintTimeSec > 3.f)
+	{
+		RecoveryBreathsLeft = 2 + FMath::RoundToInt(Fatigue * 4.f);
+		NextBreathTime = Now + 0.25f;
+		bBreathInhale = false;
+		if (USoundBase* Post = PickRandomSound(TEXT("/Game/_main/audio/player/"), TEXT("iw9_mvmtstep_fatigue_light_plr_sprint_post"), 12))
+		{
+			UGameplayStatics::PlaySound2D(World, Post, FMath::Lerp(0.18f, 0.4f, Fatigue) * MasterMovementVolume, FMath::FRandRange(0.97f, 1.04f));
+		}
+	}
+	if (!bSprintingNow && RecoveryBreathsLeft > 0 && Now >= NextBreathTime)
+	{
+		const float Fade = static_cast<float>(RecoveryBreathsLeft) / 6.f;
+		const float Vol = FMath::Clamp(0.18f + 0.45f * Fatigue * FMath::Min(Fade * 1.5f, 1.f), 0.1f, 0.65f);
+		if (bBreathInhale) PlayBreath(TEXT("plr_breath_sprint_rec_inh"), 5, Vol);
+		else PlayBreath(TEXT("plr_breath_sprint_rec_exh"), 5, Vol * 1.1f);
+		bBreathInhale = !bBreathInhale;
+		--RecoveryBreathsLeft;
+		NextBreathTime = Now + FMath::Lerp(0.9f, 1.5f, 1.f - Fade * 0.6f);
+	}
+	if (bSprintingNow) RecoveryBreathsLeft = 0;
+
+	// ---- Vida: dolor al recibir daño, respiración trabajosa con poca vida y alivio al recuperarse ----
+	const float MaxHp = FMath::Max(ReadOwnerFloat(TEXT("MaxHealth"), 100.f), 1.f);
+	const float Hp = ReadOwnerFloat(TEXT("Health"), MaxHp);
+	if (PrevHealth < 0.f)
+	{
+		PrevHealth = Hp;
+	}
+	const float Lost = PrevHealth - Hp;
+	if (Hp <= 0.f)
+	{
+		bPainBreathing = false;
+		RecoveryBreathsLeft = 0;
+	}
+	else
+	{
+		if (Lost >= 3.f && Now - LastPainInitTime > 0.35f)
+		{
+			LastPainInitTime = Now;
+			PlayBreath(TEXT("plr_breath_pain_init"), 9, FMath::Clamp(Lost / 40.f, 0.4f, 1.f), FMath::Lerp(1.02f, 0.94f, FMath::Clamp(Lost / 60.f, 0.f, 1.f)));
+			NextPainBreathTime = Now + 0.9f;
+		}
+		const bool bLow = (Hp / MaxHp) < LowHealthFraction;
+		if (bLow)
+		{
+			if (!bPainBreathing)
+			{
+				bPainBreathing = true;
+				NextPainBreathTime = FMath::Max(NextPainBreathTime, Now + 0.8f);
+			}
+			if (Now >= NextPainBreathTime)
+			{
+				const float Severity = 1.f - FMath::Clamp(Hp / (MaxHp * LowHealthFraction), 0.f, 1.f);
+				const float Vol = FMath::Lerp(0.3f, 0.7f, Severity);
+				if (bBreathInhale) PlayBreath(TEXT("plr_breath_pain_ong_inh"), 10, Vol);
+				else PlayBreath(TEXT("plr_breath_pain_ong_exh"), 11, Vol * 1.1f);
+				bBreathInhale = !bBreathInhale;
+				NextPainBreathTime = Now + FMath::Lerp(1.6f, 1.0f, Severity);
+			}
+		}
+		else if (bPainBreathing)
+		{
+			// Salió de la zona crítica (regeneración): alivio y exhalación de recuperación.
+			bPainBreathing = false;
+			PlayBreath(TEXT("plr_breath_better"), 7, 0.6f);
+		}
+	}
+	PrevHealth = Hp;
+}
+
 void UMW19AudioComponent::TickMovementAudio(float DeltaTime)
 {
 	const AMW19Character* Char = Cast<AMW19Character>(GetOwner());
@@ -341,6 +480,10 @@ void UMW19AudioComponent::TickMovementAudio(float DeltaTime)
 	if (Char->IsDead())
 	{
 		if (bSlideActive) StopSlideAudio();
+		bPainBreathing = false;
+		RecoveryBreathsLeft = 0;
+		SprintTimeSec = 0.f;
+		PrevHealth = -1.f;
 		return;
 	}
 
@@ -425,6 +568,13 @@ void UMW19AudioComponent::TickMovementAudio(float DeltaTime)
 		// Parado o en el aire: el primer paso al arrancar sale rápido.
 		StrideAccumCm = bOnGround ? 120.f : 0.f;
 	}
+
+	// Respiración / fatiga / dolor del operador local.
+	const bool bSprintingNow = bOnGround && !bSliding && !bMantling && Move->GetMovementState() == EMW19MovementState::Sprinting && Speed > 400.f;
+	const bool bSuperNow = bSprintingNow && Speed > Move->SprintSpeed * 1.06f;
+	TickBreathAudio(DeltaTime, Char, Move, bSprintingNow, bSuperNow);
+	bPrevSprinting = bSprintingNow;
+	bPrevSuperSprint = bSuperNow;
 
 	bPrevOnGround = bOnGround;
 	bPrevFalling = bFalling;
@@ -531,40 +681,190 @@ void UMW19AudioComponent::PlayBulletImpactAtLocation(const FHitResult& Hit, FVec
 	const float Pitch = FMath::FRandRange(0.94f, 1.06f) * FMath::Lerp(1.0f, 0.90f, DistAlpha);
 	const float Volume = BaseVolume * FMath::FRandRange(0.92f, 1.05f);
 
-	if (DelaySec <= 0.015f)
+	// Retardo físico por velocidad del sonido (ej: 300 m = 30000 cm -> 30000 / 34300 = ~0.875 s). La oclusión se evalúa
+	// al sonar (el oyente puede haberse movido), con una traza de visibilidad acústica contra la geometría.
+	const FVector SourcePoint = ImpactPoint + FVector(Hit.ImpactNormal) * 6.f;
+	ScheduleImpactSound(ImpactSound, SourcePoint, Volume, Pitch, DelaySec, true);
+
+	// Eco de la sala según el entorno del oyente: interior = eco cercano corto; exterior encajonado (cañón urbano) y
+	// fuente lejana = eco lejano. Campo abierto sin paredes = sin eco.
+	const FMW19AcousticEnv Env = QueryAcousticEnvironment(ListenerLoc);
+	if (Env.bIndoor && DistCm < 4000.f)
 	{
-		SpawnImpactAtPointImmediate(World, ImpactSound, ImpactPoint, Volume, Pitch);
+		const float EchoVol = Volume * ImpactEchoVolume * Env.EchoGain;
+		if (EchoVol > 0.02f)
+		{
+			ScheduleImpactSound(ImpactSound, SourcePoint, EchoVol, Pitch * 0.93f, DelaySec + FMath::Max(Env.EchoDelaySec, 0.03f), true);
+		}
+	}
+	else if (!Env.bIndoor && Env.Openness < 0.7f && DistCm > 2500.f)
+	{
+		const float EchoVol = Volume * ImpactEchoVolume * 0.6f * (1.f - Env.Openness);
+		if (EchoVol > 0.02f)
+		{
+			ScheduleImpactSound(ImpactSound, SourcePoint, EchoVol, Pitch * 0.88f, DelaySec + FMath::Clamp(Env.EchoDelaySec * 2.f, 0.18f, 0.5f), true);
+		}
+	}
+}
+
+void UMW19AudioComponent::ScheduleImpactSound(USoundBase* Sound, const FVector& Point, float Volume, float Pitch, float DelaySec, bool bOcclude)
+{
+	UWorld* World = GetWorld();
+	if (!World || !Sound)
+	{
 		return;
 	}
-
-	// Retardo físico por velocidad del sonido (ej: 300 m = 30000 cm -> 30000 / 34300 = ~0.875 s).
-	TWeakObjectPtr<UWorld> WeakWorld(World);
-	TWeakObjectPtr<USoundBase> WeakSound(ImpactSound);
-	TWeakObjectPtr<USoundAttenuation> WeakAtten(ImpactAttenuation.Get());
-
+	if (DelaySec <= 0.015f)
+	{
+		PlaySpatial(Sound, Point, Volume, Pitch, ImpactAttenuation.Get(), bOcclude);
+		return;
+	}
+	TWeakObjectPtr<UMW19AudioComponent> WeakThis(this);
+	TWeakObjectPtr<USoundBase> WeakSound(Sound);
 	FTimerHandle TimerHandle;
 	World->GetTimerManager().SetTimer(
 		TimerHandle,
-		[WeakWorld, WeakSound, WeakAtten, ImpactPoint, Volume, Pitch]()
+		FTimerDelegate::CreateLambda([WeakThis, WeakSound, Point, Volume, Pitch, bOcclude]()
 		{
-			if (UWorld* W = WeakWorld.Get())
+			if (UMW19AudioComponent* Self = WeakThis.Get())
 			{
 				if (USoundBase* S = WeakSound.Get())
 				{
-					UGameplayStatics::PlaySoundAtLocation(
-						W,
-						S,
-						ImpactPoint,
-						FRotator::ZeroRotator,
-						Volume,
-						Pitch,
-						0.f,
-						WeakAtten.Get());
+					Self->PlaySpatial(S, Point, Volume, Pitch, Self->ImpactAttenuation.Get(), bOcclude);
 				}
 			}
-		},
+		}),
 		DelaySec,
 		false);
+}
+
+UAudioComponent* UMW19AudioComponent::PlaySpatial(USoundBase* Sound, const FVector& Loc, float Volume, float Pitch, USoundAttenuation* Attenuation, bool bOcclude) const
+{
+	UWorld* World = GetWorld();
+	if (!World || !Sound || Volume <= KINDA_SMALL_NUMBER)
+	{
+		return nullptr;
+	}
+	float Gain = 1.f, LpfHz = 0.f;
+	if (bOcclude)
+	{
+		ComputeAcousticObstruction(Loc, Gain, LpfHz);
+	}
+	UAudioComponent* AC = UGameplayStatics::SpawnSoundAtLocation(World, Sound, Loc, FRotator::ZeroRotator, Volume * Gain, Pitch, 0.f, Attenuation, nullptr, true);
+	if (AC && LpfHz > 0.f)
+	{
+		// LPF extra por componente: se combina con el de la atenuación (manda el más bajo).
+		AC->SetLowPassFilterEnabled(true);
+		AC->SetLowPassFilterFrequency(LpfHz);
+	}
+	return AC;
+}
+
+bool UMW19AudioComponent::ComputeAcousticObstruction(const FVector& SourceLoc, float& OutGain, float& OutLPFHz, int32* OutBlockers) const
+{
+	OutGain = 1.f;
+	OutLPFHz = 0.f;
+	if (OutBlockers) *OutBlockers = 0;
+	const UWorld* World = GetWorld();
+	if (!World || !World->GetFirstPlayerController())
+	{
+		return false;
+	}
+	const FVector Listener = GetListenerLocation();
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19AcousticOcclusion), false, GetOwner());
+	if (const APawn* LP = World->GetFirstPlayerController()->GetPawn())
+	{
+		Params.AddIgnoredActor(LP);
+	}
+
+	// Hasta 3 paredes: tras cada choque se sigue desde justo detrás del punto (las paredes finas no cuentan doble).
+	FVector Cur = SourceLoc;
+	int32 Blockers = 0;
+	for (int32 i = 0; i < 3; ++i)
+	{
+		const FVector Dir = (Listener - Cur);
+		const float Len = Dir.Size();
+		if (Len < 120.f)
+		{
+			break;
+		}
+		const FVector N = Dir / Len;
+		FHitResult H;
+		if (!World->LineTraceSingleByChannel(H, Cur + N * 8.f, Listener, ECC_Visibility, Params))
+		{
+			break;
+		}
+		++Blockers;
+		Cur = FVector(H.ImpactPoint) + N * 30.f;
+	}
+	if (Blockers == 0)
+	{
+		return false;
+	}
+	if (OutBlockers) *OutBlockers = Blockers;
+	const float T = FMath::Clamp((Blockers - 1) / 2.f, 0.f, 1.f);
+	const float Db = FMath::Lerp(OcclusionGainDbMin, OcclusionGainDbMax, T);
+	OutGain = FMath::Pow(10.f, -Db / 20.f);
+	OutLPFHz = FMath::Lerp(OcclusionLPFMaxHz, OcclusionLPFMinHz, T);
+	return true;
+}
+
+FMW19AcousticEnv UMW19AudioComponent::QueryAcousticEnvironment(const FVector& Origin, bool bForceRefresh)
+{
+	const UWorld* World = GetWorld();
+	if (!World)
+	{
+		return FMW19AcousticEnv();
+	}
+	const double Now = World->GetTimeSeconds();
+	if (!bForceRefresh && Now - CachedEnvTime < EnvCacheSec && FVector::DistSquared(Origin, CachedEnvOrigin) < FMath::Square(100.f))
+	{
+		return CachedEnv;
+	}
+
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19AcousticEnv), false, GetOwner());
+	if (const APawn* LP = World->GetFirstPlayerController() ? World->GetFirstPlayerController()->GetPawn() : nullptr)
+	{
+		Params.AddIgnoredActor(LP);
+	}
+
+	FMW19AcousticEnv Env;
+	FHitResult H;
+	if (World->LineTraceSingleByChannel(H, Origin, Origin + FVector::UpVector * IndoorCeilingDistanceCm, ECC_Visibility, Params))
+	{
+		Env.bIndoor = true;
+		Env.CeilingDistCm = H.Distance;
+	}
+
+	int32 Open = 0;
+	float SumWall = 0.f;
+	int32 WallCount = 0;
+	float Nearest = EnvRayLengthCm;
+	for (int32 i = 0; i < 8; ++i)
+	{
+		const FVector Dir = FRotator(0.f, i * 45.f, 0.f).Vector();
+		if (World->LineTraceSingleByChannel(H, Origin, Origin + Dir * EnvRayLengthCm, ECC_Visibility, Params))
+		{
+			SumWall += H.Distance;
+			++WallCount;
+			Nearest = FMath::Min(Nearest, H.Distance);
+		}
+		else
+		{
+			++Open;
+		}
+	}
+	Env.Openness = Env.bIndoor ? (Open / 8.f) * 0.5f : Open / 8.f;
+	Env.NearestWallCm = WallCount > 0 ? Nearest : 99999.f;
+	Env.MeanWallCm = WallCount > 0 ? SumWall / WallCount : 99999.f;
+	// Eco de sala: ida y vuelta a la pared media (limitado a lo que suena a eco, no a reverberación).
+	Env.EchoDelaySec = WallCount > 0 ? FMath::Clamp(2.f * Env.MeanWallCm / SpeedOfSoundCmPerSec, 0.03f, 0.35f) : 0.f;
+	Env.EchoGain = FMath::Clamp((1.f - Env.Openness) * 1.2f, 0.f, 1.f);
+
+	CachedEnv = Env;
+	CachedEnvOrigin = Origin;
+	CachedEnvTime = Now;
+	return Env;
 }
 
 void UMW19AudioComponent::CheckAndPlayBulletWhizBy(const FVector& SegmentStart, const FVector& SegmentEnd, float MaxDetectRadius)
@@ -614,15 +914,8 @@ void UMW19AudioComponent::PlayBulletCrackAtLocation(const FVector& Location, flo
 	const float Volume = FMath::Lerp(0.45f, 1.0f, ProximityAlpha) * FMath::FRandRange(0.92f, 1.06f);
 	const float Pitch = FMath::FRandRange(0.95f, 1.07f);
 
-	UGameplayStatics::PlaySoundAtLocation(
-		World,
-		CrackSound,
-		Location,
-		FRotator::ZeroRotator,
-		Volume,
-		Pitch,
-		0.f,
-		WhizByAttenuation.Get());
+	// Con un muro entre el punto de paso y el oyente el crack suena amortiguado (LPF + menos ganancia).
+	PlaySpatial(CrackSound, Location, Volume, Pitch, WhizByAttenuation.Get(), true);
 }
 
 namespace
@@ -678,16 +971,11 @@ void UMW19AudioComponent::PlayMovementSound(USoundBase* Sound, const FVector& Lo
 
 	// Para el jugador local: audio nítido en primera persona salvo que se fuerce 3D;
 	// para otros jugadores en red: siempre con curva de atenuación 3D según postura/distancia.
-	USoundAttenuation* UsedAtten = (bForce3D || !IsLocallyControlledOwner()) ? Attenuation : nullptr;
-	UGameplayStatics::PlaySoundAtLocation(
-		World,
-		Sound,
-		Location,
-		FRotator::ZeroRotator,
-		Volume * MasterMovementVolume,
-		Pitch,
-		0.f,
-		UsedAtten);
+	const bool bRemote = !IsLocallyControlledOwner();
+	USoundAttenuation* UsedAtten = (bForce3D || bRemote) ? Attenuation : nullptr;
+	// Pasos / foley de otros jugadores lejos del oyente: traza de visibilidad acústica (amortiguado tras paredes).
+	const bool bOcclude = bRemote && FVector::DistSquared(Location, GetListenerLocation()) > FMath::Square(FarFootstepOcclusionCm);
+	PlaySpatial(Sound, Location, Volume * MasterMovementVolume, Pitch, UsedAtten, bOcclude);
 }
 
 void UMW19AudioComponent::PlayGearFoleyLayer(EMW19AudioGait Gait, float IntensityMultiplier)
@@ -854,6 +1142,7 @@ void UMW19AudioComponent::PlayJump()
 		PlayMovementSound(JumpSnd, FeetLoc, 0.78f * FMath::FRandRange(0.92f, 1.08f), FMath::FRandRange(0.95f, 1.05f), FootstepWalkAttenuation);
 	}
 
+	if (IsLocallyControlledOwner()) PlayBreath(TEXT("plr_breath_jump"), 5, 0.3f);
 	if (USoundBase* GearJump = PickRandomSound(TEXT("/Game/_main/audio/foley/"), TEXT("iw9_mvmtstep_gear_military_light_plr_jumpland"), 9))
 	{
 		PlayMovementSound(GearJump, FeetLoc, 0.55f * GearFoleyVolume, FMath::FRandRange(0.96f, 1.06f), FootstepWalkAttenuation);
@@ -880,6 +1169,13 @@ void UMW19AudioComponent::PlayLand(float FallSpeed)
 	if (!LandSnd)
 	{
 		LandSnd = PickRandomSound(TEXT("/Game/_main/audio/footsteps/concrete/"), TEXT("step_land_concrete"), 5);
+	}
+
+	// Aterrizajes fuertes: el operador suelta el aire (hi desde ~650 cm/s, lo desde ~380 cm/s).
+	if (IsLocallyControlledOwner())
+	{
+		if (AbsFall > 650.f) PlayBreath(TEXT("plr_breath_land_hi"), 8, FMath::Lerp(0.6f, 1.0f, FMath::Clamp((AbsFall - 650.f) / 600.f, 0.f, 1.f)));
+		else if (AbsFall > 380.f) PlayBreath(TEXT("plr_breath_land_lo"), 8, 0.55f);
 	}
 
 	USoundAttenuation* LandAtten = (FallAlpha > 0.5f) ? FootstepSprintAttenuation.Get() : FootstepWalkAttenuation.Get();
@@ -1002,6 +1298,8 @@ void UMW19AudioComponent::PlayMantleAudio(int32 Tier)
 		TierStr = TEXT("56over");
 		Vol = 0.98f;
 	}
+
+	if (IsLocallyControlledOwner()) PlayBreath(TEXT("plr_breath_mantle"), 7, Tier >= 2 ? 0.7f : 0.45f);
 
 	const FString GearPrefix = FString::Printf(TEXT("iw9_mantle_gear_mil_med_%s"), TierStr);
 	const FString ClothPrefix = FString::Printf(TEXT("iw9_mantle_cloth_%s"), TierStr);

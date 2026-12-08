@@ -81,6 +81,23 @@ static TAutoConsoleVariable<float> CVarKickAttackMs(TEXT("cg_kickAttackMs"), 18.
 	TEXT("Ataque del golpe de cada tiro (ms): los impulsos de velocidad de la mira y del viewmodel entran con curva S en este tiempo (~2-3 cuadros) en vez de enteros en el cuadro del disparo. Mismo total. 0 = antes."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarKickOrganic(TEXT("cg_kickOrganic"), 0.04f,
 	TEXT("Variación orgánica del golpe entre tiros consecutivos: amplitud (fracción) de un ruido suave (no al azar puro) sobre el golpe y su duración de ataque. Media 1. 0 = apagado."), ECVF_Default);
+// Micro-asentamiento al encarar la mira justo después de esprintar o deslizarse: oscilación amortiguada solo del viewmodel
+// (no toca la vista ni el punto de impacto, no bloquea el disparo).
+static TAutoConsoleVariable<float> CVarAdsSettleFromMove(TEXT("cg_adsSettleFromMove"), 1.f,
+	TEXT("Asentamiento del arma al entrar en ADS desde sprint/slide: escala (0 = apagado)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsSettleTime(TEXT("cg_adsSettleTime"), 0.2f,
+	TEXT("Asentamiento ADS: duración (s) de la oscilación (un ciclo; se apaga del todo a 1,3x)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsSettleWindow(TEXT("cg_adsSettleWindow"), 0.3f,
+	TEXT("Asentamiento ADS: segundos después del sprint/slide en los que apuntar todavía cuenta como 'desde movimiento'."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsSettleAt(TEXT("cg_adsSettleAt"), 0.7f,
+	TEXT("Asentamiento ADS: arranca cuando la transición de ADS llega a esta fracción (el arma llegando al hombro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsSettlePitch(TEXT("cg_adsSettlePitch"), 0.4f,
+	TEXT("Asentamiento ADS: grados que cabecea hacia abajo el arma en el primer lóbulo."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsSettleRoll(TEXT("cg_adsSettleRoll"), 0.5f,
+	TEXT("Asentamiento ADS: grados de roll en el primer lóbulo (lado al azar)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarAdsSettleDrop(TEXT("cg_adsSettleDrop"), 0.15f,
+	TEXT("Asentamiento ADS: cm que baja el arma en el primer lóbulo."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarAdsSettleLog(TEXT("cg_adsSettleLog"), 0, TEXT("Pruebas: [ADSSETTLE] por cuadro mientras dura el asentamiento."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlidePitchCenterMinTrigger(TEXT("cg_slidePitchCenterMinTrigger"), -28.f,
 	TEXT("El centrado del slide solo se activa si al empezar el slide el pitch está por debajo de este valor (grados, negativo = abajo). Mirando al frente o un poco abajo el pitch no se toca. 90 = siempre (antes)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlidePitchCenterTarget(TEXT("cg_slidePitchCenterTarget"), -8.f,
@@ -150,6 +167,10 @@ namespace MW19Stance
 
 static TAutoConsoleVariable<int32> CVarADSFireFromSight(TEXT("cg_adsFireFromSight"), 1,
 	TEXT("Ghost (revisando el video M4 ADS 2026-11-28 cuadro a cuadro): la bala sale del poste delantero. 1 = en ADS el tiro sale de la mira delantera (tag_weapon_focus) con el eje del arma tal como se ve en pantalla. 0 = siempre desde la cámara al centro."), ECVF_Default);
+// Una sola lectura acústica de sala para todo el disparo (UMW19AudioComponent::QueryAcousticEnvironment, la misma de
+// impactos y pasos): interior/exterior para el aire (atmo), la cola distante y los ecos simples.
+static TAutoConsoleVariable<int32> CVarFireAcousticEnv(TEXT("snd_fireAcousticEnv"), 1,
+	TEXT("1 = el disparo usa la lectura acústica de UMW19AudioComponent (interior/exterior, eco de sala). 0 = trazas propias de antes."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarReflScale(TEXT("snd_reflScale"), 0.35f, TEXT("Multiplica el volumen de las reflexiones del disparo. Video 2026-11-30 00-38-53: con 0,35 la cola temprana de la M4 queda como MW19 (-12 dB del golpe; con 0,7 era -9)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarReflWidth(TEXT("snd_reflWidth"), 0.05f, TEXT("Ancho estéreo de las reflexiones (1 = desde la pared real, 0 = todas al frente). MW19: el arma propia suena casi mono (corr L/R 0,99-1,00)."), ECVF_Default);
 // Valores del arma: FWeaponFeelStats::ADSSightSagPerShotDeg / ADSSightSagMaxDeg / ADSSightSagReturnSec (-1 = el arma).
@@ -860,13 +881,18 @@ void AMW19Character::Tick(float DeltaTime)
 		}
 		if (Omega > KINDA_SMALL_NUMBER && DeltaTime > 0.f)
 		{
-			const float E = FMath::Exp(-Omega * DeltaTime);
+			// Por eje: el pitch con su frecuencia; el yaw algo más lento (cg_recoilAxisPhase). Lo aplicado es siempre el total.
+			auto Crit = [DeltaTime](double& X, double& V, float W)
+			{
+				const double E = FMath::Exp(-W * DeltaTime);
+				const double X1 = (X + (V + X * W) * DeltaTime) * E;
+				V = (V - (V + X * W) * (W * DeltaTime)) * E;
+				X = X1;
+			};
 			const FVector2D X0 = PendingAimKick;
-			const FVector2D V0 = AimKickVelocity;
-			const FVector2D X1 = (X0 + (V0 + X0 * Omega) * DeltaTime) * E;
-			AimKickVelocity = (V0 - (V0 + X0 * Omega) * (Omega * DeltaTime)) * E;
-			KickStep = X0 - X1;
-			PendingAimKick = X1;
+			Crit(PendingAimKick.X, AimKickVelocity.X, Omega * MW19WeaponMotion::GetRecoilAxisLateralScale());
+			Crit(PendingAimKick.Y, AimKickVelocity.Y, Omega);
+			KickStep = X0 - PendingAimKick;
 		}
 		else
 		{
@@ -2342,6 +2368,18 @@ void AMW19Character::Input_Fire()
 			const float N2 = FMath::PerlinNoise1D(KickOrganicSeed * 1.7f + 31.f + KickOrganicShot * 0.29f);
 			++KickOrganicShot;
 			const float Amp = 1.f + Org * N1 * 2.f;
+			// Golpe del cerrojo contra el tope trasero (cg_boltCycleKick): réplica chica del golpe visual de este tiro, que entra
+			// cg_boltCycleDelayMs después por la misma cola de ataque. Nunca la mira (Aim): la trepada no cambia.
+			const float Bolt = WeaponComponent && !WeaponComponent->IsSemiAuto() ? MW19WeaponMotion::GetBoltCycleKick() : 0.f;
+			if (Bolt > 0.f)
+			{
+				FKickAttack B;
+				B.Gun = (GunKickVel - Gun0) * Bolt; B.Pos = (VmKickPosVel - Pos0) * Bolt; B.Wrist = (HipWristVel - Wrist0) * Bolt;
+				B.Roll = (VmKickRollVel - Roll0) * Bolt;
+				B.Len = MW19WeaponMotion::GetBoltCycleAttackSec();
+				B.T = -MW19WeaponMotion::GetBoltCycleDelaySec();
+				KickAttacks.Add(B);
+			}
 			if (AttackSec > KINDA_SMALL_NUMBER)
 			{
 				FKickAttack K;
@@ -2364,7 +2402,7 @@ void AMW19Character::Input_Fire()
 		PendingAimKick += ShotJittered;
 		if (Omega > KINDA_SMALL_NUMBER && Punch > 0.f)
 		{
-			AimKickVelocity += ShotJittered * (Punch * Omega);
+			AimKickVelocity += FVector2D(ShotJittered.X * MW19WeaponMotion::GetRecoilAxisLateralScale(), ShotJittered.Y) * (Punch * Omega);
 		}
 		AddGunKickImpulse(); // dentro del bloque: sus impulsos también pasan por el ataque
 	}
@@ -2384,6 +2422,10 @@ void AMW19Character::Input_Fire()
 		const float VisualScale = WeaponComponent->GetWeaponRecoilStats().VisualKickScale
 			* MW19WeaponMotion::GetGunKickScale() / (ViewKick > KINDA_SMALL_NUMBER ? ViewKick : 1.f);
 		FirstPersonCamera->AddRecoilShake(ShotRecoil.Y * VisualScale, ShotRecoil.X * VisualScale, ShotRecoil.Y, ShotRecoil.X);
+		if (!WeaponComponent->IsSemiAuto())
+		{
+			FirstPersonCamera->QueueBoltKick(MW19WeaponMotion::GetBoltCycleKick(), MW19WeaponMotion::GetBoltCycleDelaySec());
+		}
 	}
 
 	PerformFireTrace();
@@ -3322,11 +3364,28 @@ void AMW19Character::PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterSh
 			if (WeakThis.IsValid() && WeakData.IsValid()) WeakThis->PlayWeaponSoundLayer(*LayerPtr, Vol);
 		}), Delay, false);
 	};
+	// Lectura acústica de sala (techo + 8 rayos, cacheada): la misma para atmo, cola distante y ecos.
+	FMW19AcousticEnv Env;
+	const bool bUseEnv = AudioComponent && FirstPersonCamera && CVarFireAcousticEnv.GetValueOnGameThread() != 0;
+	if (bUseEnv)
+	{
+		Env = AudioComponent->QueryAcousticEnvironment(FirstPersonCamera->GetComponentLocation());
+	}
 	// Con reflexiones reales del jugador (según las paredes), los ecos simples no se usan.
 	const FMW19WeaponReflections& Refl = Data->Reflections;
 	if (Refl.CloseFront.Num() + Refl.MedFront.Num() + Refl.FarFront.Num() + Refl.Distant.Num() > 0)
 	{
-		PlayReflections(Refl, S.Volume);
+		PlayReflections(Refl, S.Volume, bUseEnv ? &Env : nullptr);
+	}
+	else if (bUseEnv)
+	{
+		// Ecos simples según la sala: retardo de ida y vuelta a la pared media; en interior manda el cercano y el lejano
+		// casi no está; afuera el cercano sube con el encajonamiento (cañón urbano) y el lejano queda entero.
+		const float NearDelay = Env.EchoDelaySec > 0.f ? Env.EchoDelaySec : S.EchoNearDelay;
+		const float NearGain = Env.bIndoor ? 1.f : FMath::Lerp(0.3f, 1.f, Env.EchoGain);
+		const float FarGain = Env.bIndoor ? 0.35f : 1.f;
+		Delayed(S.EchoNear, NearDelay, S.Volume * S.EchoNearVolume * NearGain);
+		Delayed(S.EchoFar, S.EchoFarDelay, S.Volume * S.EchoFarVolume * FarGain);
 	}
 	else
 	{
@@ -3335,8 +3394,8 @@ void AMW19Character::PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterSh
 	}
 	// Aire del ambiente (atmo de MW19): interior o exterior según el techo, cortado por el tiro siguiente.
 	{
-		bool bIndoor = false;
-		if (UWorld* World = GetWorld(); World && FirstPersonCamera)
+		bool bIndoor = Env.bIndoor;
+		if (UWorld* World = GetWorld(); !bUseEnv && World && FirstPersonCamera)
 		{
 			FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19AtmoIndoor), false, this);
 			if (CurrentWeapon) Params.AddIgnoredActor(CurrentWeapon);
@@ -3510,7 +3569,7 @@ bool AMW19Character::GetGunScreenLine(FVector2D& OutFront, float& OutAngleDeg, f
 }
 
 // ---------------- Reflexiones y foley ----------------
-void AMW19Character::PlayReflections(const FMW19WeaponReflections& R, float Volume)
+void AMW19Character::PlayReflections(const FMW19WeaponReflections& R, float Volume, const FMW19AcousticEnv* Env)
 {
 	UWorld* World = GetWorld();
 	if (!World || !FirstPersonCamera)
@@ -3566,7 +3625,8 @@ void AMW19Character::PlayReflections(const FMW19WeaponReflections& R, float Volu
 		Log += FString::Printf(TEXT(" %.0f"), Dist < TNumericLimits<float>::Max() ? Dist : -1.f);
 	}
 	FVector Up;
-	const bool bIndoor = Cast(FVector::UpVector, R.IndoorCeilingDistance, Up) < R.IndoorCeilingDistance;
+	// Interior/exterior: el de la lectura acústica del disparo si la hay (misma detección que el atmo); si no, el techo propio.
+	const bool bIndoor = Env ? Env->bIndoor : Cast(FVector::UpVector, R.IndoorCeilingDistance, Up) < R.IndoorCeilingDistance;
 	if (!bIndoor)
 	{
 		// Cola del entorno abierto: 2D (viene "de todos lados"), sin sub.
@@ -3580,7 +3640,8 @@ void AMW19Character::PlayReflections(const FMW19WeaponReflections& R, float Volu
 			UGameplayStatics::SpawnSound2D(this, Tail, DV, 1.f, 0.f, GetWeaponConcurrency(TailConcurrency, CVarTailVoices.GetValueOnGameThread(), CVarTailCutFade.GetValueOnGameThread()));
 		}
 	}
-	if (CVarFireLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[REFL] frente/der/izq/atrás cm:%s %s"), *Log, bIndoor ? TEXT("interior") : TEXT("exterior"));
+	if (CVarFireLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[REFL] frente/der/izq/atrás cm:%s %s%s"), *Log, bIndoor ? TEXT("interior") : TEXT("exterior"),
+		Env ? *FString::Printf(TEXT(" (acústica: apertura %.2f, eco %.0f ms x%.2f)"), Env->Openness, Env->EchoDelaySec * 1000.f, Env->EchoGain) : TEXT(""));
 }
 
 void AMW19Character::UpdateActionSoundCues(const UMW19WeaponAnimInstance* AnimInst)
@@ -4398,7 +4459,9 @@ void AMW19Character::AddGunKickImpulse()
 	const float ArmScale = FMath::Lerp(FMath::Clamp(CVarHipArmKickScale.GetValueOnGameThread(), 0.f, 1.f), 1.f, ADSAlpha);
 	const float HipGunKickGain = FMath::Lerp(2.8f, 1.95f, ADSAlpha);
 	const float PitchKick = FMath::FRandRange(0.75f, 1.1f) * Amp * Omega * ArmScale * HipGunKickGain;
-	const float YawKick = Side * Amp * Omega * ArmScale * FMath::Lerp(1.2f, 1.4f, ADSAlpha);
+	// Yaw y roll con la frecuencia más lenta del desfase por eje: impulso escalado igual, mismo pico.
+	const float Lat = MW19WeaponMotion::GetRecoilAxisLateralScale();
+	const float YawKick = Side * Amp * Omega * Lat * ArmScale * FMath::Lerp(1.2f, 1.4f, ADSAlpha);
 	GunKickVel += FVector2D(YawKick * HipHeadroom(GunKickAngle.X * FMath::Sign(YawKick), Amp * ArmScale * 1.2f, ADSAlpha), PitchKick * HipHeadroom(GunKickAngle.Y, RiseMax * Amp * ArmScale * HipGunKickGain, ADSAlpha));
 	{
 		const float WK = CVarHipWristKick.GetValueOnGameThread() * (1.f - ADSAlpha);
@@ -4426,7 +4489,7 @@ void AMW19Character::AddGunKickImpulse()
 		}
 	}
 	const float RollKick = FMath::FRandRange(-1.f, 1.f) * FeelOv(CVarVmKickRoll, CurrentFeel.KickRollHip) * FMath::Lerp(2.2f, CurrentFeel.KickRollADSScale * 1.6f, ADSAlpha);
-	VmKickRollVel += RollKick * HipHeadroom(VmKickRoll * FMath::Sign(RollKick), FeelOv(CVarVmKickRoll, CurrentFeel.KickRollHip), ADSAlpha) * Omega;
+	VmKickRollVel += RollKick * HipHeadroom(VmKickRoll * FMath::Sign(RollKick), FeelOv(CVarVmKickRoll, CurrentFeel.KickRollHip), ADSAlpha) * Omega * Lat;
 	// Posición (X adelante, Y derecha, Z arriba, espacio de cámara): impulso directo en X/Z desde el primer frame.
 	const float JitBack = FMath::FRandRange(0.88f, 1.12f);
 	const float JitUp = FMath::FRandRange(0.88f, 1.12f);
@@ -4627,11 +4690,14 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	const float DtK = FMath::Min(DeltaTime, 0.033f); // cuadros muy largos: el resorte explícito se vuelve inestable
 	const int32 Steps = FMath::Clamp(FMath::CeilToInt(DtK / 0.004f), 1, 16);
 	const float H = DtK / Steps;
+	// Desfase por eje (cg_recoilAxisPhase): yaw y roll vuelven más lento que el pitch (que queda en su frecuencia).
+	const float OmegaL = Omega * MW19WeaponMotion::GetRecoilAxisLateralScale();
 	for (int32 i = 0; i < Steps; ++i)
 	{
-		GunKickVel += (-GunKickAngle * (Omega * Omega * HoldK) - GunKickVel * (2.f * Zeta * Omega)) * H;
+		GunKickVel.X += (-GunKickAngle.X * (OmegaL * OmegaL * HoldK) - GunKickVel.X * (2.f * Zeta * OmegaL)) * H;
+		GunKickVel.Y += (-GunKickAngle.Y * (Omega * Omega * HoldK) - GunKickVel.Y * (2.f * Zeta * Omega)) * H;
 		GunKickAngle += GunKickVel * H;
-		VmKickRollVel += (-VmKickRoll * (Omega * Omega * HoldK) - VmKickRollVel * (2.f * Zeta * Omega)) * H;
+		VmKickRollVel += (-VmKickRoll * (OmegaL * OmegaL * HoldK) - VmKickRollVel * (2.f * Zeta * OmegaL)) * H;
 		VmKickRoll += VmKickRollVel * H;
 		VmKickPosVel += (-VmKickPos * (OmegaP * OmegaP * HoldK) - VmKickPosVel * (2.f * ZetaP * OmegaP)) * H;
 		VmKickPos += VmKickPosVel * H;
@@ -4661,6 +4727,7 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	UpdateViewmodelBreath(DeltaTime);
 	UpdateStanceAnims(DeltaTime);
 	UpdateGunPlay(DeltaTime);
+	UpdateAdsSettle(DeltaTime);
 	// El codo absorbe el golpe de cadera; en ADS el retroceso hacia el ojo (varios cm) lo lleva el viewmodel entero,
 	// así que el codo solo toma un 10 % (si no, el objetivo del codo se correría ~20 cm).
 	if (UMW19WeaponAnimInstance* AI = GetArmsAnimInstance()) AI->SetRecoilCompression(-VmKickPos.X * FeelOv(CVarElbowCompressionChar, CurrentFeel.ElbowCompression) * FMath::Lerp(1.f, 0.1f, ADSAlphaK));
@@ -4678,7 +4745,8 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	}
 	if (GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
 		&& VmBreathPos.IsNearlyZero(1e-4f) && VmBreathRot.IsNearlyZero(1e-4f) && IdleSwayGunCounter.IsNearlyZero(1e-5f) && VmStanceOffset.Equals(FTransform::Identity, 1e-4f)
-		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f) && FMath::Abs(ShoulderKick) < 1e-4f)
+		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f) && FMath::Abs(ShoulderKick) < 1e-4f
+		&& AdsSettle.IsNearlyZero(1e-5f))
 	{
 		return;
 	}
@@ -4714,8 +4782,9 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	// Kick + respiración alrededor del fulcro; el hundimiento de la mira (ADS) gira alrededor del ojo como antes.
 	const float BreathKeep = 1.f - InspectProcWeight;
 	const FRotator BreathRot = VmBreathRot * BreathKeep;
-	const FQuat QK = FRotator(GunKickAngle.Y + BreathRot.Pitch, GunKickAngle.X + BreathRot.Yaw, VmKickRoll + BreathRot.Roll).Quaternion();
-	Rel.SetLocation(Pivot + QK.RotateVector(Rel.GetLocation() - Pivot) + VmKickPos + VmBreathPos * BreathKeep);
+	// + asentamiento al entrar en ADS desde sprint/slide (AdsSettle: pitch, roll, cm de altura).
+	const FQuat QK = FRotator(GunKickAngle.Y + BreathRot.Pitch + AdsSettle.X, GunKickAngle.X + BreathRot.Yaw, VmKickRoll + BreathRot.Roll + AdsSettle.Y).Quaternion();
+	Rel.SetLocation(Pivot + QK.RotateVector(Rel.GetLocation() - Pivot) + VmKickPos + VmBreathPos * BreathKeep + FVector(0.f, 0.f, AdsSettle.Z));
 	Rel.SetRotation(QK * Rel.GetRotation());
 	if (FMath::Abs(ADSSightSag) > 1e-5f)
 	{
@@ -4772,7 +4841,8 @@ void AMW19Character::AddGunPlayImpulse()
 	const float A = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
 	{
 		// Golpe al hombro: velocidad que da un pico de Amp cm en su resorte; reemplaza la que quedaba (no se acumula).
-		const float WS = 2.f * PI * FMath::Max(FeelOv(CVarShoulderKickFreq, CurrentFeel.ShoulderKickFreqHz), 0.1f);
+		// Desfase por eje: el golpe axial asienta más rápido (cg_recoilAxisShoulder); la velocidad sale de esa frecuencia: mismo pico.
+		const float WS = 2.f * PI * FMath::Max(FeelOv(CVarShoulderKickFreq, CurrentFeel.ShoulderKickFreqHz), 0.1f) * MW19WeaponMotion::GetRecoilAxisShoulderScale();
 		const float ZS = FMath::Clamp(FeelOv(CVarShoulderKickDamping, CurrentFeel.ShoulderKickDamping), 0.05f, 0.95f);
 		const float Amp = FMath::Lerp(FeelOv(CVarShoulderKickHip, CurrentFeel.ShoulderKickHip), FeelOv(CVarShoulderKickADS, CurrentFeel.ShoulderKickADS), A);
 		// Sin sorteo: no corre las secuencias al azar del juego de la mano ni de la trepada.
@@ -4790,10 +4860,12 @@ void AMW19Character::AddGunPlayImpulse()
 	const float Z = FMath::Clamp(FeelOv(CVarPlayDamping, CurrentFeel.PlayDamping), 0.05f, 0.95f);
 	// Velocidad que da un pico de 1 en este resorte: los stats quedan en cm y grados de pico de un tiro.
 	const float Gain = W * FMath::Exp(Z / FMath::Sqrt(1.f - Z * Z) * FMath::Acos(Z));
+	// El roll de muñeca va con la frecuencia más lenta del desfase por eje: su ganancia también (mismo pico).
+	const float GainRoll = MW19WeaponMotion::GetRecoilAxisLateralScale();
 	GunPlayVel += FVector(
 		FMath::Lerp(FeelOv(CVarPlayBackHip, CurrentFeel.PlayBackHip), FeelOv(CVarPlayBackADS, CurrentFeel.PlayBackADS), A) * GunPlayRand.FRandRange(0.85f, 1.15f),
 		FMath::Lerp(FeelOv(CVarPlayPitchHip, CurrentFeel.PlayPitchHip), FeelOv(CVarPlayPitchADS, CurrentFeel.PlayPitchADS), A) * GunPlayRand.FRandRange(0.8f, 1.2f),
-		FMath::Lerp(FeelOv(CVarPlayRollHip, CurrentFeel.PlayRollHip), FeelOv(CVarPlayRollADS, CurrentFeel.PlayRollADS), A) * GunPlayRand.FRandRange(0.4f, 1.f) * (GunPlayRand.FRand() < 0.5f ? -1.f : 1.f)) * Gain;
+		FMath::Lerp(FeelOv(CVarPlayRollHip, CurrentFeel.PlayRollHip), FeelOv(CVarPlayRollADS, CurrentFeel.PlayRollADS), A) * GunPlayRand.FRandRange(0.4f, 1.f) * (GunPlayRand.FRand() < 0.5f ? -1.f : 1.f) * GainRoll) * Gain;
 }
 
 void AMW19Character::UpdateGunPlay(float DeltaTime)
@@ -4825,9 +4897,11 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 	const float Dt = FMath::Min(DeltaTime, 0.033f);
 	const int32 Steps = FMath::Clamp(FMath::CeilToInt(Dt / 0.004f), 1, 16);
 	const float H = Dt / Steps;
+	const float WR = W * MW19WeaponMotion::GetRecoilAxisLateralScale(); // roll (Z) más lento: desfase por eje
 	for (int32 i = 0; i < Steps; ++i)
 	{
-		GunPlayVel += ((Target - GunPlay) * (W * W) - GunPlayVel * (2.f * Z * W)) * H;
+		const FVector Wv(W, W, WR);
+		GunPlayVel += ((Target - GunPlay) * (Wv * Wv) - GunPlayVel * (2.f * Z * Wv)) * H;
 		GunPlay += GunPlayVel * H;
 	}
 
@@ -4844,12 +4918,61 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 	}
 
 	// Golpe al hombro: resorte rápido hacia 0 (12 Hz: pico a ~20 ms, de vuelta antes del tiro siguiente a 800 RPM).
-	const float WS = 2.f * PI * FMath::Max(FeelOv(CVarShoulderKickFreq, CurrentFeel.ShoulderKickFreqHz), 0.1f);
+	const float WS = 2.f * PI * FMath::Max(FeelOv(CVarShoulderKickFreq, CurrentFeel.ShoulderKickFreqHz), 0.1f) * MW19WeaponMotion::GetRecoilAxisShoulderScale();
 	const float ZS = FMath::Clamp(FeelOv(CVarShoulderKickDamping, CurrentFeel.ShoulderKickDamping), 0.05f, 0.95f);
 	for (int32 i = 0; i < Steps; ++i)
 	{
 		ShoulderKickVel += (-ShoulderKick * (WS * WS) - ShoulderKickVel * (2.f * ZS * WS)) * H;
 		ShoulderKick += ShoulderKickVel * H;
+	}
+}
+
+void AMW19Character::UpdateAdsSettle(float DeltaTime)
+{
+	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+	if (const UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		const EMW19MovementState St = Move->GetMovementState();
+		if (St == EMW19MovementState::Sprinting || St == EMW19MovementState::Sliding) AdsSettleMoveTime = Now;
+	}
+	const bool bAim = FirstPersonCamera && FirstPersonCamera->IsAiming();
+	const float Scale = FMath::Max(CVarAdsSettleFromMove.GetValueOnGameThread(), 0.f);
+	// Se arma al apretar ADS poco después del sprint/slide y arranca cuando el arma llega al hombro.
+	if (bAim && !bAdsSettlePrevAim) bAdsSettleArmed = Scale > 0.f && Now - AdsSettleMoveTime <= CVarAdsSettleWindow.GetValueOnGameThread();
+	if (!bAim) bAdsSettleArmed = false;
+	bAdsSettlePrevAim = bAim;
+	if (bAdsSettleArmed && FirstPersonCamera && FirstPersonCamera->GetADSAlpha() >= CVarAdsSettleAt.GetValueOnGameThread())
+	{
+		bAdsSettleArmed = false;
+		AdsSettleT = 0.f;
+		AdsSettleRollSign = FMath::RandBool() ? 1.f : -1.f;
+	}
+	if (AdsSettleT < 0.f)
+	{
+		AdsSettle = FVector::ZeroVector;
+		return;
+	}
+	AdsSettleT += DeltaTime;
+	const float D = FMath::Max(CVarAdsSettleTime.GetValueOnGameThread(), 0.05f);
+	if (AdsSettleT >= D * 1.3f || Scale <= 0.f)
+	{
+		AdsSettleT = -1.f;
+		AdsSettle = FVector::ZeroVector;
+		return;
+	}
+	// Oscilación amortiguada (un ciclo en D, ζ 0,3): baja, rebota ~40 % y se apaga. Entrada y salida suaves.
+	const float W = 2.f * PI / D, Zeta = 0.3f, Wd = W * FMath::Sqrt(1.f - Zeta * Zeta);
+	const float TPeak = FMath::Atan2(Wd, Zeta * W) / Wd;
+	const float Norm = FMath::Exp(-Zeta * W * TPeak) * FMath::Sin(Wd * TPeak);
+	const float T = AdsSettleT;
+	const float S = FMath::SmoothStep(0.f, 0.025f, T) * (1.f - FMath::SmoothStep(D * 0.85f, D * 1.3f, T))
+		* FMath::Exp(-Zeta * W * T) * FMath::Sin(Wd * T) / FMath::Max(Norm, 0.01f) * Scale;
+	AdsSettle = FVector(-CVarAdsSettlePitch.GetValueOnGameThread() * S, CVarAdsSettleRoll.GetValueOnGameThread() * AdsSettleRollSign * S,
+		-CVarAdsSettleDrop.GetValueOnGameThread() * S);
+	if (CVarAdsSettleLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[ADSSETTLE] t=%.4f s=%.3f pitch=%.3f roll=%.3f z=%.3f ads=%.2f"), T, S, AdsSettle.X, AdsSettle.Y, AdsSettle.Z,
+			FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f);
 	}
 }
 

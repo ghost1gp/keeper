@@ -309,6 +309,10 @@ private:
 	float HipRecoveryDelay = 0.135f, HipRecoveryOmega = 6.5f, HipRecoveryZeta = 0.82f;
 	FVector2D RecoveryVelocity = FVector2D::ZeroVector; // °/s de la recuperación (arranque suave)
 	FVector2D PendingRecoveryDelta = FVector2D::ZeroVector;
+	// Control activo (cg_counterRecoilDamp): grados de tirón hacia abajo del cuadro y su envolvente (0-1).
+	float CounterPullDeg = 0.f;
+	float CounterPullEnv = 0.f;
+	float GetCounterPullEnvelope() const { return CounterPullEnv; }
 
 	// Munición
 	int32 AmmoInMagazine = 30;
