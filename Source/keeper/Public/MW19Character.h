@@ -93,6 +93,8 @@ struct FMW19Bullet
 	float Age = 0.f;                   // s
 	FVector StartPos = FVector::ZeroVector;
 	FVector StartDir = FVector::ForwardVector;
+	FVector EyePos = FVector::ZeroVector; // ojo del tirador al disparar: de acá se mide la distancia de los tramos de daño
+	bool bHasEye = false;
 };
 
 UCLASS()
@@ -542,6 +544,8 @@ public:
 	// Daño final de un impacto: tramo de distancia (o falloff antiguo) × multiplicador de zona.
 	UFUNCTION(BlueprintPure, Category = "MW19|Weapon|Fire")
 	float ComputeShotDamage(float DistanceCm, FName BoneName) const;
+	// Distancia (cm) con la que se calculó el daño del último impacto propio (la muestra el dummy; -1 = ninguno).
+	float GetLastDamageDistanceCm() const { return LastDamageDistanceCm; }
 
 	// ---------------- RECARGA / INSPECCIÓN ----------------
 	// Pide una recarga (tecla R). No hace nada si el cargador está lleno, no hay reserva o ya
@@ -823,6 +827,15 @@ private:
 	// Inercia adelante / atrás: X = cm hacia adelante, Y = cm hacia arriba, Z = cabeceo (grados, + = boca arriba).
 	FVector MoveLag = FVector::ZeroVector;
 	FVector MoveLagVel = FVector::ZeroVector;
+	// Roll de strafe en cadera en su propio resorte (cg_strafeRollSpring).
+	float StrafeRoll = 0.f;
+	float StrafeRollVel = 0.f;
+	// Contra-sway de giro desde la culata (cadera): X = yaw, Y = cabeceo (grados, + = boca arriba).
+	FVector2D TurnStockSway = FVector2D::ZeroVector;
+	FVector2D TurnStockSwayVel = FVector2D::ZeroVector;
+	// Grados de giro del mouse pedidos desde el último Tick (para el contra-sway, fijo a los FPS).
+	FVector2D LookDegThisFrame = FVector2D::ZeroVector;
+	float LastDamageDistanceCm = -1.f;
 	// Juego de la parte delantera (yaw, pitch en grados).
 	FVector2D GunFront = FVector2D::ZeroVector;
 	FVector2D GunFrontVel = FVector2D::ZeroVector;

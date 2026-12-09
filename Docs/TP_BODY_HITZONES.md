@@ -376,3 +376,27 @@ Cabeza (2026-12-09): ya no hay chevrón exterior (`cg_hitmarkerHeadAngle` se sac
 - Subir: `sdr_mp_raise_first_stand_ar_akilo47` / `iw9_mp_ar_mike4_raise_first_stand`, sin fundido desde la pose baja.
 - `cg_tpSwitchMatchFP` 1: se aceleran al largo del raise / drop de primera persona (x2,16 / x1,88 / x0,86).
 - 1 = clips vm_ (muñeca quebrada en TP), 0 = sin animación.
+
+## 2026-12-09 (2): daño por distancia y ragdoll con peso
+
+**Daño por distancia — auditoría.** La cadena de unidades está bien: `GetBracketDamageAtDistance` divide cm/100,
+los tramos de los DA están en metros reales y el mapa importado ya convirtió pulgadas ×2,54. Los DA coinciden con
+el panel de MW (Kastov 34/27/25 a 0/41/53 m, cabeza ×1,47; M4 34/31/26 a 0/40/58 m, cabeza ×1,206).
+La incoherencia era la **referencia de distancia**: el daño usaba el recorrido de la bala desde la boca/mira
+(en ADS ~70 cm delante del ojo) y el dummy mostraba la distancia desde el centro del actor tirador → cerca del borde
+de un tramo no coincidían (medido: 44,1 m en el daño contra 44,9 m en el dummy). Ahora ambos usan ojo→impacto en línea recta
+(`cg_damageDistFromEye 1`) y `cg_damageLog 1` imprime
+`[DMG] actor: bala X m | tramo i/N (desde A hasta B m): base D | hueso (Zona) xM = daño`. Verificado: [DMG] 34,79 m /
+[DUMMY] 34,8 m → tramo 1, 34 × 1,059 = 36; 19,71 m cabeza → 50.
+
+**Ragdoll con peso (`MW19Ragdoll.cpp`, capa en tiempo de ejecución, sin tocar los Physics Assets).**
+- `cg_ragdollGravityScale 1,6` (solo a cuerpos en el aire), `cg_ragdollMassScale 1,25`, CCD activado.
+- Tono muscular: drive SLERP de orientación hacia la pose con que murió, modo aceleración,
+  `cg_ragdollMuscleStiff 140 → cg_ragdollMuscleStiffEnd 25` en `cg_ragdollMuscleDecay 1,2` s (curva en S), damping 12 → 6.
+- Material físico propio: restitución 0 (Min), fricción 1,1 (Max).
+- Al apoyarse cada cuerpo: damping lineal 1,2 / angular 2,5; rebote cortado al 20 % solo en el primer cuadro de contacto.
+- Rescate: cápsula > 3 cm dentro del piso → velocidad justa para salir (el tono podía sostener un pie enterrado).
+- El hueco al piso se mide por cápsula, con el piso bajo cada una (el AABB incluye formas de solo impacto y un cordón
+  bajo la pierna se leía como penetración de 17 cm).
+- Resultado (`cg_ragdollLog 1`): sin capa vmax a 1,75 s = 13-29 cm/s (sigue moviéndose); con capa 2-9 cm/s quieto
+  desde ~1,25 s, hueco -0,1 a -0,5 cm, rebote 0.

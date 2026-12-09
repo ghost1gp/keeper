@@ -1456,7 +1456,12 @@ static TAutoConsoleVariable<float> CVarSwaySpringDamping(TEXT("cg_swaySpringDamp
 
 void AMW19Character::UpdateWeaponSway(float DeltaTime)
 {
-	if (!FirstPersonArmsMesh) return;
+	if (!FirstPersonArmsMesh)
+	{
+		LastRawLookInput = FVector2D::ZeroVector; // se acumula en Input_Look: sin brazos no se consume
+		LookDegThisFrame = FVector2D::ZeroVector;
+		return;
+	}
 
 	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
 
@@ -1466,9 +1471,12 @@ void AMW19Character::UpdateWeaponSway(float DeltaTime)
 	// target naturalmente es (0,0) y el InterpTo de abajo hace que vuelva sola a su lugar.
 	// En ADS el sway de giro baja a bg_weaponmotion_cinematicmotion_viewmodel_spring_ads_weight (0.1 en MW).
 	const float SpringWeight = FMath::Lerp(1.f, MW19WeaponMotion::GetSpringADSWeight(), ADSAlpha);
+	// El input crudo es el delta del mouse de ESTE cuadro: a más FPS, más chico (a 144 FPS el sway era 2,4 veces menor que a
+	// 60). Se lleva a su equivalente a 60 FPS, así las fuerzas del BP valen lo mismo a cualquier tasa de cuadros.
+	const FVector2D RawLook60 = LastRawLookInput * ((1.f / 60.f) / FMath::Max(DeltaTime, 1e-3f));
 	const FVector2D TargetSway = FVector2D(
-		FMath::Clamp(-LastRawLookInput.X * SwayYawStrength, -MaxSwayAngle, MaxSwayAngle),
-		FMath::Clamp(-LastRawLookInput.Y * SwayPitchStrength, -MaxSwayAngle, MaxSwayAngle)) * SpringWeight * (1.f - 0.5f * InspectProcWeight); // inspect: sway de giro a la mitad
+		FMath::Clamp(-RawLook60.X * SwayYawStrength, -MaxSwayAngle, MaxSwayAngle),
+		FMath::Clamp(-RawLook60.Y * SwayPitchStrength, -MaxSwayAngle, MaxSwayAngle)) * SpringWeight * (1.f - 0.5f * InspectProcWeight); // inspect: sway de giro a la mitad
 	// Resorte con algo de rebote (no InterpTo): el arma se atrasa al girar y al frenar se pasa un poco y vuelve
 	// (overshoot), como una masa colgada del hombro. cg_swaySpringDamping 1 = sin rebote.
 	const float SwayW = 2.f * PI * FMath::Max(FeelOv(CVarSwaySpringFreq, CurrentFeel.SwayFreqHz), 0.1f);
@@ -1497,8 +1505,28 @@ void AMW19Character::UpdateWeaponSway(float DeltaTime)
 		RollMultiplier = bIsWalkingOrJogging ? 1.f : IdleRollMultiplier;
 	}
 
-	const float TargetRoll = FMath::Clamp(LastRawLookInput.X * SwayRollStrength, -MaxSwayRollAngle, MaxSwayRollAngle) * RollMultiplier;
+	const float TargetRoll = FMath::Clamp(RawLook60.X * SwayRollStrength, -MaxSwayRollAngle, MaxSwayRollAngle) * RollMultiplier;
 	SwayStep(CurrentSwayRoll, SwayRollVel, TargetRoll);
+
+	// ---- Contra-sway de giro en cadera, desde la culata (video keeper_video 13-19 s) ----
+	// Por velocidad de giro del mouse en °/s (no por delta del cuadro): la boca se queda atrás y vuelve con un resorte propio,
+	// más lento que el del atraso del brazo. Se aplica en ApplyGunPlay junto al yaw de la culata (solo cadera).
+	{
+		const MW19WeaponMotion::FHipMotionTuning HM = MW19WeaponMotion::GetHipMotionTuning();
+		const FVector2D Rate = LookDegThisFrame / FMath::Max(DeltaTime, 1e-3f);
+		const FVector2D TurnTarget = FVector2D(
+			FMath::Clamp(-Rate.X / 100.f * HM.TurnStockYawPer100, -HM.TurnSwayMaxDeg, HM.TurnSwayMaxDeg),
+			FMath::Clamp(-Rate.Y / 100.f * HM.TurnStockPitchPer100, -HM.TurnSwayMaxDeg, HM.TurnSwayMaxDeg)) * (1.f - 0.5f * InspectProcWeight);
+		const float WT = 2.f * PI * HM.TurnSwayHz;
+		const float Dts = FMath::Min(DeltaTime, 0.033f);
+		const int32 N = FMath::Clamp(FMath::CeilToInt(Dts / 0.004f), 1, 16);
+		for (int32 i = 0; i < N; ++i)
+		{
+			TurnStockSwayVel += ((TurnTarget - TurnStockSway) * (WT * WT) - TurnStockSwayVel * (2.f * HM.TurnSwayDamping * WT)) * (Dts / N);
+			TurnStockSway += TurnStockSwayVel * (Dts / N);
+		}
+	}
+	LookDegThisFrame = FVector2D::ZeroVector;
 
 	// Consumido — si Input_Look no vuelve a llamarse antes del próximo Tick (mouse quieto),
 	// el target del próximo frame ya va a ser cero.
@@ -1795,7 +1823,8 @@ void AMW19Character::Input_Look(const FInputActionValue& Value)
 	// Para el sway del arma, guardamos SIEMPRE el input crudo de este frame (sin importar si
 	// hay suavizado de cámara activo o no) — es intencional que el sway reaccione al
 	// movimiento real del mouse, no a la versión ya suavizada de la cámara.
-	LastRawLookInput = RawLookInput;
+	// Se acumula (puede llegar más de un evento por cuadro) y lo consume UpdateWeaponSway.
+	LastRawLookInput += RawLookInput;
 
 	// Grados de giro pedidos (para el desfase de miras al girar en ADS): solo el mouse, sin el recoil de la Control Rotation.
 	{
@@ -1811,6 +1840,7 @@ PRAGMA_DISABLE_DEPRECATION_WARNINGS
 PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 		TurnGapLookDeg += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
+		LookDegThisFrame += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
 	}
 
 	if (LookSmoothingSpeed <= 0.f)
@@ -2675,6 +2705,11 @@ void AMW19Character::PerformFireTrace()
 	NewBullet.Vel = FireDirection * SpeedCms;
 	NewBullet.StartPos = TraceStart;
 	NewBullet.StartDir = FireDirection;
+	if (FirstPersonCamera)
+	{
+		NewBullet.EyePos = FirstPersonCamera->GetComponentLocation();
+		NewBullet.bHasEye = true;
+	}
 	// Punto de impacto previsto (mismo vuelo sin blancos que se muevan): para la trazadora y OnWeaponFired.
 	FHitResult Hit;
 	FVector HitLocation;
@@ -2832,6 +2867,9 @@ void AMW19Character::IntegrateBullet(FMW19Bullet& B, float Dt, FVector& OutNewPo
 	OutNewPos = B.Pos + B.Vel * Dt;
 }
 
+static TAutoConsoleVariable<int32> CVarDamageDistFromEye(TEXT("cg_damageDistFromEye"), 1,
+	TEXT("1 = la distancia de los tramos de daño es la recta del ojo del tirador al impacto. 0 = el recorrido de la bala desde el guion / la boca (antes)."), ECVF_Default);
+
 bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 {
 	if (!GetWorld() || Dt <= 0.f)
@@ -2856,7 +2894,10 @@ bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 				const FVector OnLine = B.StartPos + B.StartDir * FVector::DotProduct(Rel, B.StartDir);
 				UE_LOG(LogKeeper, Display, TEXT("[BULLET] vuelo %.3f s, %.1f m, caida %.1f cm, %.0f m/s"), B.Age + H * 0.5f, B.Traveled / 100.f, (OnLine.Z - Hit.ImpactPoint.Z), B.Vel.Size() / 100.f);
 			}
-			ResolveBulletHit(Hit, B.Vel.GetSafeNormal(), B.Traveled);
+			// Distancia de los tramos de daño: en línea recta del ojo del tirador al impacto (la que ve el jugador y la de IW). El
+			// recorrido de la bala arranca en el guion (en ADS ~70 cm delante del ojo) y en el borde de un tramo cambiaba el daño.
+			const float DmgDist = (B.bHasEye && CVarDamageDistFromEye.GetValueOnGameThread() != 0) ? (float)FVector::Dist(B.EyePos, Hit.ImpactPoint) : B.Traveled;
+			ResolveBulletHit(Hit, B.Vel.GetSafeNormal(), DmgDist);
 			return true;
 		}
 		B.Traveled += FVector::Dist(B.Pos, NewPos);
@@ -2909,6 +2950,9 @@ bool AMW19Character::PredictBulletImpact(const FMW19Bullet& Start, FHitResult& O
 	return false;
 }
 
+static TAutoConsoleVariable<int32> CVarDamageLog(TEXT("cg_damageLog"), 1,
+	TEXT("1 = [DMG] por impacto: distancia recorrida por la bala en metros, tramo de daño, zona y daño aplicado."), ECVF_Default);
+
 void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir, float DistanceCm)
 {
 	if (CVarFireLog.GetValueOnGameThread() != 0)
@@ -2919,6 +2963,29 @@ void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir,
 	if (Hit.GetActor())
 	{
 		const float Damage = ComputeShotDamage(DistanceCm, Hit.BoneName);
+		LastDamageDistanceCm = DistanceCm;
+		if (CVarDamageLog.GetValueOnGameThread() != 0)
+		{
+			// Distancia que recorrió la bala (cm de Unreal / 100 = metros reales; el mapa importado ya pasó pulgadas x 2,54) y el
+			// tramo de daño en el que cae.
+			FString Bracket = TEXT("sin tramos");
+			if (CurrentWeapon)
+			{
+				const TArray<FWeaponDamageRangeBracket>& R = CurrentWeapon->GetAggregatedStats().Full.DamageRanges;
+				for (int32 i = R.Num() - 1; i >= 0; --i)
+				{
+					if (DistanceCm / 100.f >= R[i].StartMeters || i == 0)
+					{
+						Bracket = FString::Printf(TEXT("tramo %d/%d (desde %.0f m%s): base %.0f"), i + 1, R.Num(), R[i].StartMeters,
+							R.IsValidIndex(i + 1) ? *FString::Printf(TEXT(" hasta %.0f m"), R[i + 1].StartMeters) : TEXT(" en adelante"), R[i].Damage);
+						break;
+					}
+				}
+			}
+			const EWeaponHitZone Zone = ResolveHitZone(Hit.BoneName);
+			UE_LOG(LogKeeper, Display, TEXT("[DMG] %s: bala %.2f m (%.0f cm) | %s | %s (%s) x%.3f = %.2f de dano"), *GetNameSafe(Hit.GetActor()), DistanceCm / 100.f, DistanceCm,
+				*Bracket, Hit.BoneName.IsNone() ? TEXT("(sin hueso)") : *Hit.BoneName.ToString(), *StaticEnum<EWeaponHitZone>()->GetNameStringByValue((int64)Zone), GetHitZoneMultiplier(Zone), Damage);
+		}
 		if (!Hit.BoneName.IsNone())
 		{
 			const EWeaponHitZone Zone = ResolveHitZone(Hit.BoneName);
@@ -4751,7 +4818,7 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	if (GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
 		&& VmBreathPos.IsNearlyZero(1e-4f) && VmBreathRot.IsNearlyZero(1e-4f) && IdleSwayGunCounter.IsNearlyZero(1e-5f) && VmStanceOffset.Equals(FTransform::Identity, 1e-4f)
 		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f) && FMath::Abs(ShoulderKick) < 1e-4f
-		&& FMath::Abs(GunHipYaw) < 1e-4f && StrafeLag.IsNearlyZero(1e-4f) && MoveLag.IsNearlyZero(1e-4f)
+		&& FMath::Abs(GunHipYaw) < 1e-4f && StrafeLag.IsNearlyZero(1e-4f) && MoveLag.IsNearlyZero(1e-4f) && FMath::Abs(StrafeRoll) < 1e-4f && TurnStockSway.IsNearlyZero(1e-4f)
 		&& AdsSettle.IsNearlyZero(1e-5f))
 	{
 		return;
@@ -4918,7 +4985,7 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 	// En ADS el balanceo va solo en roll: el cabeceo despegaría el alza del guión al caminar.
 	Target.Y = FMath::PerlinNoise1D(GunPlayTime * 1.3f + 5.7f) * Sway * (1.f - A);
 	Target.Z = FMath::PerlinNoise1D(GunPlayTime * 1.1f + 43.9f) * Sway * 1.5f
-		+ LatN * FeelOv(CVarPlayMoveRoll, CurrentFeel.PlayMoveRoll) * StrafeRollScale * MoveW
+		+ LatN * FeelOv(CVarPlayMoveRoll, CurrentFeel.PlayMoveRoll) * StrafeRollScale * MoveW * (HM.bStrafeRollSpring ? A : 1.f)
 		+ YawRate / 180.f * FeelOv(CVarPlayLookRoll, CurrentFeel.PlayLookRoll) * MoveW
 		- AimRate / 5.f * FeelOv(CVarPlayAimRoll, CurrentFeel.PlayAimRoll);
 
@@ -4956,6 +5023,8 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 			FwdN > 0.f ? -HM.MoveFwdLagCm * FwdN : -HM.MoveBackLagCm * FwdN,
 			-HM.MoveDropCm * SpeedN,
 			FwdN > 0.f ? HM.MoveFwdPitchDeg * FwdN : -HM.MoveBackPitchDeg * FwdN) * (HipW * SprintK);
+		// Roll de costado en cadera en su propio resorte (en ADS sigue en el del juego): al frenar se pasa al otro lado y vuelve.
+		const float RollTarget = HM.bStrafeRollSpring ? LatN * FeelOv(CVarPlayMoveRoll, CurrentFeel.PlayMoveRoll) * StrafeRollScale * MoveW * HipW : 0.f;
 		const float WL = 2.f * PI * HM.StrafeLagHz;
 		for (int32 i = 0; i < Steps; ++i)
 		{
@@ -4963,12 +5032,14 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 			StrafeLag += StrafeLagVel * H;
 			MoveLagVel += ((MoveTarget - MoveLag) * (WL * WL) - MoveLagVel * (2.f * HM.StrafeLagDamping * WL)) * H;
 			MoveLag += MoveLagVel * H;
+			StrafeRollVel += ((RollTarget - StrafeRoll) * (WL * WL) - StrafeRollVel * (2.f * HM.StrafeRollDamping * WL)) * H;
+			StrafeRoll += StrafeRollVel * H;
 		}
 	}
 	if (CVarHipMotionLog.GetValueOnGameThread() != 0 && IsLocallyControlled())
 	{
-		UE_LOG(LogKeeper, Display, TEXT("[HIPMOTION] t=%.3f lat=%.0f fwd=%.0f roll=%.2f pitch=%.2f lagcm=%.2f lagyaw=%.2f fwdcm=%.2f dropcm=%.2f movepitch=%.2f danceyaw=%.2f ads=%.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
-			StrafeLatVel, StrafeFwdVel, GunPlay.Z, GunPlay.Y, StrafeLag.X, StrafeLag.Y, MoveLag.X, MoveLag.Y, MoveLag.Z, GunHipYaw, A);
+		UE_LOG(LogKeeper, Display, TEXT("[HIPMOTION] t=%.3f lat=%.0f fwd=%.0f roll=%.2f pitch=%.2f strafeRoll=%.2f turnYaw=%.2f turnPitch=%.2f lagcm=%.2f lagyaw=%.2f fwdcm=%.2f dropcm=%.2f movepitch=%.2f danceyaw=%.2f ads=%.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
+			StrafeLatVel, StrafeFwdVel, GunPlay.Z, GunPlay.Y, StrafeRoll, TurnStockSway.X, TurnStockSway.Y, StrafeLag.X, StrafeLag.Y, MoveLag.X, MoveLag.Y, MoveLag.Z, GunHipYaw, A);
 	}
 
 	// Parte delantera: vuelve a una deriva lenta de Perlin (no a un punto clavado).
@@ -5048,10 +5119,11 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 	// El golpe al hombro no depende de cg_gunPlay (es parte del retroceso, no del juego de la mano).
 	const float Shoulder = ShoulderKick * (1.f - InspectProcWeight);
 	const float HipOnly = Scale * (1.f - (FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f)); // en ADS no corren la mira
-	const float HipYaw = (GunHipYaw + StrafeLag.Y) * HipOnly;
+	const float HipYaw = (GunHipYaw + StrafeLag.Y + TurnStockSway.X) * HipOnly;
 	const float LagCm = StrafeLag.X * HipOnly;
-	const FVector MoveL = MoveLag * HipOnly;
-	if ((Scale <= 0.f || GunPlay.IsNearlyZero(1e-4f)) && FMath::Abs(Shoulder) < 1e-4f && FMath::Abs(HipYaw) < 1e-4f && FMath::Abs(LagCm) < 1e-4f && MoveL.IsNearlyZero(1e-4f))
+	const FVector MoveL = (MoveLag + FVector(0.f, 0.f, TurnStockSway.Y)) * HipOnly;
+	const float RollDeg = GunPlay.Z * Scale + StrafeRoll * Scale; // el resorte del strafe ya trae el peso de cadera
+	if ((Scale <= 0.f || (GunPlay.IsNearlyZero(1e-4f) && FMath::Abs(StrafeRoll) < 1e-4f)) && FMath::Abs(Shoulder) < 1e-4f && FMath::Abs(HipYaw) < 1e-4f && FMath::Abs(LagCm) < 1e-4f && MoveL.IsNearlyZero(1e-4f))
 	{
 		return;
 	}
@@ -5075,7 +5147,7 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 	{
 		return;
 	}
-	const FQuat Q = FQuat(Line, FMath::DegreesToRadians(-GunPlay.Z * Scale)) * FRotator(GunPlay.Y * Scale, 0.f, 0.f).Quaternion();
+	const FQuat Q = FQuat(Line, FMath::DegreesToRadians(-RollDeg)) * FRotator(GunPlay.Y * Scale, 0.f, 0.f).Quaternion();
 	InOutArmsRel.SetLocation(Pivot + Q.RotateVector(InOutArmsRel.GetLocation() - Pivot) - Line * (GunPlay.X * Scale + Shoulder));
 	InOutArmsRel.SetRotation(Q * InOutArmsRel.GetRotation());
 	if (FMath::Abs(HipYaw) >= 1e-4f || FMath::Abs(LagCm) >= 1e-4f || !MoveL.IsNearlyZero(1e-4f))

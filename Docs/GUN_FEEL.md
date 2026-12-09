@@ -762,3 +762,27 @@ Valores a 300 cm/s. Medido adelante a 450: 1,05 cm, -2,1°, 0,6 cm abajo.
 **Recarga en sprint** (`cg_sprintReload` 1): recargar no corta el sprint, esprintar no cancela la recarga y la auto-recarga en vacío entra esprintando. 0 = antes.
 
 **Slide**: `SlideFriction` 0,23 (antes 0,35), `SlideJumpSpeedScale` 0,92 (antes 0,82), `SlideJumpAirBraking` 220 (antes 420). El BP hereda los defaults. Medido: 856 -> 373 u/s en 1 s; el slide cancel sale a 663 u/s.
+
+## 2026-12-09 (2): canteo de strafe y contra-sway de giro en cadera, contra video
+
+Referencias: `Saved/ref/kastov-hip-spread-in-movmnt.mp4` (2-14 s, parches de mira delantera y reloj) y
+`Saved/ref/keeper_video_25-11-13-33.mp4` (12,5-19,5 s; el yaw sale de la brújula del HUD, ~6,84 px/° a 960 px).
+
+**Strafe (MW):** mira delantera ~13-20 px de lado, roll 4-6°, al frenar se pasa a ~-2° y vuelve en ~0,15 s.
+En keeper la animación de paso lateral sola ya corre el arma ~40 px; la inercia vieja (1,6 cm / 2,5°) sumaba
+otros 26-40 px (≈3× el video). Quedó:
+- `cg_strafeLagCm` 1,6 → **0,5**, `cg_strafeLagYaw` 2,5 → **1,0** (a 364 cm/s: -0,61 cm / -1,2°).
+- `cg_strafeRollHip` 2,2 → **2,6**, ahora en su propio resorte (`cg_strafeRollSpring 1`, `cg_strafeRollDamping 0,15`):
+  pico 4,2-4,4° y al frenar se pasa ~-1° al otro lado (0,35 casi no se pasaba: el frenado es una rampa).
+
+**Giro con el mouse (MW):** a 150-300°/s el arma se corre ~15-20 px (reloj) y hasta 27-32 px (alza) contra el
+giro: la mira se mueve 1,3-1,6× la muñeca → hay rotación además de traslación. Vuelve 50 % en 0,1 s y 75 % en 0,2 s.
+En keeper el contra-sway estaba muerto por tres causas:
+1. `BP_MW19Character` pisa `SwayYawStrength 0,12` / `SwayPitchStrength 0,2` (el header dice 1,5) y `cg_swayScale 0,8`.
+2. El objetivo usaba el delta crudo del mouse por cuadro → dependía de los FPS (a 144 fps 2,4× menos que a 60).
+3. Lo que se veía (21-24 px a 200°/s) era casi todo el stride de MW (`cg_weaponStrideTurnFactor`); sin él quedaban 2-7 px.
+
+Arreglo: el input se acumula por cuadro y se normaliza a 60 fps, y hay un resorte nuevo de giro con pivote en la
+culata: `cg_turnSwayYaw 0,7` (° por cada 100°/s), `cg_turnSwayPitch 0,5`, `cg_turnSwayFreq 2,6` Hz,
+`cg_turnSwayDamping 0,5`, `cg_turnSwayMax 3`. Medido con `cg_hipMotionLog`: girando a 200°/s → -1,4° de yaw del arma,
+vuelve ~70 % en 0,1 s con un pequeño pase (+0,2°).

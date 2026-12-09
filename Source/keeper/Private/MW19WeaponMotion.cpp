@@ -328,18 +328,38 @@ static TAutoConsoleVariable<float> CVarBoltCycleAttackMs(TEXT("cg_boltCycleAttac
 // dirección cruza al otro lado con un vaivén, como la muñeca de MW19/MWII.
 static TAutoConsoleVariable<int32> CVarStrafeMotion(TEXT("cg_strafeMotion"), 1,
 	TEXT("1 = canteo e inercia lateral de strafe en cadera (pulido 2026-12-09). 0 = como antes."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarStrafeRollHip(TEXT("cg_strafeRollHip"), 2.2f,
+static TAutoConsoleVariable<float> CVarStrafeRollHip(TEXT("cg_strafeRollHip"), 2.6f,
 	TEXT("Strafe: multiplicador del roll de costado (PlayMoveRoll del arma) en cadera. En ADS vuelve a 1."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStrafeVelTau(TEXT("cg_strafeVelTau"), 0.07f,
 	TEXT("Strafe: constante de tiempo (s) del filtro de la velocidad lateral que empuja roll e inercia."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarStrafeLagCm(TEXT("cg_strafeLagCm"), 1.6f,
+static TAutoConsoleVariable<float> CVarStrafeLagCm(TEXT("cg_strafeLagCm"), 0.5f,
 	TEXT("Strafe: cm que el arma se queda atrás yendo de costado a 300 cm/s (cadera)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarStrafeLagYaw(TEXT("cg_strafeLagYaw"), 2.5f,
+static TAutoConsoleVariable<float> CVarStrafeLagYaw(TEXT("cg_strafeLagYaw"), 1.0f,
 	TEXT("Strafe: grados de yaw de muñeca yendo de costado a 300 cm/s (la boca se queda atrás; cadera)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStrafeLagFreq(TEXT("cg_strafeLagFreq"), 3.2f,
 	TEXT("Strafe: frecuencia (Hz) del resorte de la inercia lateral."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStrafeLagDamping(TEXT("cg_strafeLagDamping"), 0.5f,
 	TEXT("Strafe: amortiguación de la inercia lateral (< 1 = cruza al otro lado al cambiar de dirección)."), ECVF_Default);
+// Video kastov-hip-spread-in-movmnt (2026-12-09, ronda 2): de costado el guion se corre ~15-20 px (960 px) y el arma rolea
+// 4-6°; al frenar el roll se pasa al otro lado (~-2°) y vuelve. La animación de caminar de costado de keeper ya corre el
+// arma ~40 px por sí sola, así que la inercia vuelve a valores chicos (antes 1,6 cm / 2,5°) y el roll va a su propio resorte.
+static TAutoConsoleVariable<int32> CVarStrafeRollSpring(TEXT("cg_strafeRollSpring"), 1,
+	TEXT("Strafe en cadera: 1 = el roll de costado va en su propio resorte (frecuencia de cg_strafeLagFreq, amortiguación cg_strafeRollDamping): al frenar se pasa al otro lado como en el video. 0 = en el resorte del juego del disparo (antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrafeRollDamping(TEXT("cg_strafeRollDamping"), 0.15f,
+	TEXT("Strafe en cadera: amortiguación del resorte del roll (0,15 = al frenar se pasa ~1° al otro lado, como el video; 0,35 casi no se pasaba por la rampa de frenado)."), ECVF_Default);
+// Contra-sway de giro en cadera (2026-12-09): video keeper_video_25-11-13-33, 13-19 s. Girando a 200-300°/s el arma se
+// corre ~20 px (a 960) al lado contrario y el guion ~1,5 veces más que la muñeca (gira desde la culata); vuelve en ~0,2 s.
+static TAutoConsoleVariable<float> CVarTurnStockYaw(TEXT("cg_turnSwayYaw"), 0.7f,
+	TEXT("Cadera: grados que la boca se queda atrás (pivote en la culata) por cada 100°/s de giro horizontal del mouse. 0 = apagado."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTurnStockPitch(TEXT("cg_turnSwayPitch"), 0.5f,
+	TEXT("Cadera: grados que la boca se queda atrás por cada 100°/s de giro vertical del mouse."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTurnSwayFreq(TEXT("cg_turnSwayFreq"), 2.6f,
+	TEXT("Cadera: frecuencia (Hz) del resorte del contra-sway de giro desde la culata."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTurnSwayDamping(TEXT("cg_turnSwayDamping"), 0.5f,
+	TEXT("Cadera: amortiguación del contra-sway de giro (< 1 = se pasa un poco al frenar el mouse)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTurnSwayMax(TEXT("cg_turnSwayMax"), 3.f,
+	TEXT("Cadera: tope (grados) del contra-sway de giro desde la culata."), ECVF_Default);
+
 // 8 direcciones (2026-12-09): adelante / atrás con cabeceo e inercia propios y caída al moverse, en el mismo resorte.
 static TAutoConsoleVariable<float> CVarMoveFwdLagCm(TEXT("cg_moveFwdLagCm"), 0.7f,
 	TEXT("Caminando adelante a 300 cm/s: cm que el arma se queda atrás (hacia la cámara). Cadera."), ECVF_Default);
@@ -386,6 +406,15 @@ namespace MW19WeaponMotion
 			T.MoveBackPitchDeg = CVarMoveBackPitch.GetValueOnGameThread();
 			T.MoveDropCm = CVarMoveDropCm.GetValueOnGameThread();
 			T.MoveSprintScale = FMath::Clamp(CVarMoveSprintScale.GetValueOnGameThread(), 0.f, 1.f);
+			T.bStrafeRollSpring = CVarStrafeRollSpring.GetValueOnGameThread() != 0;
+			T.StrafeRollDamping = FMath::Clamp(CVarStrafeRollDamping.GetValueOnGameThread(), 0.05f, 2.f);
+		}
+		{
+			T.TurnStockYawPer100 = CVarTurnStockYaw.GetValueOnGameThread();
+			T.TurnStockPitchPer100 = CVarTurnStockPitch.GetValueOnGameThread();
+			T.TurnSwayHz = FMath::Max(CVarTurnSwayFreq.GetValueOnGameThread(), 0.1f);
+			T.TurnSwayDamping = FMath::Clamp(CVarTurnSwayDamping.GetValueOnGameThread(), 0.05f, 2.f);
+			T.TurnSwayMaxDeg = FMath::Max(CVarTurnSwayMax.GetValueOnGameThread(), 0.f);
 		}
 		if (CVarHipDance.GetValueOnGameThread() != 0)
 		{

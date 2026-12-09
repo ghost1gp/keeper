@@ -38,6 +38,15 @@ namespace MW19WeaponMotion
 		float MoveBackPitchDeg = 0.f; // cabeceo yendo atrás (positivo = boca arriba)
 		float MoveDropCm = 0.f;       // cm que baja el arma moviéndose a 300 cm/s en cualquier dirección
 		float MoveSprintScale = 1.f;  // fracción de toda la inercia de movimiento que queda esprintando (la pose de sprint manda)
+		// Roll de strafe en cadera en su propio resorte (el del juego del disparo es rápido y no se pasa al frenar).
+		bool bStrafeRollSpring = false;
+		float StrafeRollDamping = 0.15f;
+		// Contra-sway de giro en cadera, desde la culata: grados por cada 100°/s de giro del mouse (fijo a los FPS).
+		float TurnStockYawPer100 = 0.f;
+		float TurnStockPitchPer100 = 0.f;
+		float TurnSwayHz = 2.6f;
+		float TurnSwayDamping = 0.5f;
+		float TurnSwayMaxDeg = 3.f;
 		float DanceYawDeg = 0.f;     // grados de yaw por tiro en cadera, pivote en la culata
 		float DanceAlternate = 0.5f; // probabilidad de que el tiro siguiente vaya al lado contrario
 		float DanceRollCouple = 0.f; // probabilidad de que el roll del tiro siga al lado del yaw (muñeca que acompaña)

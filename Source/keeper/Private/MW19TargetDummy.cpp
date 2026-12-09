@@ -234,7 +234,9 @@ float AMW19TargetDummy::TakeDamage(float DamageAmount, FDamageEvent const& Damag
 	const FColor Color = Zone == EWeaponHitZone::Head ? FColor::Red : Zone == EWeaponHitZone::Neck ? FColor::Orange
 		: (Zone == EWeaponHitZone::UpperTorso || Zone == EWeaponHitZone::LowerTorso) ? FColor::Yellow : FColor::White;
 	// Distancia del tirador y daño base del tramo (antes de la zona): muestra la caída por distancia.
-	const float DistM = DamageCauser ? FVector::Dist(DamageCauser->GetActorLocation(), Where) / 100.f : 0.f;
+	// La misma distancia con la que el tirador calculó el daño (ojo -> impacto); si no la hay, del actor al impacto.
+	const float DistM = (Shooter && Shooter->GetLastDamageDistanceCm() >= 0.f) ? Shooter->GetLastDamageDistanceCm() / 100.f
+		: (DamageCauser ? FVector::Dist(DamageCauser->GetActorLocation(), Where) / 100.f : 0.f);
 	const FString Msg = FString::Printf(TEXT("[DUMMY] tiro %d a %.1f m: %s -> %s, base %.1f x%.2f = %.1f de dano | vida %.0f/%.0f"), Shots, DistM,
 		Bone.IsNone() ? TEXT("(sin hueso)") : *Bone.ToString(), *ZoneName, Mult > 0.f ? DamageAmount / Mult : DamageAmount, Mult, DamageAmount,
 		FMath::Max(Health, 0.f), MaxHealth);
