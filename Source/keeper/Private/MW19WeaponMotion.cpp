@@ -164,6 +164,10 @@ static TAutoConsoleVariable<float> CVarZPitchPerCm(
 static TAutoConsoleVariable<float> CVarZAdsScale(
 	TEXT("cg_weaponZAdsScale"), 0.35f,
 	TEXT("Modo inercial: fracción del movimiento vertical de salto que queda en ADS (sin video de MW19 en ADS; 0,35 deja la mira como antes)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarZAdsUpScale(
+	TEXT("cg_weaponZAdsUpScale"), 0.08f,
+	TEXT("Modo inercial: fracción de la SUBIDA del arma (flotar en el aire, rebote) que queda en ADS. El arma sube entera y el alza/cajón ")
+	TEXT("de la Kastov está a 10 cm del ojo (el guión a 62): con 0,35 el cajón subía 71 px y tapaba el guión. La bajada sigue con cg_weaponZAdsScale."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarLandImpulse(
 	TEXT("cg_weaponLandImpulse"), 4.f,
 	TEXT("Golpe hacia abajo del arma al aterrizar, en cm/s por cada m/s de caída (nuestro)."), ECVF_Default);
@@ -639,7 +643,9 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 
 		if (!FMath::IsNearlyZero(WeaponZSpringPos, 0.001f) && (ZPerMs > 0.f || bInertial))
 		{
-			const float ZAdsW = bInertial ? FMath::Lerp(1.f, CVarZAdsScale.GetValueOnGameThread(), ADSAlpha) : 1.f;
+			// En ADS la subida (cajón hacia la línea de mira) queda mucho más chica que la bajada (que no tapa nada).
+			const float ZAdsK = WeaponZSpringPos > 0.f ? CVarZAdsUpScale.GetValueOnGameThread() : CVarZAdsScale.GetValueOnGameThread();
+			const float ZAdsW = bInertial ? FMath::Lerp(1.f, ZAdsK, ADSAlpha) : 1.f;
 			OffsetCm.Z += WeaponZSpringPos * ZAdsW;
 			PitchDeg += WeaponZSpringPos * ZAdsW * (bInertial ? CVarZPitchPerCm.GetValueOnGameThread() : CVarZVelPitch.GetValueOnGameThread() / ZPerMs);
 		}

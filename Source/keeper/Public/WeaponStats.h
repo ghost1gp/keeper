@@ -648,7 +648,7 @@ struct FWeaponFeelStats
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontHip = 0.75f; // grados de pico por tiro, dirección al azar. cg_playFrontHip
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontADS = 0.3348f; // cg_playFrontADS. 2026-12-07: x0,93 (0,36), mano izquierda 7 % más firme en ADS
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayHip = 0.65f; // grados de deriva lenta sin disparar. cg_playFrontSwayHip
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayADS = 0.3534f; // cg_playFrontSwayADS. 2026-12-07: x0,93 (0,38)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontSwayADS = 0.31806f; // cg_playFrontSwayADS. 2026-12-07: x0,93 (0,38); 2026-12-09: x0,90 (0,3534)
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontFreqHz = 8.f; // cg_playFrontFreq
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Juego") float PlayFrontDamping = 0.35f; // cg_playFrontDamping
 

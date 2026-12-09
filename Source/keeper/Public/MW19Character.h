@@ -823,6 +823,11 @@ private:
 	FVector2D StrafeLag = FVector2D::ZeroVector;
 	FVector2D StrafeLagVel = FVector2D::ZeroVector;
 	float StrafeLatVel = 0.f; // velocidad lateral filtrada (cm/s)
+	// Rapidez "de compuerta" (cm/s): la que decide qué partes del sway se apagan al caminar. Con tecla de movimiento apretada no
+	// baja de 150 (al invertir A-D la rapidez real cae a 0 tres cuadros) y pasa por un resorte crítico (~0,1 s).
+	float MoveGateSpeed = 0.f;
+	float MoveGateSpeedVel = 0.f;
+	void UpdateMoveGateSpeed(float DeltaTime);
 	float StrafeFwdVel = 0.f; // velocidad hacia adelante filtrada (cm/s)
 	// Inercia adelante / atrás: X = cm hacia adelante, Y = cm hacia arriba, Z = cabeceo (grados, + = boca arriba).
 	FVector MoveLag = FVector::ZeroVector;

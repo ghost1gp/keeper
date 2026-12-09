@@ -21,6 +21,12 @@ static TAutoConsoleVariable<float> CVarRecoverTau(TEXT("cg_recoilRecoverTau"), -
 	TEXT("Constante de tiempo (s) de la cola de la recuperación del recoil: cuanto más alta, más suave llega al centro. -1 = la del arma."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarRecoverRamp(TEXT("cg_recoilRecoverRamp"), -1.f,
 	TEXT("Segundos que tarda la recuperación en tomar velocidad (arranque suave). 0 = instantáneo. -1 = la del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRecoilRefireKeep(TEXT("cg_recoilRefireKeep"), 1.f,
+	TEXT("Ráfagas cortas seguidas: fracción de la velocidad de vuelta que queda al volver a disparar (antes 0,25 y se congelaba)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRecoilRefireRepay(TEXT("cg_recoilRefireRepay"), 0.04f,
+	TEXT("Ráfagas cortas seguidas: constante de tiempo (s) con que se devuelve lo que la cámara bajó al deslizarse (el patrón no cambia)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRecoilRefireCoast(TEXT("cg_recoilRefireCoast"), 0.025f,
+	TEXT("Ráfagas cortas seguidas: constante de tiempo (s) con que la caída se apaga al volver a disparar. 0 = se corta en el cuadro (antes)."), ECVF_Default);
 
 // Control activo del jugador: mientras tira el mouse hacia abajo (durante o justo después de la ráfaga) la recuperación
 // automática se frena en proporción, para no sumar su bajada encima de la mano ni hundir la mira al soltar el gatillo.
@@ -324,8 +330,9 @@ FVector2D UMW19WeaponComponent::FireShot()
 
 	// Solo una fracción del kick se recupera sola después; el resto lo compensa el jugador.
 	AccumulatedRecoilOffset += ShotRecoil * RecoilRecoveryFraction * (1.f - FMath::Clamp(WeaponRecoil.ViewKickMaintainFraction, 0.f, 1.f));
-	// Interrupción fluida: amortiguamos la velocidad de recuperación en curso en vez de cortarla a cero de golpe.
-	RecoveryVelocity *= 0.25;
+	// Interrupción fluida: la velocidad de recuperación en curso no se corta (antes x0,25 y, con el retraso, se congelaba en el
+	// mismo cuadro: la caída frenaba en seco antes de la subida). Se desliza y se apaga en cg_recoilRefireCoast (ver TickRecoil).
+	RecoveryVelocity *= FMath::Clamp(CVarRecoilRefireKeep.GetValueOnGameThread(), 0.f, 1.f);
 
 	ShotsFiredInBurst++;
 	// Fuego continuo: se arrastra el sobrante del frame para que la cadencia sea exacta (600 rpm = 100 ms
@@ -672,6 +679,32 @@ void UMW19WeaponComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		RecoverSpring(AccumulatedRecoilOffset.X, RecoveryVelocity.X, HSpeed > 0.f ? HSpeed : FallbackSpeed, DeltaTime, Omega * MW19WeaponMotion::GetRecoilAxisLateralScale());
 		RecoverSpring(AccumulatedRecoilOffset.Y, RecoveryVelocity.Y, VSpeed > 0.f ? VSpeed : FallbackSpeed, DeltaTime * PitchTimeScale, Omega);
 		PendingRecoveryDelta += AccumulatedRecoilOffset - Before;
+	}
+	else if (DeltaTime > 0.f && !RecoveryVelocity.IsNearlyZero(1e-3))
+	{
+		// Re-disparo en plena vuelta: la caída se desliza y se apaga en ~2 cuadros mientras sube la patada (transición orgánica).
+		// Solo mueve la cámara: el recoil acumulado no cambia y lo bajado se devuelve abajo, así el patrón queda idéntico.
+		const float Coast = CVarRecoilRefireCoast.GetValueOnGameThread();
+		if (Coast > 0.f)
+		{
+			const double Decay = FMath::Exp(-DeltaTime / Coast);
+			const FVector2D Step = FVector2D(RecoveryVelocity) * (Coast * (1.0 - Decay)); // integral exacta de v·e^(-t/τ)
+			PendingRecoveryDelta += Step;
+			RecoilCoastDebt += Step;
+			RecoveryVelocity *= Decay;
+		}
+		else
+		{
+			RecoveryVelocity = FVector2D::ZeroVector;
+		}
+	}
+	if (DeltaTime > 0.f && !RecoilCoastDebt.IsNearlyZero(1e-5))
+	{
+		// Devolución suave (cg_recoilRefireRepay): la patada sube un poco más empinada y llega al mismo pico que antes.
+		const float Repay = FMath::Max(CVarRecoilRefireRepay.GetValueOnGameThread(), 0.f);
+		const FVector2D R = Repay > 0.f ? RecoilCoastDebt * (1.0 - FMath::Exp(-DeltaTime / Repay)) : RecoilCoastDebt;
+		PendingRecoveryDelta -= R;
+		RecoilCoastDebt -= R;
 	}
 
 	TickIdleSway(DeltaTime);

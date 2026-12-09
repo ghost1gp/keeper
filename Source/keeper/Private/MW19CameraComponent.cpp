@@ -19,6 +19,10 @@ static float FeelOvCam(const TAutoConsoleVariable<float>& C, float StatValue)
 static constexpr float GMW19MinFov = 60.f;
 static constexpr float GMW19MaxFov = 120.f;
 
+static TAutoConsoleVariable<float> CVarAdsReverseBlend(TEXT("cg_adsReverseBlend"), 0.05f,
+	TEXT("Segundos en que la velocidad del ADS da vuelta al soltar/volver a apuntar a mitad de camino (antes se invertía en un cuadro: tirón del poste de 14 px). ")
+	TEXT("Entrar o salir desde quieto no cambia. 0 = como antes."), ECVF_Default);
+
 static TAutoConsoleVariable<float> CVarCgFov(
 	TEXT("cg_fov"), 80.f,
 	TEXT("FOV horizontal del mundo (como el slider de MW19: 60-120, default 80). Medido a 16:9. Más de 120 se recorta a 120."),
@@ -194,7 +198,29 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	// Alpha de ADS con distinta velocidad de entrada/salida (más rápido para salir del ADS, como en el juego real)
 	const float ADSTargetAlpha = bIsAiming ? 1.f : 0.f;
 	const float ADSSpeed = 1.f / FMath::Max(GetEffectiveADSTime(bIsAiming), 0.01f);
-	ADSAlpha = FMath::FInterpConstantTo(ADSAlpha, ADSTargetAlpha, DeltaTime, ADSSpeed);
+	{
+		// Velocidad constante como siempre (mismos tiempos de ADS); solo al invertir a mitad de camino la velocidad pasa por 0
+		// en cg_adsReverseBlend en vez de dar vuelta en un cuadro.
+		const float Dir = FMath::Sign(ADSTargetAlpha - ADSAlpha);
+		const float WantVel = Dir * ADSSpeed;
+		const float Blend = CVarAdsReverseBlend.GetValueOnGameThread();
+		if (Blend > 0.f && ADSAlphaVel * WantVel < 0.f) bADSReversing = true;
+		if (bADSReversing && Blend > 0.f && Dir != 0.f)
+		{
+			ADSAlphaVel = FMath::FInterpConstantTo(ADSAlphaVel, WantVel, DeltaTime, 2.f * ADSSpeed / Blend);
+			if (FMath::IsNearlyEqual(ADSAlphaVel, WantVel)) bADSReversing = false;
+		}
+		else
+		{
+			ADSAlphaVel = WantVel;
+			bADSReversing = false;
+		}
+		const float Prev = ADSAlpha;
+		ADSAlpha = FMath::Clamp(ADSAlpha + ADSAlphaVel * DeltaTime, 0.f, 1.f);
+		// No pasarse del objetivo (misma llegada exacta que FInterpConstantTo).
+		if ((Prev - ADSTargetAlpha) * (ADSAlpha - ADSTargetAlpha) <= 0.f && ADSAlphaVel * Dir > 0.f) { ADSAlpha = ADSTargetAlpha; }
+		if (ADSAlpha == ADSTargetAlpha) { ADSAlphaVel = 0.f; bADSReversing = false; }
+	}
 	// El zoom usa la misma duración pero con curva suave (sin arranque ni frenada en seco), como en MW.
 	const float ADSEased = FMath::SmoothStep(0.f, 1.f, ADSAlpha);
 

@@ -786,3 +786,39 @@ Arreglo: el input se acumula por cuadro y se normaliza a 60 fps, y hay un resort
 culata: `cg_turnSwayYaw 0,7` (° por cada 100°/s), `cg_turnSwayPitch 0,5`, `cg_turnSwayFreq 2,6` Hz,
 `cg_turnSwayDamping 0,5`, `cg_turnSwayMax 3`. Medido con `cg_hipMotionLog`: girando a 200°/s → -1,4° de yaw del arma,
 vuelve ~70 % en 0,1 s con un pequeño pase (+0,2°).
+
+## 2026-12-09 (3): pulido fino — A-D-A-D en ADS, salto en ADS, ráfagas cortas e inversión del ADS
+
+Sin tocar FWeaponFeelStats base ni la recuperación (135 ms, ω 6,5, ζ 0,82). Medido con `cg_autoTest` a 60 fps
+(scripts del scratchpad: jerk.js sobre `[SIGHT]`, burst.js / adst.js / trans.js sobre `[CAMLOG]`).
+
+**Saltitos del guión en A-D-A-D (ADS).** Causa: la deriva Perlin de la delantera (`PlayFrontSwayADS`) se apaga al
+caminar con `(1 - A·min(rapidez/150, 1))`, y la rapidez era la cruda: al invertir A↔D cae 193 → 0 en 3 cuadros, la
+deriva volvía entera de golpe y el resorte de la delantera (8 Hz, ζ 0,35, subamortiguado) pegaba un tirón de ~4 px
+que iba y volvía en 8 cuadros. Lo mismo, más chico, en la compuerta del bloqueo alza/poste (`ADSMoveGapWeight`).
+Arreglo: `MoveGateSpeed`, rapidez "de compuerta" con piso de 150 cm/s mientras hay input de movimiento
+(`cg_moveGateInputFloor`) y resorte crítico de 16 rad/s (mitad en ~0,1 s, `cg_moveGateFreq`; 0 = como antes).
+Jerk del guión (2.ª diferencia por cuadro): máx 2,16 → 0,50 px, p95 1,29 → 0,37; desfase alza-guión máx 2,21 → 0,54.
+
+**Sway delantero en ADS −10 %.** `PlayFrontSwayADS` default 0,3534 → 0,31806; Kastov 0,3906 → 0,35154; M4
+0,3534 → 0,31806. Ojo: la M4 tenía el valor default, que Unreal no guarda en el DA → al recompilar ya cargaba el
+nuevo default; escalarla otra vez la dejaba en −19 % (corregido).
+
+**Cajón de la Kastov tapando la mira al saltar en ADS.** Causa: el resorte inercial del salto mueve el arma entera en
+vertical (+ pitch 1,5°/cm) y en ADS quedaba 0,35. El alza/cajón está a 10 cm del ojo y el poste a 62: el mismo
+centímetro es 6× más ángulo atrás. Flotando en el aire el cajón subía 71 px hasta quedar a 13 px del poste
+(reposo 84). Arreglo: en ADS la SUBIDA usa `cg_weaponZAdsUpScale 0,08`; la bajada sigue con 0,35 (no tapa nada).
+Ahora el alza no pasa de 72 px del poste; el poste se mueve ±0,3°.
+
+**Ráfagas cortas seguidas.** Al volver a disparar en plena vuelta, `TimeSinceLastShot = 0` apagaba la recuperación
+en el mismo cuadro y además `RecoveryVelocity *= 0,25`: la caída frenaba en seco antes de subir. Ahora la caída se
+desliza y se apaga en `cg_recoilRefireCoast 0,025` s y lo que la cámara bajó de más se devuelve en
+`cg_recoilRefireRepay 0,04` s sin tocar el recoil acumulado → patrón idéntico (pico 3,26° → 3,24°, inicio de cada
+ráfaga 1,03/1,90/2,43 → 1,03/1,88/2,41, dentro de la variación al azar del primer tiro). Una primera versión sin
+devolución bajaba el pico a 2,92° (descartada).
+
+**Entrada/salida de ADS.** Tiempos sin cambios (Kastov 283 ms entrar, 383 ms salir). Al soltar y volver a apuntar a
+mitad de camino la velocidad del ADS se invertía en un cuadro (poste 7,7 → 3,0 px/cuadro con vuelta atrás); ahora pasa
+por 0 en `cg_adsReverseBlend 0,05` s. Queda una fuente de micro-escalones que no es de código: las animaciones de
+brazos están keyeadas a 30 Hz con interpolación lineal (el arma avanza en pares de cuadros iguales a 60 fps; con
+`a.URO.Enable 0` sigue igual). Arreglarlo exige re-muestrear las xanims a 60 Hz con interpolación cúbica.

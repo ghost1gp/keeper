@@ -1261,7 +1261,7 @@ void AMW19Character::ApplyADSSightLock(FTransform& InOutArmsRel, float ADSAlpha,
 	// Caminando: el alza se balancea con el paso alrededor del poste (el bloqueo se afloja). Disparando o recargando vuelve
 	// entero, como antes (el feeling de disparo no cambia). Entra y sale en 0,25 s.
 	{
-		const float MoveTarget = (bGapFiring || ReloadADSDepthWeight > 0.f) ? 0.f : FMath::SmoothStep(20.f, 120.f, (float)GetVelocity().Size2D());
+		const float MoveTarget = (bGapFiring || ReloadADSDepthWeight > 0.f) ? 0.f : FMath::SmoothStep(20.f, 120.f, MoveGateSpeed);
 		ADSMoveGapWeight = FMath::FInterpConstantTo(ADSMoveGapWeight, MoveTarget, DeltaTime, 1.f / 0.25f);
 		Strength *= FMath::Lerp(1.f, FMath::Clamp(FeelOv(CVarAdsSightLockMove, CurrentFeel.ADSSightLockMoving), 0.f, 1.f), FMath::SmoothStep(0.f, 1.f, ADSMoveGapWeight));
 	}
@@ -4959,8 +4959,37 @@ void AMW19Character::AddGunPlayImpulse()
 
 static TAutoConsoleVariable<int32> CVarHipMotionLog(TEXT("cg_hipMotionLog"), 0, TEXT("1 = [HIPMOTION] por cuadro: velocidad lateral, roll/pitch del juego, inercia de strafe y baile en cadera."), ECVF_Default);
 
+static TAutoConsoleVariable<float> CVarMoveGateFreq(TEXT("cg_moveGateFreq"), 16.f,
+	TEXT("Compuerta de movimiento del sway (rad/s del resorte crítico; 16 = mitad en ~0,1 s). 0 = rapidez cruda como antes (saltito del guión en A-D-A-D)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMoveGateInputFloor(TEXT("cg_moveGateInputFloor"), 150.f,
+	TEXT("Compuerta de movimiento: rapidez mínima (cm/s) mientras hay input de movimiento (cubre el cruce por 0 al invertir A-D)."), ECVF_Default);
+
+void AMW19Character::UpdateMoveGateSpeed(float DeltaTime)
+{
+	const float Raw = (float)GetVelocity().Size2D();
+	const float W = CVarMoveGateFreq.GetValueOnGameThread();
+	if (W <= 0.f || DeltaTime <= 0.f)
+	{
+		MoveGateSpeed = Raw;
+		MoveGateSpeedVel = 0.f;
+		return;
+	}
+	const UCharacterMovementComponent* CM = GetCharacterMovement();
+	const bool bInput = CM && CM->GetCurrentAcceleration().SizeSquared2D() > 1.f;
+	const float Target = bInput ? FMath::Max(Raw, CVarMoveGateInputFloor.GetValueOnGameThread()) : Raw;
+	const float Dt = FMath::Min(DeltaTime, 0.05f);
+	const int32 N = FMath::Clamp(FMath::CeilToInt(Dt / 0.004f), 1, 16);
+	for (int32 i = 0; i < N; ++i)
+	{
+		MoveGateSpeedVel += ((Target - MoveGateSpeed) * (W * W) - MoveGateSpeedVel * (2.f * W)) * (Dt / N);
+		MoveGateSpeed += MoveGateSpeedVel * (Dt / N);
+	}
+	MoveGateSpeed = FMath::Max(MoveGateSpeed, 0.f);
+}
+
 void AMW19Character::UpdateGunPlay(float DeltaTime)
 {
+	UpdateMoveGateSpeed(DeltaTime);
 	const float A = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
 	const float Yaw = (float)GetControlRotation().Yaw;
 	const float YawRate = FMath::Clamp(FMath::FindDeltaAngleDegrees(GunPlayPrevYaw, Yaw) / DeltaTime, -360.f, 360.f);
@@ -5044,7 +5073,8 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 
 	// Parte delantera: vuelve a una deriva lenta de Perlin (no a un punto clavado).
 	const float FrontSway = FMath::Lerp(FeelOv(CVarPlayFrontSwayHip, CurrentFeel.PlayFrontSwayHip), FeelOv(CVarPlayFrontSwayADS, CurrentFeel.PlayFrontSwayADS), A)
-		* (1.f - A * FMath::Min(Moving * 2.f, 1.f)); // caminando en ADS ya está el balanceo calibrado con el video
+		* (1.f - A * FMath::Min(MoveGateSpeed / 150.f, 1.f)); // caminando en ADS ya está el balanceo calibrado con el video
+	// (compuerta filtrada: con la rapidez cruda, al invertir A-D la deriva volvía entera 3 cuadros y el resorte de 8 Hz pegaba un tirón)
 	const FVector2D FrontTarget(FMath::PerlinNoise1D(GunPlayTime * 0.7f + 151.3f) * FrontSway, FMath::PerlinNoise1D(GunPlayTime * 0.9f + 211.7f) * FrontSway);
 	const float WF = 2.f * PI * FMath::Max(FeelOv(CVarPlayFrontFreq, CurrentFeel.PlayFrontFreqHz), 0.1f);
 	const float ZF = FMath::Clamp(FeelOv(CVarPlayFrontDamping, CurrentFeel.PlayFrontDamping), 0.05f, 0.95f);

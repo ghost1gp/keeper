@@ -165,6 +165,8 @@ protected:
 private:
 	bool bIsAiming = false;
 	float ADSAlpha = 0.f; // 0 = hip, 1 = full ADS
+	float ADSAlphaVel = 0.f; // 1/s: velocidad actual del ADS (solo se rampa al invertir a mitad de camino)
+	bool bADSReversing = false;
 	float WeaponADSTime = 0.f;
 	float WeaponADSInAirTime = 0.f;
 	float WeaponADSOutTime = 0.f;
