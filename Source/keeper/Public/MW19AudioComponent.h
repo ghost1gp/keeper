@@ -10,6 +10,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Engine/HitResult.h"
+#include "MW19HitMarker.h"
 #include "MW19AudioComponent.generated.h"
 
 // Resultado de la lectura acústica del entorno alrededor del oyente (techo + 8 rayos horizontales).
@@ -159,6 +160,14 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "MW19|Audio|Ballistics")
 	void PlayBulletImpactAtLocation(const FHitResult& Hit, FVector MuzzleLocation);
+
+	// ---------------- HITMARKERS ----------------
+	// Sonido del hitmarker para el que disparó: 2D, claro, con pitch 0,98-1,02. Normal = mp_hit_marker_v2a/c; Headshot = el mismo
+	// + capa mrk_headshot; Kill = iw8_killsound_test_141 + el tic (y la capa de headshot si fue a la cabeza).
+	// Devuelve cuántas capas sonaron (para el log de pruebas).
+	int32 PlayHitMarker(EMW19HitMarker Type);
+	// Acento 3D de baja por la cabeza (blt_imp_flesh_kill_head_accent, IW9) en el punto de impacto, con la acústica del resto.
+	void PlayKillHeadAccent(const FVector& Where);
 
 	/**
 	 * Evalúa si un segmento de bala [SegmentStart, SegmentEnd] pasó cerca del oyente local

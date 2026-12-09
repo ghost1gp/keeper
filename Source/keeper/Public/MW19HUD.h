@@ -70,4 +70,6 @@ private:
 	// Aviso de arma en el piso (silueta + "Mantén [F] para cambiar por <arma>"), como en MW19.
 	void DrawWeaponPickupPrompt(float CenterX, float CenterY, float UIScale);
 	void DrawSpreadDebug(float CenterX, float CenterY, float UIScale, float GapPx);
+	// Hitmarker estilo MW19 en el centro exacto: cruz diagonal blanca (normal), con acento dorado (cabeza) o roja (baja).
+	void DrawHitMarker(float CenterX, float CenterY, float UIScale);
 };

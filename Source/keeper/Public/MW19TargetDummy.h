@@ -52,6 +52,8 @@ public:
 	float DownTime = 2.5f;
 
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, AActor* DamageCauser) override;
+	// Abatido (vida a 0, esperando levantarse): el último daño fue la baja.
+	bool IsDown() const { return bDown; }
 
 private:
 	float Health = 100.f;

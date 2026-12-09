@@ -17,6 +17,7 @@
 #include "Sound/SoundAttenuation.h"
 #include "Sound/SoundBase.h"
 #include "TimerManager.h"
+#include "HAL/IConsoleManager.h"
 
 UMW19AudioComponent::UMW19AudioComponent()
 {
@@ -105,6 +106,11 @@ USoundAttenuation* UMW19AudioComponent::GetAttenuationForGait(EMW19AudioGait Gai
 		return FootstepWalkAttenuation;
 	}
 }
+
+static TAutoConsoleVariable<float> CVarHitMarkerVolume(TEXT("snd_hitMarkerVolume"), 0.8f, TEXT("Volumen del sonido de hitmarker (2D, para el que dispara). 0 = mudo."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerHeadVolume(TEXT("snd_hitMarkerHeadVolume"), 0.9f, TEXT("Hitmarker crítico: volumen de la capa de headshot (mrk_headshot) respecto del tic."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerKillVolume(TEXT("snd_hitMarkerKillVolume"), 0.9f, TEXT("Baja: volumen del sonido de baja (iw8_killsound) y del acento 3D de baja por la cabeza."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFleshLayerVolume(TEXT("snd_fleshLayerVolume"), 0.7f, TEXT("Impacto en carne: volumen de la capa lyr (cabeza / torso) respecto del impacto."), ECVF_Default);
 
 USoundBase* UMW19AudioComponent::LoadSoundCached(const FString& AssetPath) const
 {
@@ -614,6 +620,9 @@ void UMW19AudioComponent::PlayBulletImpactAtLocation(const FHitResult& Hit, FVec
 	FString Prefix = TEXT("blt_imp_masonry_near");
 	int32 MaxVars = 8;
 	float BaseVolume = 1.f;
+	// Carne (IW8): capa que suena junto con el impacto, y set de respaldo si el principal no está importado.
+	FString FleshLayer, FleshFallback;
+	int32 FleshLayerVars = 0, FleshFallbackVars = 0;
 
 	switch (Surface)
 	{
@@ -636,9 +645,14 @@ void UMW19AudioComponent::PlayBulletImpactAtLocation(const FHitResult& Hit, FVec
 		const FString BoneStr = Hit.BoneName.ToString().ToLower();
 		if (BoneStr.Contains(TEXT("head")) || BoneStr.Contains(TEXT("neck")))
 		{
-			Prefix = TEXT("bullet_large_flesh_head_cls_npc");
-			MaxVars = 9;
+			// IW8: blt_imp_flesh_npc_head (+ capa lyr_head abajo); si no está importado, el set viejo.
+			Prefix = TEXT("blt_imp_flesh_npc_head");
+			MaxVars = 12;
 			BaseVolume = 1.15f;
+			FleshLayer = TEXT("blt_imp_flesh_npc_lyr_head");
+			FleshLayerVars = 12;
+			FleshFallback = TEXT("bullet_large_flesh_head_cls_npc");
+			FleshFallbackVars = 9;
 		}
 		else if (BoneStr.Contains(TEXT("arm")) || BoneStr.Contains(TEXT("hand")) || BoneStr.Contains(TEXT("leg")) || BoneStr.Contains(TEXT("foot"))
 			|| BoneStr.Contains(TEXT("thigh")) || BoneStr.Contains(TEXT("calf")) || BoneStr.Contains(TEXT("shoulder")) || BoneStr.Contains(TEXT("knee")) || BoneStr.Contains(TEXT("elbow")))
@@ -648,8 +662,12 @@ void UMW19AudioComponent::PlayBulletImpactAtLocation(const FHitResult& Hit, FVec
 		}
 		else
 		{
-			Prefix = TEXT("bullet_large_flesh_torso_cls_npc");
-			MaxVars = 10;
+			Prefix = TEXT("blt_imp_flesh_npc_torso");
+			MaxVars = 6;
+			FleshLayer = TEXT("blt_imp_flesh_npc_lyr_torso");
+			FleshLayerVars = 6;
+			FleshFallback = TEXT("bullet_large_flesh_torso_cls_npc");
+			FleshFallbackVars = 10;
 		}
 		break;
 	}
@@ -657,6 +675,11 @@ void UMW19AudioComponent::PlayBulletImpactAtLocation(const FHitResult& Hit, FVec
 	}
 
 	USoundBase* ImpactSound = PickRandomSound(TEXT("/Game/_main/audio/impacts/"), Prefix, MaxVars);
+	if (!ImpactSound && !FleshFallback.IsEmpty())
+	{
+		ImpactSound = PickRandomSound(TEXT("/Game/_main/audio/impacts/"), FleshFallback, FleshFallbackVars);
+		FleshLayer.Reset();
+	}
 	if (!ImpactSound && Surface == EMW19AudioSurface::Flesh)
 	{
 		// Fallback por si aún no se importó flesh.
@@ -685,6 +708,13 @@ void UMW19AudioComponent::PlayBulletImpactAtLocation(const FHitResult& Hit, FVec
 	// al sonar (el oyente puede haberse movido), con una traza de visibilidad acústica contra la geometría.
 	const FVector SourcePoint = ImpactPoint + FVector(Hit.ImpactNormal) * 6.f;
 	ScheduleImpactSound(ImpactSound, SourcePoint, Volume, Pitch, DelaySec, true);
+	if (!FleshLayer.IsEmpty())
+	{
+		if (USoundBase* Layer = PickRandomSound(TEXT("/Game/_main/audio/impacts/"), FleshLayer, FleshLayerVars))
+		{
+			ScheduleImpactSound(Layer, SourcePoint, Volume * FMath::Max(CVarFleshLayerVolume.GetValueOnGameThread(), 0.f), Pitch, DelaySec, true);
+		}
+	}
 
 	// Eco de la sala según el entorno del oyente: interior = eco cercano corto; exterior encajonado (cañón urbano) y
 	// fuente lejana = eco lejano. Campo abierto sin paredes = sin eco.
@@ -1330,5 +1360,63 @@ void UMW19AudioComponent::PlayStanceChangeAudio(bool bToProne, bool bStandingUp)
 	if (USoundBase* Snd = LoadSoundCached(FString::Printf(TEXT("/Game/_main/audio/foley/%s.%s"), *AssetName, *AssetName)))
 	{
 		PlayMovementSound(Snd, GetFeetLocation(), 0.55f * GearFoleyVolume, FMath::FRandRange(0.95f, 1.05f), FootstepCrouchAttenuation);
+	}
+}
+
+// ---------------- Hitmarkers ----------------
+static TArray<USoundBase*> LoadHitSet(const UMW19AudioComponent* Self, std::initializer_list<const TCHAR*> Names, TFunctionRef<USoundBase*(const FString&)> Load)
+{
+	TArray<USoundBase*> Out;
+	for (const TCHAR* N : Names)
+	{
+		if (USoundBase* S = Load(FString::Printf(TEXT("/Game/_main/audio/hitmarkers/%s.%s"), N, N))) Out.Add(S);
+	}
+	return Out;
+}
+
+int32 UMW19AudioComponent::PlayHitMarker(EMW19HitMarker Type)
+{
+	if (Type == EMW19HitMarker::None || !GetWorld())
+	{
+		return 0;
+	}
+	const float Vol = FMath::Max(CVarHitMarkerVolume.GetValueOnGameThread(), 0.f);
+	if (Vol <= 0.f)
+	{
+		return 0;
+	}
+	auto Load = [this](const FString& P) { return LoadSoundCached(P); };
+	static TArray<USoundBase*> Tick, Head, Kill;
+	if (Tick.Num() == 0) Tick = LoadHitSet(this, { TEXT("mp_hit_marker_v2a"), TEXT("mp_hit_marker_v2c") }, Load);
+	if (Head.Num() == 0) Head = LoadHitSet(this, { TEXT("mrk_headshot_5"), TEXT("mrk_headshot_6") }, Load);
+	if (Kill.Num() == 0) Kill = LoadHitSet(this, { TEXT("iw8_killsound_test_141") }, Load);
+	int32 Played = 0;
+	auto Play = [this, &Played](const TArray<USoundBase*>& Set, float V, int32& Last)
+	{
+		if (Set.Num() == 0 || V <= 0.f) return;
+		++Played;
+		int32 I = FMath::RandRange(0, Set.Num() - 1);
+		if (Set.Num() > 1 && I == Last) I = (I + 1) % Set.Num();
+		Last = I;
+		// 2D para el que disparó, leve variación de pitch para no sonar robótico.
+		UGameplayStatics::PlaySound2D(this, Set[I], V, FMath::FRandRange(0.98f, 1.02f));
+	};
+	const bool bHead = Type == EMW19HitMarker::Headshot || Type == EMW19HitMarker::KillHeadshot;
+	const bool bKill = Type == EMW19HitMarker::Kill || Type == EMW19HitMarker::KillHeadshot;
+	static int32 LastTick = -1, LastHead = -1, LastKill = -1;
+	Play(Tick, Vol, LastTick);
+	if (bHead) Play(Head, Vol * FMath::Max(CVarHitMarkerHeadVolume.GetValueOnGameThread(), 0.f), LastHead);
+	if (bKill) Play(Kill, Vol * FMath::Max(CVarHitMarkerKillVolume.GetValueOnGameThread(), 0.f), LastKill);
+	return Played;
+}
+
+void UMW19AudioComponent::PlayKillHeadAccent(const FVector& Where)
+{
+	if (USoundBase* S = PickRandomSound(TEXT("/Game/_main/audio/impacts/"), TEXT("blt_imp_flesh_kill_head_accent"), 7))
+	{
+		const FVector Listener = GetListenerLocation();
+		const float Dist = FVector::Dist(Where, Listener);
+		ScheduleImpactSound(S, Where, FMath::Max(CVarHitMarkerKillVolume.GetValueOnGameThread(), 0.f), FMath::FRandRange(0.97f, 1.03f),
+			SpeedOfSoundCmPerSec > 1.f ? Dist / SpeedOfSoundCmPerSec : 0.f, true);
 	}
 }

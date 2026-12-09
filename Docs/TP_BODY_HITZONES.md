@@ -309,3 +309,24 @@ avisa si no). Medido vivo, muerte y ragdoll con física: 0,00 cm / 0,00°.
   volvía a mostrar cada frame aunque el cargador estuviera oculto (se veían con `cg_drawGun 0`). Ahora solo se muestran si
   `Mag->IsVisible()`. Además las balas del arma TP siguen `SetOwnerVisibility` (OwnerNoSee para el dueño) y copian
   `bCastHiddenShadow` del cargador.
+
+## 2026-12-08 (3): hitmarkers estilo MW19 (visual + sonido) e impactos en carne IW8
+
+- **Tipos** (`EMW19HitMarker`, MW19HitMarker.h): Normal (torso / extremidades), Headshot (j_head / j_neck = zonas Head y
+  Neck), Kill y KillHeadshot (la vida del objetivo llegó a 0 con ese tiro). Solo para personajes y el dummy, y solo si el
+  tiro hizo daño (el dummy abatido o un muerto devuelven 0: sin hitmarker).
+- **Conexión**: `ResolveBulletHit` (daño local: dummy, host) y `Server_ApplyBulletDamage` calculan el tipo con
+  `ComputeHitMarker` después de aplicar el daño; `NotifyHitConfirmed` lo muestra local o manda `Client_OnHitConfirmed`
+  (Reliable) al cliente que disparó. Probado en red (net6.ps1): el cliente recibe Normal, Normal, Kill del servidor.
+- **HUD** (AMW19HUD::DrawHitMarker, centro exacto, escala con ClipY/1080): cruz diagonal de 4 trazos, apertura 5 -> 8 px en
+  el primer 30 % y desvanecido desde el 45 %. Normal blanca 0,16 s; cabeza con un trazo dorado paralelo por fuera 0,2 s;
+  baja roja, más gruesa, pulso de 1,35x a 1x en 0,32 s. CVars `cg_hitmarkers` (1/0), `cg_hitmarkerTime`,
+  `cg_hitmarkerHeadTime`, `cg_hitmarkerKillTime`, `cg_hitmarkerSize`, log `cg_hitmarkerLog`.
+- **Sonido** (UMW19AudioComponent::PlayHitMarker, 2D para el que disparó, pitch 0,98-1,02): tic `mp_hit_marker_v2a/v2c`;
+  cabeza + capa `mrk_headshot_5/6`; baja + `iw8_killsound_test_141`. Baja por la cabeza: además el acento 3D
+  `blt_imp_flesh_kill_head_accent` (IW9; no existe en IW8) en el punto de impacto. CVars `snd_hitMarkerVolume` 0,8,
+  `snd_hitMarkerHeadVolume` 0,9, `snd_hitMarkerKillVolume` 0,9.
+- **Carne 3D** (PlayBulletImpactAtLocation, con retardo, oclusión y eco de sala): cabeza `blt_imp_flesh_npc_head` + capa
+  `blt_imp_flesh_npc_lyr_head`; torso `blt_imp_flesh_npc_torso` + `lyr_torso` (`snd_fleshLayerVolume` 0,7); extremidades
+  `bullet_large_flesh_limb_cls_npc` (IW8 no tiene blt_imp_flesh de extremidades). Los `bullet_large_flesh_*` quedan de respaldo.
+- Importación: `Scripts/import_mw19_audio_hitmarkers.py` (IW8 primero, IW9 solo si falta).

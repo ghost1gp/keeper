@@ -9,6 +9,7 @@
 #include "MW19BodyAnimInstance.h"
 #include "MW19Ragdoll.h"
 #include "MW19MantleComponent.h"
+#include "MW19HitMarker.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
@@ -1208,6 +1209,19 @@ public:
 	// Un cliente que simula su bala y pega en un actor replicado (otro jugador) le pide al servidor que aplique el daño.
 	UFUNCTION(Server, Reliable)
 	void Server_ApplyBulletDamage(AActor* Victim, float Damage, FVector_NetQuantizeNormal Dir, const FHitResult& Hit);
+	// El servidor le confirma al cliente que disparó que su bala hizo daño (hitmarker normal / crítico / baja).
+	UFUNCTION(Client, Reliable)
+	void Client_OnHitConfirmed(EMW19HitMarker Type, FVector_NetQuantize Where);
+	// ---- Hitmarker (lo lee AMW19HUD) ----
+	EMW19HitMarker HitMarkerType = EMW19HitMarker::None;
+	float HitMarkerTime = -100.f; // segundos de mundo del último hitmarker
+	int32 HitMarkerCount = 0;
+	// Tipo de hitmarker según el resultado del daño ya aplicado (None si no fue a un personaje o dummy, o no hizo daño).
+	EMW19HitMarker ComputeHitMarker(const AActor* Victim, FName Bone, float AppliedDamage) const;
+	// Local si este personaje es el del jugador; si no, RPC al cliente dueño.
+	void NotifyHitConfirmed(EMW19HitMarker Type, const FVector& Where);
+	// En el cliente que disparó: guarda el hitmarker para el HUD y lo hace sonar.
+	void ConfirmHitMarker(EMW19HitMarker Type, const FVector& Where);
 private:
 	bool bDead = false;
 	bool bRagdolled = false;

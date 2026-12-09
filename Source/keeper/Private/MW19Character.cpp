@@ -37,6 +37,7 @@
 #include "HAL/IConsoleManager.h"
 #include "MW19HUD.h"
 #include "MW19WeaponMotion.h"
+#include "MW19TargetDummy.h"
 #include "GameFramework/HUD.h"
 #include "MW19WeaponPickup.h"
 #include "EngineUtils.h"
@@ -2926,11 +2927,12 @@ void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir,
 		// servidor; lo local (dummy, objetos sueltos) se aplica acá.
 		if (!HasAuthority() && Hit.GetActor()->GetIsReplicated())
 		{
-			Server_ApplyBulletDamage(Hit.GetActor(), Damage, Dir, Hit);
+			Server_ApplyBulletDamage(Hit.GetActor(), Damage, Dir, Hit); // el hitmarker vuelve con Client_OnHitConfirmed
 		}
 		else
 		{
-			UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage, Dir, Hit, GetController(), this, nullptr);
+			const float Applied = UGameplayStatics::ApplyPointDamage(Hit.GetActor(), Damage, Dir, Hit, GetController(), this, nullptr);
+			NotifyHitConfirmed(ComputeHitMarker(Hit.GetActor(), Hit.BoneName, Applied), Hit.ImpactPoint);
 		}
 	}
 	OnBulletImpact(Hit);
@@ -6172,7 +6174,72 @@ void AMW19Character::Server_ApplyBulletDamage_Implementation(AActor* Victim, flo
 	{
 		UE_LOG(LogKeeper, Display, TEXT("[NETDMG] Server_ApplyBulletDamage: %s (cliente) -> %s, %.1f de daño, hueso %s"), *GetName(), *GetNameSafe(Victim),
 			FMath::Clamp(Damage, 0.f, 300.f), *Hit.BoneName.ToString());
-		UGameplayStatics::ApplyPointDamage(Victim, FMath::Clamp(Damage, 0.f, 300.f), Dir, Hit, GetController(), this, nullptr);
+		const float Applied = UGameplayStatics::ApplyPointDamage(Victim, FMath::Clamp(Damage, 0.f, 300.f), Dir, Hit, GetController(), this, nullptr);
+		NotifyHitConfirmed(ComputeHitMarker(Victim, Hit.BoneName, Applied), Hit.ImpactPoint);
+	}
+}
+
+// ---------------- Hitmarkers ----------------
+static TAutoConsoleVariable<int32> CVarHitMarkerLog(TEXT("cg_hitmarkerLog"), 1, TEXT("Escribe [HITMARKER] en el log cada vez que se confirma un impacto."), ECVF_Default);
+
+EMW19HitMarker AMW19Character::ComputeHitMarker(const AActor* Victim, FName Bone, float AppliedDamage) const
+{
+	if (!Victim || AppliedDamage <= 0.f)
+	{
+		return EMW19HitMarker::None;
+	}
+	bool bKill = false;
+	if (const AMW19Character* C = Cast<AMW19Character>(Victim)) bKill = C->IsDead();
+	else if (const AMW19TargetDummy* D = Cast<AMW19TargetDummy>(Victim)) bKill = D->IsDown();
+	else return EMW19HitMarker::None; // objetos sueltos: sin hitmarker
+	const EWeaponHitZone Zone = ResolveHitZone(Bone);
+	const bool bHead = Zone == EWeaponHitZone::Head || Zone == EWeaponHitZone::Neck;
+	return bKill ? (bHead ? EMW19HitMarker::KillHeadshot : EMW19HitMarker::Kill) : (bHead ? EMW19HitMarker::Headshot : EMW19HitMarker::Normal);
+}
+
+void AMW19Character::NotifyHitConfirmed(EMW19HitMarker Type, const FVector& Where)
+{
+	if (Type == EMW19HitMarker::None)
+	{
+		return;
+	}
+	if (IsLocallyControlled())
+	{
+		ConfirmHitMarker(Type, Where);
+	}
+	else if (HasAuthority() && Cast<APlayerController>(GetController()))
+	{
+		Client_OnHitConfirmed(Type, Where);
+	}
+}
+
+void AMW19Character::Client_OnHitConfirmed_Implementation(EMW19HitMarker Type, FVector_NetQuantize Where)
+{
+	ConfirmHitMarker(Type, Where);
+}
+
+void AMW19Character::ConfirmHitMarker(EMW19HitMarker Type, const FVector& Where)
+{
+	if (Type == EMW19HitMarker::None || !GetWorld())
+	{
+		return;
+	}
+	HitMarkerType = Type;
+	HitMarkerTime = GetWorld()->GetTimeSeconds();
+	++HitMarkerCount;
+	int32 SoundLayers = 0;
+	if (AudioComponent)
+	{
+		SoundLayers = AudioComponent->PlayHitMarker(Type);
+		if (Type == EMW19HitMarker::KillHeadshot)
+		{
+			AudioComponent->PlayKillHeadAccent(Where);
+		}
+	}
+	if (CVarHitMarkerLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[HITMARKER] %s t=%.3f capas de sonido %d (%s)"), *StaticEnum<EMW19HitMarker>()->GetNameStringByValue((int64)Type), HitMarkerTime, SoundLayers,
+			HasAuthority() ? TEXT("local") : TEXT("confirmado por el servidor"));
 	}
 }
 
