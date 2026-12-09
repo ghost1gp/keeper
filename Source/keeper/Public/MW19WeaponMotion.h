@@ -31,6 +31,13 @@ namespace MW19WeaponMotion
 		float StrafeLagYawDeg = 0.f; // grados de yaw de la muñeca a 300 cm/s de costado (la boca se queda atrás)
 		float StrafeLagHz = 3.5f;
 		float StrafeLagDamping = 0.55f;
+		// 8 direcciones: adelante el arma se queda atrás y baja la boca; atrás se adelanta y la levanta; moverse la baja.
+		float MoveFwdLagCm = 0.f;     // cm hacia la cámara yendo adelante a 300 cm/s
+		float MoveBackLagCm = 0.f;    // cm hacia adelante yendo atrás a 300 cm/s
+		float MoveFwdPitchDeg = 0.f;  // cabeceo yendo adelante (negativo = boca abajo)
+		float MoveBackPitchDeg = 0.f; // cabeceo yendo atrás (positivo = boca arriba)
+		float MoveDropCm = 0.f;       // cm que baja el arma moviéndose a 300 cm/s en cualquier dirección
+		float MoveSprintScale = 1.f;  // fracción de toda la inercia de movimiento que queda esprintando (la pose de sprint manda)
 		float DanceYawDeg = 0.f;     // grados de yaw por tiro en cadera, pivote en la culata
 		float DanceAlternate = 0.5f; // probabilidad de que el tiro siguiente vaya al lado contrario
 		float DanceRollCouple = 0.f; // probabilidad de que el roll del tiro siga al lado del yaw (muñeca que acompaña)

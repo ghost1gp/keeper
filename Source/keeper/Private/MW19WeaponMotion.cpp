@@ -328,18 +328,32 @@ static TAutoConsoleVariable<float> CVarBoltCycleAttackMs(TEXT("cg_boltCycleAttac
 // dirección cruza al otro lado con un vaivén, como la muñeca de MW19/MWII.
 static TAutoConsoleVariable<int32> CVarStrafeMotion(TEXT("cg_strafeMotion"), 1,
 	TEXT("1 = canteo e inercia lateral de strafe en cadera (pulido 2026-12-09). 0 = como antes."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarStrafeRollHip(TEXT("cg_strafeRollHip"), 1.6f,
+static TAutoConsoleVariable<float> CVarStrafeRollHip(TEXT("cg_strafeRollHip"), 2.2f,
 	TEXT("Strafe: multiplicador del roll de costado (PlayMoveRoll del arma) en cadera. En ADS vuelve a 1."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStrafeVelTau(TEXT("cg_strafeVelTau"), 0.07f,
 	TEXT("Strafe: constante de tiempo (s) del filtro de la velocidad lateral que empuja roll e inercia."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarStrafeLagCm(TEXT("cg_strafeLagCm"), 0.45f,
+static TAutoConsoleVariable<float> CVarStrafeLagCm(TEXT("cg_strafeLagCm"), 1.6f,
 	TEXT("Strafe: cm que el arma se queda atrás yendo de costado a 300 cm/s (cadera)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarStrafeLagYaw(TEXT("cg_strafeLagYaw"), 1.1f,
+static TAutoConsoleVariable<float> CVarStrafeLagYaw(TEXT("cg_strafeLagYaw"), 2.5f,
 	TEXT("Strafe: grados de yaw de muñeca yendo de costado a 300 cm/s (la boca se queda atrás; cadera)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStrafeLagFreq(TEXT("cg_strafeLagFreq"), 3.2f,
 	TEXT("Strafe: frecuencia (Hz) del resorte de la inercia lateral."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStrafeLagDamping(TEXT("cg_strafeLagDamping"), 0.5f,
 	TEXT("Strafe: amortiguación de la inercia lateral (< 1 = cruza al otro lado al cambiar de dirección)."), ECVF_Default);
+// 8 direcciones (2026-12-09): adelante / atrás con cabeceo e inercia propios y caída al moverse, en el mismo resorte.
+static TAutoConsoleVariable<float> CVarMoveFwdLagCm(TEXT("cg_moveFwdLagCm"), 0.7f,
+	TEXT("Caminando adelante a 300 cm/s: cm que el arma se queda atrás (hacia la cámara). Cadera."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMoveBackLagCm(TEXT("cg_moveBackLagCm"), 0.5f,
+	TEXT("Caminando atrás a 300 cm/s: cm que el arma se adelanta. Cadera."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMoveFwdPitch(TEXT("cg_moveFwdPitch"), -1.4f,
+	TEXT("Caminando adelante a 300 cm/s: cabeceo del arma en grados desde la culata (negativo = boca abajo, empuja hacia adelante)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMoveBackPitch(TEXT("cg_moveBackPitch"), 1.8f,
+	TEXT("Caminando atrás a 300 cm/s: cabeceo en grados (positivo = boca arriba, el peso se va atrás)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMoveDropCm(TEXT("cg_moveDropCm"), 0.4f,
+	TEXT("Moviéndose a 300 cm/s en cualquier dirección: cm que baja el arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMoveSprintScale(TEXT("cg_moveSprintScale"), 0.35f,
+	TEXT("Fracción de la inercia de movimiento (strafe + adelante/atrás + caída) que queda esprintando."), ECVF_Default);
+
 // Baile en ráfaga desde la cadera: además del cabeceo y roll del arma, un yaw por tiro con pivote en la culata que tiende
 // a alternar de lado, y el roll de la muñeca acompaña ese lado. Mismo resorte del juego (PlayFreq * cg_recoilAxisLateral).
 static TAutoConsoleVariable<int32> CVarHipDance(TEXT("cg_hipDance"), 1,
@@ -366,6 +380,12 @@ namespace MW19WeaponMotion
 			T.StrafeLagYawDeg = CVarStrafeLagYaw.GetValueOnGameThread();
 			T.StrafeLagHz = FMath::Max(CVarStrafeLagFreq.GetValueOnGameThread(), 0.1f);
 			T.StrafeLagDamping = FMath::Clamp(CVarStrafeLagDamping.GetValueOnGameThread(), 0.05f, 2.f);
+			T.MoveFwdLagCm = CVarMoveFwdLagCm.GetValueOnGameThread();
+			T.MoveBackLagCm = CVarMoveBackLagCm.GetValueOnGameThread();
+			T.MoveFwdPitchDeg = CVarMoveFwdPitch.GetValueOnGameThread();
+			T.MoveBackPitchDeg = CVarMoveBackPitch.GetValueOnGameThread();
+			T.MoveDropCm = CVarMoveDropCm.GetValueOnGameThread();
+			T.MoveSprintScale = FMath::Clamp(CVarMoveSprintScale.GetValueOnGameThread(), 0.f, 1.f);
 		}
 		if (CVarHipDance.GetValueOnGameThread() != 0)
 		{

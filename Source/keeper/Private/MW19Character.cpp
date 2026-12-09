@@ -1845,9 +1845,9 @@ void AMW19Character::Input_SprintPressed()
 		WeaponComponent->NotifySprintEnded();
 	}
 
-	// Sprint cancela la recarga (como en MW19). Si ya se habían pasado las balas al cargador
-	// (ReloadCommitFraction), se conservan.
-	if (!bWasSprinting && bIsSprintingNow && WeaponComponent && WeaponComponent->IsReloading())
+	// Con cg_sprintReload 0 el sprint cancela la recarga (si ya se habían pasado las balas al cargador, se conservan).
+	// Con 1 (MW19) la recarga sigue mientras se esprinta.
+	if (!bWasSprinting && bIsSprintingNow && WeaponComponent && WeaponComponent->IsReloading() && !UMW19WeaponComponent::AllowsSprintReload())
 	{
 		WeaponComponent->CancelReload();
 		bPendingEmptyReload = WeaponComponent->IsMagazineEmpty(); // con el cargador vacío la recarga se retoma sola al dejar de esprintar
@@ -2238,9 +2238,10 @@ void AMW19Character::UpdateEmptyMagazine()
 		bPendingEmptyReload = false; // ya se resolvió (recarga manual, otra arma) o no queda reserva: el arma vuelve a idle sola
 		return;
 	}
-	// Esprintando espera: no le saca el sprint al jugador. Contra la pared recarga igual (como apretando recargar).
+	// Con cg_sprintReload 0, esprintando espera (no le saca el sprint al jugador); con 1 recarga esprintando. Contra la
+	// pared recarga igual (como apretando recargar).
 	const UMW19MovementComponent* Move = GetMW19Movement();
-	if ((Move && Move->GetMovementState() == EMW19MovementState::Sprinting) || !CanReactToEmptyMagazine())
+	if ((Move && Move->GetMovementState() == EMW19MovementState::Sprinting && !UMW19WeaponComponent::AllowsSprintReload()) || !CanReactToEmptyMagazine())
 	{
 		return;
 	}
@@ -2460,10 +2461,11 @@ void AMW19Character::RequestReload()
 		return;
 	}
 
-	// Recargar corta el sprint (para volver a correr hay que apretar sprint, lo que cancela la recarga).
+	// Con cg_sprintReload 0, recargar corta el sprint. Con 1 (MW19) se recarga esprintando: el sprint sigue y los brazos
+	// hacen la recarga encima de la locomoción.
 	if (UMW19MovementComponent* Move = GetMW19Movement())
 	{
-		if (Move->GetMovementState() == EMW19MovementState::Sprinting)
+		if (Move->GetMovementState() == EMW19MovementState::Sprinting && !UMW19WeaponComponent::AllowsSprintReload())
 		{
 			Move->StopSprint();
 			WeaponComponent->NotifySprintEnded();
@@ -4749,7 +4751,7 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	if (GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
 		&& VmBreathPos.IsNearlyZero(1e-4f) && VmBreathRot.IsNearlyZero(1e-4f) && IdleSwayGunCounter.IsNearlyZero(1e-5f) && VmStanceOffset.Equals(FTransform::Identity, 1e-4f)
 		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f) && FMath::Abs(ShoulderKick) < 1e-4f
-		&& FMath::Abs(GunHipYaw) < 1e-4f && StrafeLag.IsNearlyZero(1e-4f)
+		&& FMath::Abs(GunHipYaw) < 1e-4f && StrafeLag.IsNearlyZero(1e-4f) && MoveLag.IsNearlyZero(1e-4f)
 		&& AdsSettle.IsNearlyZero(1e-5f))
 	{
 		return;
@@ -4940,18 +4942,33 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 	// hacia atrás) y, subamortiguada, cruza al otro lado al cambiar de dirección.
 	{
 		const float HipW = 1.f - A;
-		const FVector2D LagTarget = FVector2D(-HM.StrafeLagCm, -HM.StrafeLagYawDeg) * (LatN * HipW);
+		// Esprintando manda la pose de sprint: queda solo una parte de la inercia.
+		const UMW19MovementComponent* LagMove = GetMW19Movement();
+		const float SprintK = LagMove && LagMove->GetMovementState() == EMW19MovementState::Sprinting ? HM.MoveSprintScale : 1.f;
+		const FVector2D LagTarget = FVector2D(-HM.StrafeLagCm, -HM.StrafeLagYawDeg) * (LatN * HipW * SprintK);
+		// Adelante / atrás (8 direcciones con el lateral): adelante el arma se queda atrás y baja la boca; atrás se adelanta y
+		// la levanta. Moverse en cualquier dirección la baja un poco.
+		StrafeFwdVel = HM.StrafeVelTau > KINDA_SMALL_NUMBER
+			? StrafeFwdVel + ((float)LocalVel.X - StrafeFwdVel) * (1.f - FMath::Exp(-DeltaTime / HM.StrafeVelTau)) : (float)LocalVel.X;
+		const float FwdN = FMath::Clamp(StrafeFwdVel / 300.f, -1.5f, 1.5f);
+		const float SpeedN = FMath::Min(FMath::Sqrt(FwdN * FwdN + LatN * LatN), 1.5f);
+		const FVector MoveTarget = FVector(
+			FwdN > 0.f ? -HM.MoveFwdLagCm * FwdN : -HM.MoveBackLagCm * FwdN,
+			-HM.MoveDropCm * SpeedN,
+			FwdN > 0.f ? HM.MoveFwdPitchDeg * FwdN : -HM.MoveBackPitchDeg * FwdN) * (HipW * SprintK);
 		const float WL = 2.f * PI * HM.StrafeLagHz;
 		for (int32 i = 0; i < Steps; ++i)
 		{
 			StrafeLagVel += ((LagTarget - StrafeLag) * (WL * WL) - StrafeLagVel * (2.f * HM.StrafeLagDamping * WL)) * H;
 			StrafeLag += StrafeLagVel * H;
+			MoveLagVel += ((MoveTarget - MoveLag) * (WL * WL) - MoveLagVel * (2.f * HM.StrafeLagDamping * WL)) * H;
+			MoveLag += MoveLagVel * H;
 		}
 	}
 	if (CVarHipMotionLog.GetValueOnGameThread() != 0 && IsLocallyControlled())
 	{
-		UE_LOG(LogKeeper, Display, TEXT("[HIPMOTION] t=%.3f lat=%.0f roll=%.2f pitch=%.2f lagcm=%.2f lagyaw=%.2f danceyaw=%.2f ads=%.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
-			StrafeLatVel, GunPlay.Z, GunPlay.Y, StrafeLag.X, StrafeLag.Y, GunHipYaw, A);
+		UE_LOG(LogKeeper, Display, TEXT("[HIPMOTION] t=%.3f lat=%.0f fwd=%.0f roll=%.2f pitch=%.2f lagcm=%.2f lagyaw=%.2f fwdcm=%.2f dropcm=%.2f movepitch=%.2f danceyaw=%.2f ads=%.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
+			StrafeLatVel, StrafeFwdVel, GunPlay.Z, GunPlay.Y, StrafeLag.X, StrafeLag.Y, MoveLag.X, MoveLag.Y, MoveLag.Z, GunHipYaw, A);
 	}
 
 	// Parte delantera: vuelve a una deriva lenta de Perlin (no a un punto clavado).
@@ -5033,7 +5050,8 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 	const float HipOnly = Scale * (1.f - (FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f)); // en ADS no corren la mira
 	const float HipYaw = (GunHipYaw + StrafeLag.Y) * HipOnly;
 	const float LagCm = StrafeLag.X * HipOnly;
-	if ((Scale <= 0.f || GunPlay.IsNearlyZero(1e-4f)) && FMath::Abs(Shoulder) < 1e-4f && FMath::Abs(HipYaw) < 1e-4f && FMath::Abs(LagCm) < 1e-4f)
+	const FVector MoveL = MoveLag * HipOnly;
+	if ((Scale <= 0.f || GunPlay.IsNearlyZero(1e-4f)) && FMath::Abs(Shoulder) < 1e-4f && FMath::Abs(HipYaw) < 1e-4f && FMath::Abs(LagCm) < 1e-4f && MoveL.IsNearlyZero(1e-4f))
 	{
 		return;
 	}
@@ -5060,12 +5078,13 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 	const FQuat Q = FQuat(Line, FMath::DegreesToRadians(-GunPlay.Z * Scale)) * FRotator(GunPlay.Y * Scale, 0.f, 0.f).Quaternion();
 	InOutArmsRel.SetLocation(Pivot + Q.RotateVector(InOutArmsRel.GetLocation() - Pivot) - Line * (GunPlay.X * Scale + Shoulder));
 	InOutArmsRel.SetRotation(Q * InOutArmsRel.GetRotation());
-	if (FMath::Abs(HipYaw) >= 1e-4f || FMath::Abs(LagCm) >= 1e-4f)
+	if (FMath::Abs(HipYaw) >= 1e-4f || FMath::Abs(LagCm) >= 1e-4f || !MoveL.IsNearlyZero(1e-4f))
 	{
-		// Baile en cadera e inercia de strafe: yaw con pivote en la culata (la boca barre de costado) y corrimiento lateral.
+		// Baile en cadera e inercia de movimiento: yaw (costado) y cabeceo (adelante / atrás) con pivote en la culata, más el
+		// corrimiento lateral, adelante / atrás y la caída.
 		const FVector Stock = InOutArmsRel.TransformPosition(ArmsWorld.InverseTransformPosition(RearComp->GetSocketLocation(Rear)));
-		const FQuat QY(FVector::UpVector, FMath::DegreesToRadians(HipYaw));
-		InOutArmsRel.SetLocation(Stock + QY.RotateVector(InOutArmsRel.GetLocation() - Stock) + FVector(0.f, LagCm, 0.f));
+		const FQuat QY = FQuat(FVector::UpVector, FMath::DegreesToRadians(HipYaw)) * FRotator(MoveL.Z, 0.f, 0.f).Quaternion(); // + = boca arriba
+		InOutArmsRel.SetLocation(Stock + QY.RotateVector(InOutArmsRel.GetLocation() - Stock) + FVector(MoveL.X, LagCm, MoveL.Y));
 		InOutArmsRel.SetRotation(QY * InOutArmsRel.GetRotation());
 	}
 }

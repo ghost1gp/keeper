@@ -39,7 +39,7 @@ static TAutoConsoleVariable<float> CVarHitMarkerContractMs(TEXT("cg_hitmarkerCon
 static TAutoConsoleVariable<float> CVarHitMarkerDimAlpha(TEXT("cg_hitmarkerDimAlpha"), 0.55f, TEXT("Hitmarker: opacidad de la cola ya contraída."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerKillPulse(TEXT("cg_hitmarkerKillPulse"), 1.25f, TEXT("Hitmarker de baja: escala inicial del trazo (vuelve a 1)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerKillPulseMs(TEXT("cg_hitmarkerKillPulseMs"), 60.f, TEXT("Hitmarker de baja: ms del pulso de escala."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHitMarkerHeadAngle(TEXT("cg_hitmarkerHeadAngle"), 28.f, TEXT("Hitmarker de cabeza: grados que se abren los trazos exteriores (chevrón)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerHeadCore(TEXT("cg_hitmarkerHeadCore"), 0.4f, TEXT("Hitmarker de cabeza: ancho del núcleo claro sobre el eje del trazo ámbar, fracción del grosor (0 = cruz ámbar lisa)."), ECVF_Default);
 
 void AMW19HUD::BeginPlay()
 {
@@ -341,8 +341,12 @@ void AMW19HUD::DrawHitMarker(float CenterX, float CenterY, float UIScale)
 	const float Len = CVarHitMarkerLen.GetValueOnGameThread() * S * Pulse;
 	const float Thick = FMath::Max(CVarHitMarkerThick.GetValueOnGameThread() * S * Pulse, 1.f);
 	const float Border = FMath::Max(UIScale, 1.f); // 1 px de borde a 1080p
-	const FLinearColor Main = bKill ? FLinearColor(FColor(0xE6, 0x22, 0x22)) : FLinearColor::White;
-	const FLinearColor Accent = FLinearColor(FColor(0xFF, 0xE2, 0xA0)); // blanco / dorado claro de la cabeza
+	// Cabeza: la misma cruz a 45° en ámbar cálido, con un núcleo fino claro sobre el mismo eje (nada se abre hacia afuera).
+	// Baja por la cabeza: cruz roja con el núcleo ámbar.
+	const FLinearColor Red = FLinearColor(FColor(0xE6, 0x22, 0x22));
+	const FLinearColor Amber = FLinearColor(FColor(0xFF, 0xB3, 0x30));
+	const FLinearColor Main = bKill ? Red : bHead ? Amber : FLinearColor::White;
+	const FLinearColor Core = bKill ? Amber : FLinearColor(FColor(0xFF, 0xF2, 0xD0));
 	const FLinearColor Edge(0.f, 0.f, 0.f, 0.6f * Alpha);
 	const FVector2D C(CenterX, CenterY);
 	// Trazo en huso (puntas finas, ancho entero en el 30-70 % del largo, como el de MW) con un borde oscuro de 1 px
@@ -376,18 +380,16 @@ void AMW19HUD::DrawHitMarker(float CenterX, float CenterY, float UIScale)
 		const FVector2D N = FVector2D(i % 2 == 0 ? 1.f : -1.f, i < 2 ? 1.f : -1.f) * UE_INV_SQRT_2;
 		Stroke(C + N * Gap, C + N * (Gap + Len), Thick, Main);
 	}
-	if (bHead)
+	if (bHead && CVarHitMarkerHeadCore.GetValueOnGameThread() > 0.f)
 	{
-		// Doble punta / chevrón exterior: 4 trazos cortos más allá de cada brazo, abiertos en ángulo hacia afuera.
-		const float AccLen = 6.f * S * Pulse;
-		const float AccGap = 2.5f * S;
-		const float AccAng = CVarHitMarkerHeadAngle.GetValueOnGameThread();
+		// Segundo trazo fino paralelo exactamente sobre el eje de 45° de cada brazo (sin borde: va encima del trazo).
+		const float CoreW = Thick * FMath::Clamp(CVarHitMarkerHeadCore.GetValueOnGameThread(), 0.f, 1.f);
 		for (int32 i = 0; i < 4; ++i)
 		{
 			const FVector2D N = FVector2D(i % 2 == 0 ? 1.f : -1.f, i < 2 ? 1.f : -1.f) * UE_INV_SQRT_2;
-			const FVector2D Tip = C + N * (Gap + Len + AccGap);
-			const FVector2D Dir = N.GetRotated(AccAng * ((i == 0 || i == 3) ? 1.f : -1.f));
-			Stroke(Tip, Tip + Dir * AccLen, FMath::Max(Thick * 0.8f, 1.f), Accent);
+			FLinearColor Col = Core;
+			Col.A = Alpha;
+			Spindle(C + N * (Gap + Len * 0.12f), C + N * (Gap + Len * 0.88f), CoreW * 0.5f, Col);
 		}
 	}
 }

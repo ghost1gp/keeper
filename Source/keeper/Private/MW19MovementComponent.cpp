@@ -20,13 +20,13 @@ static TAutoConsoleVariable<int32> CVarShowSpeed(TEXT("cg_showSpeed"), 0,
 static TAutoConsoleVariable<int32> CVarDirSpeed(TEXT("cg_dirSpeed"), 1,
 	TEXT("1 = velocidad por dirección del arma (costado / atrás, WeaponStats Mobility). 0 = misma velocidad en todas las direcciones (antes)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlideFriction(TEXT("cg_slideFriction"), -1.f,
-	TEXT("Fricción del slide (-1 = SlideFriction del componente, 0,35; antes 0,15)."), ECVF_Default);
+	TEXT("Fricción del slide (-1 = SlideFriction del componente, 0,23; antes 0,35 y 0,15)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlideBraking(TEXT("cg_slideBraking"), -1.f,
 	TEXT("Frenado fijo del slide en cm/s² (-1 = SlideBraking del componente, 250)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlideJumpScale(TEXT("cg_slideJumpScale"), -1.f,
-	TEXT("Fracción de la velocidad horizontal que conserva el salto desde un slide (-1 = SlideJumpSpeedScale, 0,82; 1 = antes)."), ECVF_Default);
+	TEXT("Fracción de la velocidad horizontal que conserva el salto desde un slide (-1 = SlideJumpSpeedScale, 0,92; 1 = sin recorte)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlideJumpAirBraking(TEXT("cg_slideJumpAirBraking"), -1.f,
-	TEXT("Frenado horizontal en el aire tras saltar desde un slide, cm/s² hasta la velocidad de caminar (-1 = SlideJumpAirBraking, 420; 0 = antes)."), ECVF_Default);
+	TEXT("Frenado horizontal en el aire tras saltar desde un slide, cm/s² hasta la velocidad de caminar (-1 = SlideJumpAirBraking, 220; 0 = sin frenado)."), ECVF_Default);
 
 UMW19MovementComponent::UMW19MovementComponent()
 {

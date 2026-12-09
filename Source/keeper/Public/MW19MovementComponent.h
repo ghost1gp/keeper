@@ -112,7 +112,7 @@ public:
 	// velocidad + SlideBraking. 2026-12-08: 0,15 -> 0,35 (Ghost: "pista enjabonada"): de 900 u/s el slide termina a ~270 en
 	// 1 s y recorre ~5,5 m (antes ~450 u/s y ~6,6 m). cg_slideFriction / cg_slideBraking los pisan en juego.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
-	float SlideFriction = 0.35f;
+	float SlideFriction = 0.23f; // 2026-12-09: 0,35 -> 0,23 (quedaba muy lento): punto medio ágil
 
 	// Frenado fijo durante el slide (cm/s²). Con la fricción de arriba el slide sigue durando ~1 s como en MW (video de Ghost 00-10-11).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
@@ -293,11 +293,11 @@ public:
 	// ---------------- SALTO DESDE EL SLIDE ----------------
 	// Fracción de la velocidad horizontal que se conserva al saltar cortando un slide (1 = toda, como antes).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide", meta = (ClampMin = "0.0", ClampMax = "1.0"))
-	float SlideJumpSpeedScale = 0.82f;
+	float SlideJumpSpeedScale = 0.92f; // 2026-12-09: 0,82 -> 0,92 (slide cancel más ágil)
 
 	// Frenado horizontal en el aire (cm/s²) después de saltar desde un slide, hasta la velocidad de caminar del arma.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide", meta = (ClampMin = "0.0"))
-	float SlideJumpAirBraking = 420.f;
+	float SlideJumpAirBraking = 220.f; // 2026-12-09: 420 -> 220
 
 	// El Character avisa que el salto que viene corta un slide (DoJump aplica SlideJumpSpeedScale).
 	void MarkSlideJump() { bSlideJumpPending = true; }

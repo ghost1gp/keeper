@@ -470,6 +470,14 @@ void UMW19WeaponComponent::ResetAmmoForNewWeapon()
 	BroadcastAmmo();
 }
 
+static TAutoConsoleVariable<int32> CVarSprintReload(TEXT("cg_sprintReload"), 1,
+	TEXT("1 = se puede recargar esprintando: recargar no corta el sprint y esprintar no cancela la recarga (MW19). 0 = como antes (el sprint la cancela)."), ECVF_Default);
+
+bool UMW19WeaponComponent::AllowsSprintReload()
+{
+	return CVarSprintReload.GetValueOnGameThread() != 0;
+}
+
 bool UMW19WeaponComponent::CanReload() const
 {
 	return !bIsReloading && ReserveAmmo > 0 && AmmoInMagazine < CurrentMagazineCapacity;

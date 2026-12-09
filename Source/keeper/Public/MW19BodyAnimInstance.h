@@ -204,7 +204,11 @@ private:
 		bool bLoop = false;
 		bool bFingersOnly = false;
 		float Kill = -1.f; // >= 0: reemplazado por un disparo nuevo, se apaga (1 -> 0 en 0,1 s)
+		bool bHoldEnd = false; // se queda en el último cuadro (bajar el arma) hasta que lo reemplace otra acción (tope 1 s)
+		float Rate = 1.f;      // velocidad de reproducción (los clips TP de cambio de arma se ajustan al largo de los de primera persona)
 	};
+	// Peso del clip TP de cambio de arma (raise / lower) que reemplaza la mitad de arriba del viewmodel (cg_tpVMRaiseClips 2).
+	float TPSwitchW = 0.f;
 
 	const FMW19BakedClip* FindClip(const TArray<FString>& Candidates, bool bAdditive = false);
 	const FMW19BakedClip* FindAction(const FString& Suffix, const FString& WeaponKey);

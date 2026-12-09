@@ -355,7 +355,9 @@ Medido cuadro a cuadro en `Videos/2026-12-09 01-00-02.mp4` (MWII, 1080p, 60 fps)
 | `cg_hitmarkerDimAlpha` | 0,55 |
 | `cg_hitmarkerTime` / `HeadTime` / `KillTime` | 0,42 / 0,48 / 0,6 |
 | `cg_hitmarkerKillPulse` / `KillPulseMs` | 1,25 / 60 (pulso del trazo) |
-| `cg_hitmarkerHeadAngle` | 28° (chevrón exterior blanco / dorado claro) |
+| `cg_hitmarkerHeadCore` | 0,4 (núcleo claro sobre el eje; 0 = cruz ámbar lisa) |
+
+Cabeza (2026-12-09): ya no hay chevrón exterior (`cg_hitmarkerHeadAngle` se sacó). Es la misma cruz a 45° en ámbar #FFB330 con un trazo fino #FFF2D0 sobre el mismo eje. Baja por la cabeza: cruz roja #E62222 con núcleo ámbar.
 
 **Audio:**
 
@@ -363,3 +365,14 @@ Medido cuadro a cuadro en `Videos/2026-12-09 01-00-02.mp4` (MWII, 1080p, 60 fps)
 - Prioridad de voz 4.
 - Duck del bus del arma: `snd_hitMarkerDuck` 0,3 (-3 dB), `snd_hitMarkerDuckHoldMs` 30 y `snd_hitMarkerDuckReleaseMs` 120.
 - Los WAV vienen normalizados a 0 dBFS, pero el tiro pasa sumado y comprimido por su bus.
+
+## 2026-12-09: brazos TP en ADS y cambio de arma
+
+**Temblor de manos en ADS.** El idle vm_ del Kastov (`vm_p04_ar_akilo_idle`, que también es la base en ADS) dura 3 cuadros (0,067 s). En bucle saltaba entre poses que difieren ~0,5° a 15 Hz: antebrazos 9,4° / 9,1° y 13,3° / 12,8° alternando. Los bucles base de menos de `cg_tpVMShortLoopHold` 0,25 s quedan fijos en el cuadro 0. Medido después: 9,0° / 12,7° fijos.
+
+**Bajar / subir el arma** (`cg_tpVMRaiseClips` 2): clips TP en la mitad de arriba (desde j_spineupper), encima del viewmodel, con su peso restado al del viewmodel.
+
+- Bajar: `sdr_mp_lower_2_chest_ar_mike4`; queda en el último cuadro hasta que entra subir (tope 1 s).
+- Subir: `sdr_mp_raise_first_stand_ar_akilo47` / `iw9_mp_ar_mike4_raise_first_stand`, sin fundido desde la pose baja.
+- `cg_tpSwitchMatchFP` 1: se aceleran al largo del raise / drop de primera persona (x2,16 / x1,88 / x0,86).
+- 1 = clips vm_ (muñeca quebrada en TP), 0 = sin animación.

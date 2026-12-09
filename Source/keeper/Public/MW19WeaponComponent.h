@@ -219,6 +219,8 @@ public:
 	// true si tiene sentido recargar: no está recargando, hay reserva y el cargador no está lleno.
 	UFUNCTION(BlueprintPure, Category = "MW19|Ammo")
 	bool CanReload() const;
+	// cg_sprintReload: recargar no corta el sprint y empezar a esprintar no corta la recarga (como en MW19).
+	static bool AllowsSprintReload();
 
 	// Empieza una recarga de Duration segundos (<= 0 usa FallbackReloadDuration).
 	// Devuelve false si no se podía recargar.

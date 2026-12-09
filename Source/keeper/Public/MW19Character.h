@@ -819,6 +819,10 @@ private:
 	FVector2D StrafeLag = FVector2D::ZeroVector;
 	FVector2D StrafeLagVel = FVector2D::ZeroVector;
 	float StrafeLatVel = 0.f; // velocidad lateral filtrada (cm/s)
+	float StrafeFwdVel = 0.f; // velocidad hacia adelante filtrada (cm/s)
+	// Inercia adelante / atrás: X = cm hacia adelante, Y = cm hacia arriba, Z = cabeceo (grados, + = boca arriba).
+	FVector MoveLag = FVector::ZeroVector;
+	FVector MoveLagVel = FVector::ZeroVector;
 	// Juego de la parte delantera (yaw, pitch en grados).
 	FVector2D GunFront = FVector2D::ZeroVector;
 	FVector2D GunFrontVel = FVector2D::ZeroVector;

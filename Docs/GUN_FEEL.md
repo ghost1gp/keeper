@@ -744,3 +744,21 @@ Es global, por CVar. No toca FWeaponFeelStats ni la recuperación de la mira (13
 - Los sorteos del juego mantienen su orden: el resto del golpe no cambia.
 
 Para registrar: `cg_hipMotionLog 1` escribe [HIPMOTION].
+
+## 2026-12-09: 8 direcciones, recarga en sprint y slide
+
+**Inercia de movimiento en 8 direcciones** (cadera, mismo resorte del strafe):
+
+| CVar | Valor |
+|---|---|
+| `cg_strafeLagCm` / `cg_strafeLagYaw` / `cg_strafeRollHip` | 1,6 cm / 2,5° / 2,2 (antes 0,45 / 1,1 / 1,6) |
+| `cg_moveFwdLagCm` / `cg_moveFwdPitch` | 0,7 cm hacia la cámara / -1,4° |
+| `cg_moveBackLagCm` / `cg_moveBackPitch` | 0,5 cm hacia adelante / +1,8° |
+| `cg_moveDropCm` | 0,4 cm abajo moviéndose |
+| `cg_moveSprintScale` | 0,35 de todo esto esprintando |
+
+Valores a 300 cm/s. Medido adelante a 450: 1,05 cm, -2,1°, 0,6 cm abajo.
+
+**Recarga en sprint** (`cg_sprintReload` 1): recargar no corta el sprint, esprintar no cancela la recarga y la auto-recarga en vacío entra esprintando. 0 = antes.
+
+**Slide**: `SlideFriction` 0,23 (antes 0,35), `SlideJumpSpeedScale` 0,92 (antes 0,82), `SlideJumpAirBraking` 220 (antes 420). El BP hereda los defaults. Medido: 856 -> 373 u/s en 1 s; el slide cancel sale a 663 u/s.

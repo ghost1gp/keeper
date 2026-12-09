@@ -94,8 +94,10 @@ static TAutoConsoleVariable<float> CVarTPVMElbowRollShare(TEXT("cg_tpVMElbowRoll
 	TEXT("Cuerpo TP: parte del twist que sobra entre codo y muñeca (respecto del viewmodel) que absorbe el codo girando sobre el antebrazo (0-1)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPVMLeftGrip(TEXT("cg_tpVMLeftGrip"), 2,
 	TEXT("Cuerpo TP, mano izquierda fuera de las acciones: 2 = agarre del Data Asset del arma (LeftHandGripLocation/Rotation respecto de j_gun, el mismo que usa el IK final de primera persona); 1 = socket tag_ik_loc_le del cañón (antes: no es el agarre, la mano quedaba abajo del guardamanos y el brazo torcido); 0 = la pose del clip vm_."), ECVF_Default);
-static TAutoConsoleVariable<int32> CVarTPVMRaiseClips(TEXT("cg_tpVMRaiseClips"), 0,
-	TEXT("Cuerpo TP: 1 = el cambio de arma usa los clips vm_ de raise/drop (sacan el arma de la pantalla girando la muñeca: en TP la muñeca se ve quebrada). 0 = el arma cambia sobre la pose de reposo."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTPVMRaiseClips(TEXT("cg_tpVMRaiseClips"), 2,
+	TEXT("Cuerpo TP, cambio de arma: 2 = clips TP de bajar / subir (iw9_mp_ar_*_raise_first_stand, sdr_mp_lower_2_chest_ar_*) en la mitad de arriba, encima del viewmodel (sin muñeca quebrada); 1 = clips vm_ de raise/drop (sacan el arma de la pantalla girando la muñeca: en TP la muñeca se ve quebrada); 0 = el arma cambia sobre la pose de reposo."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarTPSwitchMatchFP(TEXT("cg_tpSwitchMatchFP"), 1,
+	TEXT("Cuerpo TP, cambio de arma con clips TP: 1 = se aceleran para durar lo mismo que el raise / drop de primera persona. 0 = a su velocidad."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPDirFromInput(TEXT("cg_tpDirFromInput"), 1,
 	TEXT("Cuerpo TP: 1 = la dirección de la locomoción sale del input (aceleración) y gira hasta ella en cg_tpDirBlend s; 0 = de la velocidad suavizada (antes: al invertir la marcha tardaba ~1 s)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTPDirBlend(TEXT("cg_tpDirBlend"), 0.12f,
@@ -112,6 +114,8 @@ static TAutoConsoleVariable<float> CVarTPDirWeightBlend(TEXT("cg_tpDirWeightBlen
 	TEXT("Cuerpo TP: segundos en que el peso de una dirección llega a su objetivo (~98 %)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPDirLog(TEXT("cg_tpDirLog"), 0,
 	TEXT("Pruebas: [TPDIR] cada cuadro con velocidad, input, dirección usada y velocidad suavizada del cuerpo."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTPVMShortLoopHold(TEXT("cg_tpVMShortLoopHold"), 0.25f,
+	TEXT("Cuerpo TP: los bucles base vm_ (idle / ADS / sprint) más cortos que esto (s) quedan fijos en el cuadro 0 (los idle de 3 cuadros temblaban en bucle). 0 = todos en bucle (antes)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarTPVMLog(TEXT("cg_tpVMLog"), 0, TEXT("Pruebas: [TPVM] cada 0,1 s (clip, error de las muñecas, mano izquierda contra el guardamanos, cañón contra la mira)."), ECVF_Default);
 
 static TAutoConsoleVariable<float> CVarFPBodyPitchOffset(TEXT("cg_fpBodyPitchOffset"), 5.f,
@@ -415,6 +419,36 @@ void UMW19BodyAnimInstance::StartAction(EMW19TPAction NewAction, const FString& 
 	case EMW19TPAction::Raise:			Suffix = TEXT("raise"); break;
 	case EMW19TPAction::Lower:			Suffix = TEXT("lower"); break;
 	default: break;
+	}
+	if (VMSet && (NewAction == EMW19TPAction::Raise || NewAction == EMW19TPAction::Lower) && CVarTPVMRaiseClips.GetValueOnGameThread() == 2)
+	{
+		// Cambio de arma con la mitad de arriba del viewmodel: los clips vm_ de raise/drop sacan el arma de la pantalla girando la
+		// muñeca (en TP se ve quebrada). Se usan los clips TP de bajar / subir de j_spineupper para arriba, encima del viewmodel
+		// (TPSwitchW le baja el peso). Bajar se queda en el último cuadro hasta que entra subir, que arranca sin fundido desde ahí.
+		const FMW19BakedClip* Clip = FindAction(Suffix, K);
+		if (Clip && !Clip->Name.StartsWith(TEXT("vm_")))
+		{
+			VMAction = FLayer();
+			VMActionKind = EMW19TPAction::None;
+			const bool bFromLower = Action.Clip && CurrentAction == EMW19TPAction::Lower;
+			CurrentAction = NewAction;
+			Action = FLayer();
+			Action.Clip = Clip;
+			Action.FadeIn = NewAction == EMW19TPAction::Lower ? 0.1f : (bFromLower ? 0.f : 0.12f);
+			Action.FadeOut = NewAction == EMW19TPAction::Lower ? 0.f : 0.22f;
+			Action.bHoldEnd = NewAction == EMW19TPAction::Lower;
+			// Mismo largo que el raise / drop de primera persona (los TP que hay son raise_first, ~1,6-1,8 s con el montaje del
+			// cerrojo): se aceleran para que el arma TP llegue arriba junto con la de primera persona.
+			const UAnimSequence* FPClip = NewAction == EMW19TPAction::Raise ? (VMSet->Raise.Base ? VMSet->Raise.Base.Get() : VMSet->RaiseFirst.Base.Get())
+				: (VMSet->Drop.Base ? VMSet->Drop.Base.Get() : VMSet->DropQuick.Base.Get());
+			const float FPLen = FPClip ? FPClip->GetPlayLength() : 0.f;
+			Action.Rate = FPLen > 0.05f && CVarTPSwitchMatchFP.GetValueOnGameThread() != 0 ? FMath::Clamp(Clip->GetLength() / FPLen, 0.5f, 3.f) : 1.f;
+			if (CVarTPAnimLog.GetValueOnGameThread() != 0)
+			{
+				UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: cambio de arma TP %s -> %s (%.2f s a x%.2f)"), *GetNameSafe(GetOwningActor()), Suffix, *Clip->Name, Clip->GetLength(), Action.Rate);
+			}
+			return;
+		}
 	}
 	if (VMSet)
 	{
@@ -1650,8 +1684,16 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	auto TickLayer = [Dt](FLayer& L)
 	{
 		if (!L.Clip) return;
-		L.Time += Dt;
+		L.Time += Dt * L.Rate;
 		const float Len = L.Clip->GetLength();
+		if (L.bHoldEnd && L.Time >= Len)
+		{
+			// Bajar el arma: queda en el último cuadro hasta que entra subir (tope 1 s, después se funde en 0,2 s).
+			const float Over = L.Time - Len;
+			if (Over >= 1.2f) { L = FLayer(); return; }
+			L.Weight = 1.f - FMath::Clamp((Over - 1.f) / 0.2f, 0.f, 1.f);
+			return;
+		}
 		if (L.Time >= Len) { L = FLayer(); return; }
 		const float In = L.FadeIn > 0.f ? FMath::Clamp(L.Time / L.FadeIn, 0.f, 1.f) : 1.f;
 		const float Out = L.FadeOut > 0.f ? FMath::Clamp((Len - L.Time) / L.FadeOut, 0.f, 1.f) : 1.f;
@@ -1808,7 +1850,10 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	const bool bCrawl = CVarTPProneCrawlArms.GetValueOnGameThread() != 0 && TargetStance == 2 && StanceW[2] > 0.5f && Speed > 5.f
 		&& VMActionKind == EMW19TPAction::None && !bFalling;
 	CrawlVMW = FMath::FInterpConstantTo(CrawlVMW, bCrawl ? 0.f : 1.f, Dt, 1.f / 0.15f);
-	ApplyUpperFromVM(S, Dt, (1.f - DeathW) * CrawlVMW * (1.f - MantleW));
+	// Cambio de arma con clips TP (cg_tpVMRaiseClips 2): mientras dura, el clip TP manda sobre la mitad de arriba del viewmodel.
+	TPSwitchW = VMSet && Action.Clip && (CurrentAction == EMW19TPAction::Raise || CurrentAction == EMW19TPAction::Lower)
+		? Action.Weight * (1.f - SprintAlpha * 0.5f) * (1.f - StanceW[2]) : 0.f; // el mismo peso con que se aplicó el clip
+	ApplyUpperFromVM(S, Dt, (1.f - DeathW) * CrawlVMW * (1.f - MantleW) * (1.f - TPSwitchW));
 	LogFeet(Dt);
 
 	GetProxyOnGameThread<FMW19BodyAnimInstanceProxy>().Pose = Pose;
@@ -2056,7 +2101,10 @@ void UMW19BodyAnimInstance::ApplyUpperFromVM(const FMW19TPAnimState& S, float Dt
 	for (int32 k = 0; k < 3; ++k)
 	{
 		const FMW19BakedClip* B = VMBase[k] ? GetVMClip(VMBase[k]->Base) : nullptr;
-		if (B) VMBaseTime[k] = FMath::Fmod(VMBaseTime[k] + Dt, FMath::Max(B->GetLength(), 0.01f));
+		// Bucles base de pocos cuadros (el idle de los vm_ de IW dura 3 cuadros, 0,067 s, y también hace de base en ADS): en
+		// bucle saltaban entre poses que difieren ~0,5° a 15 Hz y en ADS las manos y los brazos temblaban. Son poses fijas:
+		// se quedan en el cuadro 0 (cg_tpVMShortLoopHold).
+		if (B) VMBaseTime[k] = B->GetLength() < CVarTPVMShortLoopHold.GetValueOnGameThread() ? 0.f : FMath::Fmod(VMBaseTime[k] + Dt, FMath::Max(B->GetLength(), 0.01f));
 	}
 	if (VMActionKind == EMW19TPAction::Inspect && S.bAiming && VMAction.Clip)
 	{
@@ -2333,8 +2381,9 @@ void UMW19BodyAnimInstance::ApplyUpperFromVM(const FMW19TPAnimState& S, float Dt
 
 FString UMW19BodyAnimInstance::DescribeVM() const
 {
-	return FString::Printf(TEXT("base %s ads %.2f sprint %.2f accion %s %.2f peso %.2f disparo %s %.2f"),
-		VMBase[0] && VMBase[0]->Base ? *VMBase[0]->Base->GetName() : TEXT("-"), ADSAlpha, SprintAlpha, VMAction.Clip ? *VMAction.Clip->Name : TEXT("-"), VMAction.Time, VMAction.Weight,
+	const FMW19BakedClip* AdsClip = VMBase[1] ? const_cast<UMW19BodyAnimInstance*>(this)->GetVMClip(VMBase[1]->Base) : nullptr;
+	return FString::Printf(TEXT("base %s (t %.3f) clip ads %s (t %.3f de %.3f) ads %.2f sprint %.2f accion %s %.2f peso %.2f disparo %s %.2f"),
+		VMBase[0] && VMBase[0]->Base ? *VMBase[0]->Base->GetName() : TEXT("-"), VMBaseTime[0], AdsClip ? *AdsClip->Name : TEXT("-"), VMBaseTime[1], AdsClip ? AdsClip->GetLength() : 0.f, ADSAlpha, SprintAlpha, VMAction.Clip ? *VMAction.Clip->Name : TEXT("-"), VMAction.Time, VMAction.Weight,
 		VMFire.Clip ? *VMFire.Clip->Name : TEXT("-"), VMFire.Time);
 }
 
