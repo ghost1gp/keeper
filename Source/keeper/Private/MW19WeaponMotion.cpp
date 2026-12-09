@@ -322,9 +322,59 @@ static TAutoConsoleVariable<float> CVarBoltCycleDelayMs(TEXT("cg_boltCycleDelayM
 static TAutoConsoleVariable<float> CVarBoltCycleAttackMs(TEXT("cg_boltCycleAttackMs"), 10.f,
 	TEXT("Réplica del cerrojo: ms en que entra el impulso (curva S)."), ECVF_Default);
 
+// ---------------- Movimiento en cadera (2026-12-09): global, sin tocar FWeaponFeelStats ni la recuperación de la mira. ----------------
+// Strafe: el roll de PlayMoveRoll se agranda en cadera y lo empuja una velocidad lateral filtrada (sin escalones al
+// cambiar A/D); además el arma se queda atrás de costado (cm + yaw de muñeca) en un resorte subamortiguado: al cambiar de
+// dirección cruza al otro lado con un vaivén, como la muñeca de MW19/MWII.
+static TAutoConsoleVariable<int32> CVarStrafeMotion(TEXT("cg_strafeMotion"), 1,
+	TEXT("1 = canteo e inercia lateral de strafe en cadera (pulido 2026-12-09). 0 = como antes."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrafeRollHip(TEXT("cg_strafeRollHip"), 1.6f,
+	TEXT("Strafe: multiplicador del roll de costado (PlayMoveRoll del arma) en cadera. En ADS vuelve a 1."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrafeVelTau(TEXT("cg_strafeVelTau"), 0.07f,
+	TEXT("Strafe: constante de tiempo (s) del filtro de la velocidad lateral que empuja roll e inercia."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrafeLagCm(TEXT("cg_strafeLagCm"), 0.45f,
+	TEXT("Strafe: cm que el arma se queda atrás yendo de costado a 300 cm/s (cadera)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrafeLagYaw(TEXT("cg_strafeLagYaw"), 1.1f,
+	TEXT("Strafe: grados de yaw de muñeca yendo de costado a 300 cm/s (la boca se queda atrás; cadera)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrafeLagFreq(TEXT("cg_strafeLagFreq"), 3.2f,
+	TEXT("Strafe: frecuencia (Hz) del resorte de la inercia lateral."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrafeLagDamping(TEXT("cg_strafeLagDamping"), 0.5f,
+	TEXT("Strafe: amortiguación de la inercia lateral (< 1 = cruza al otro lado al cambiar de dirección)."), ECVF_Default);
+// Baile en ráfaga desde la cadera: además del cabeceo y roll del arma, un yaw por tiro con pivote en la culata que tiende
+// a alternar de lado, y el roll de la muñeca acompaña ese lado. Mismo resorte del juego (PlayFreq * cg_recoilAxisLateral).
+static TAutoConsoleVariable<int32> CVarHipDance(TEXT("cg_hipDance"), 1,
+	TEXT("1 = baile lateral del arma en ráfaga desde la cadera (yaw desde la culata + roll acoplado). 0 = como antes."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipDanceYaw(TEXT("cg_hipDanceYaw"), 0.85f,
+	TEXT("Baile en cadera: grados de yaw de pico por tiro (pivote en la culata). En ADS se apaga."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipDanceAlternate(TEXT("cg_hipDanceAlternate"), 0.7f,
+	TEXT("Baile en cadera: probabilidad de que el tiro siguiente vaya al lado contrario (0,5 = al azar)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHipDanceRollCouple(TEXT("cg_hipDanceRollCouple"), 0.75f,
+	TEXT("Baile en cadera: probabilidad de que el roll del tiro vaya al mismo lado que el yaw (muñeca que acompaña)."), ECVF_Default);
+
 namespace MW19WeaponMotion
 {
 	float GetViewKickScale() { return FMath::Max(CVarViewKickScale.GetValueOnGameThread(), 0.f); }
+
+	FHipMotionTuning GetHipMotionTuning()
+	{
+		FHipMotionTuning T;
+		if (CVarStrafeMotion.GetValueOnGameThread() != 0)
+		{
+			T.StrafeRollHip = FMath::Max(CVarStrafeRollHip.GetValueOnGameThread(), 0.f);
+			T.StrafeVelTau = FMath::Max(CVarStrafeVelTau.GetValueOnGameThread(), 0.f);
+			T.StrafeLagCm = CVarStrafeLagCm.GetValueOnGameThread();
+			T.StrafeLagYawDeg = CVarStrafeLagYaw.GetValueOnGameThread();
+			T.StrafeLagHz = FMath::Max(CVarStrafeLagFreq.GetValueOnGameThread(), 0.1f);
+			T.StrafeLagDamping = FMath::Clamp(CVarStrafeLagDamping.GetValueOnGameThread(), 0.05f, 2.f);
+		}
+		if (CVarHipDance.GetValueOnGameThread() != 0)
+		{
+			T.DanceYawDeg = FMath::Max(CVarHipDanceYaw.GetValueOnGameThread(), 0.f);
+			T.DanceAlternate = FMath::Clamp(CVarHipDanceAlternate.GetValueOnGameThread(), 0.f, 1.f);
+			T.DanceRollCouple = FMath::Clamp(CVarHipDanceRollCouple.GetValueOnGameThread(), 0.f, 1.f);
+		}
+		return T;
+	}
 
 	float GetRecoilAxisLateralScale()
 	{

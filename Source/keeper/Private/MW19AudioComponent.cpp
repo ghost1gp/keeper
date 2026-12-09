@@ -107,9 +107,9 @@ USoundAttenuation* UMW19AudioComponent::GetAttenuationForGait(EMW19AudioGait Gai
 	}
 }
 
-static TAutoConsoleVariable<float> CVarHitMarkerVolume(TEXT("snd_hitMarkerVolume"), 0.8f, TEXT("Volumen del sonido de hitmarker (2D, para el que dispara). 0 = mudo."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHitMarkerHeadVolume(TEXT("snd_hitMarkerHeadVolume"), 0.9f, TEXT("Hitmarker crítico: volumen de la capa de headshot (mrk_headshot) respecto del tic."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHitMarkerKillVolume(TEXT("snd_hitMarkerKillVolume"), 0.9f, TEXT("Baja: volumen del sonido de baja (iw8_killsound) y del acento 3D de baja por la cabeza."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerVolume(TEXT("snd_hitMarkerVolume"), 1.f, TEXT("Volumen del sonido de hitmarker (2D, para el que dispara). 0 = mudo."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerHeadVolume(TEXT("snd_hitMarkerHeadVolume"), 0.8f, TEXT("Hitmarker crítico: volumen de la capa de headshot (mrk_headshot) respecto del tic."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerKillVolume(TEXT("snd_hitMarkerKillVolume"), 0.85f, TEXT("Baja: volumen del sonido de baja (iw8_killsound) y del acento 3D de baja por la cabeza."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarFleshLayerVolume(TEXT("snd_fleshLayerVolume"), 0.7f, TEXT("Impacto en carne: volumen de la capa lyr (cabeza / torso) respecto del impacto."), ECVF_Default);
 
 USoundBase* UMW19AudioComponent::LoadSoundCached(const FString& AssetPath) const
@@ -1369,7 +1369,12 @@ static TArray<USoundBase*> LoadHitSet(const UMW19AudioComponent* Self, std::init
 	TArray<USoundBase*> Out;
 	for (const TCHAR* N : Names)
 	{
-		if (USoundBase* S = Load(FString::Printf(TEXT("/Game/_main/audio/hitmarkers/%s.%s"), N, N))) Out.Add(S);
+		if (USoundBase* S = Load(FString::Printf(TEXT("/Game/_main/audio/hitmarkers/%s.%s"), N, N)))
+		{
+			// Prioridad alta: en ráfaga, con capas de disparo, colas y casquillos sonando, nunca se lo roba otra voz.
+			S->Priority = FMath::Max(S->Priority, 4.f);
+			Out.Add(S);
+		}
 	}
 	return Out;
 }

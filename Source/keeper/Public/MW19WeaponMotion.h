@@ -21,6 +21,22 @@ namespace MW19WeaponMotion
 	float GetBoltCycleDelaySec();
 	float GetBoltCycleAttackSec();
 
+	// Movimiento en cadera (global, no toca FWeaponFeelStats): canteo e inercia lateral al hacer strafe y baile del golpe
+	// en ráfaga pivoteando desde la culata. cg_strafeRoll* / cg_strafeLag* / cg_hipDance*.
+	struct FHipMotionTuning
+	{
+		float StrafeRollHip = 1.f;   // multiplicador del roll de strafe (PlayMoveRoll) en cadera
+		float StrafeVelTau = 0.f;    // s: filtro de la velocidad lateral que empuja el roll y la inercia
+		float StrafeLagCm = 0.f;     // cm que el arma se queda atrás a 300 cm/s de costado
+		float StrafeLagYawDeg = 0.f; // grados de yaw de la muñeca a 300 cm/s de costado (la boca se queda atrás)
+		float StrafeLagHz = 3.5f;
+		float StrafeLagDamping = 0.55f;
+		float DanceYawDeg = 0.f;     // grados de yaw por tiro en cadera, pivote en la culata
+		float DanceAlternate = 0.5f; // probabilidad de que el tiro siguiente vaya al lado contrario
+		float DanceRollCouple = 0.f; // probabilidad de que el roll del tiro siga al lado del yaw (muñeca que acompaña)
+	};
+	FHipMotionTuning GetHipMotionTuning();
+
 	// bg_weaponmotion_recoil_anim_time_reset_cooldown (ms): tiempo sin disparar tras el que el
 	// patrón de recoil vuelve al primer tiro.
 	float GetRecoilResetCooldownSec();

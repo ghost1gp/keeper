@@ -810,6 +810,15 @@ private:
 	void AddGunPlayImpulse();
 	void UpdateGunPlay(float DeltaTime);
 	void ApplyGunPlay(FTransform& InOutArmsRel) const;
+	// Movimiento en cadera (MW19WeaponMotion::GetHipMotionTuning): baile de yaw por tiro con pivote en la culata
+	// (grados) e inercia lateral de strafe (X = cm a la derecha, Y = yaw de muñeca en grados).
+	float GunHipYaw = 0.f;
+	float GunHipYawVel = 0.f;
+	float GunHipDanceSign = 1.f;
+	FRandomStream GunHipDanceRand{3571}; // propio: no corre las secuencias del juego ni de la trepada
+	FVector2D StrafeLag = FVector2D::ZeroVector;
+	FVector2D StrafeLagVel = FVector2D::ZeroVector;
+	float StrafeLatVel = 0.f; // velocidad lateral filtrada (cm/s)
 	// Juego de la parte delantera (yaw, pitch en grados).
 	FVector2D GunFront = FVector2D::ZeroVector;
 	FVector2D GunFrontVel = FVector2D::ZeroVector;
@@ -1222,6 +1231,9 @@ public:
 	void NotifyHitConfirmed(EMW19HitMarker Type, const FVector& Where);
 	// En el cliente que disparó: guarda el hitmarker para el HUD y lo hace sonar.
 	void ConfirmHitMarker(EMW19HitMarker Type, const FVector& Where);
+	// Duck corto del bus del arma al confirmar un impacto (snd_hitMarkerDuck*): el tic queda arriba del disparo en ráfaga.
+	void UpdateHitMarkerDuck();
+	float HitMarkerDuckGain = 1.f;
 private:
 	bool bDead = false;
 	bool bRagdolled = false;

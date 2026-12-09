@@ -330,3 +330,36 @@ avisa si no). Medido vivo, muerte y ragdoll con física: 0,00 cm / 0,00°.
   `blt_imp_flesh_npc_lyr_head`; torso `blt_imp_flesh_npc_torso` + `lyr_torso` (`snd_fleshLayerVolume` 0,7); extremidades
   `bullet_large_flesh_limb_cls_npc` (IW8 no tiene blt_imp_flesh de extremidades). Los `bullet_large_flesh_*` quedan de respaldo.
 - Importación: `Scripts/import_mw19_audio_hitmarkers.py` (IW8 primero, IW9 solo si falta).
+
+## 2026-12-09: hitmarker rehecho contra el video de referencia
+
+Medido cuadro a cuadro en `Videos/2026-12-09 01-00-02.mp4` (MWII, 1080p, 60 fps):
+
+- **Forma:** 4 trazos diagonales en huso (puntas finas). Al golpe el hueco tiene ~25 px de radio y el trazo ~16-17 px de largo, con ~3 px de ancho máximo.
+- **Ciclo:**
+  - aparece al 100 % en el cuadro 0;
+  - se queda grande 4 cuadros (~67 ms), o 5 (~83 ms) en la baja;
+  - se contrae en ~55 ms a un hueco de ~8 px mientras baja a ~55 % de opacidad;
+  - queda chico y tenue hasta ~0,42 s (la baja ~0,6 s);
+  - cada impacto lo reinicia.
+- **Color de baja:** el núcleo rojo del video da ~#F53E24. Se usa #E62222, como se pidió. Con el render verificado, sale exacto, con el borde oscuro de 1 px.
+
+| CVar | Valor |
+|---|---|
+| `cg_hitmarkerGapStart` / `GapEnd` | 25 / 8 px |
+| `cg_hitmarkerLen` | 16 |
+| `cg_hitmarkerThick` | 3 |
+| `cg_hitmarkerExpandMs` / `ExpandPx` | 30 / 1,5 (micro-expansión) |
+| `cg_hitmarkerHoldMs` / `KillHoldMs` | 67 / 83 |
+| `cg_hitmarkerContractMs` | 55 |
+| `cg_hitmarkerDimAlpha` | 0,55 |
+| `cg_hitmarkerTime` / `HeadTime` / `KillTime` | 0,42 / 0,48 / 0,6 |
+| `cg_hitmarkerKillPulse` / `KillPulseMs` | 1,25 / 60 (pulso del trazo) |
+| `cg_hitmarkerHeadAngle` | 28° (chevrón exterior blanco / dorado claro) |
+
+**Audio:**
+
+- Volúmenes: `snd_hitMarkerVolume` 1, `snd_hitMarkerHeadVolume` 0,8 y `snd_hitMarkerKillVolume` 0,85.
+- Prioridad de voz 4.
+- Duck del bus del arma: `snd_hitMarkerDuck` 0,3 (-3 dB), `snd_hitMarkerDuckHoldMs` 30 y `snd_hitMarkerDuckReleaseMs` 120.
+- Los WAV vienen normalizados a 0 dBFS, pero el tiro pasa sumado y comprimido por su bus.

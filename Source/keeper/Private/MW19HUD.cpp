@@ -6,6 +6,7 @@
 #include "MW19WeaponAnimInstance.h"
 #include "MW19MovementComponent.h"
 #include "Engine/Canvas.h"
+#include "CanvasItem.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
 #include "Engine/Texture2D.h"
@@ -22,10 +23,23 @@ static TAutoConsoleVariable<int32> CVarDebugSpread(
 
 // ---- Hitmarker (estilo MW19) ----
 static TAutoConsoleVariable<int32> CVarHitMarkers(TEXT("cg_hitmarkers"), 1, TEXT("1 = dibuja el hitmarker al pegarle a un jugador o al dummy; 0 = no."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHitMarkerTime(TEXT("cg_hitmarkerTime"), 0.16f, TEXT("Hitmarker normal: duración (s) de la apertura + desvanecido."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHitMarkerHeadTime(TEXT("cg_hitmarkerHeadTime"), 0.2f, TEXT("Hitmarker de cabeza: duración (s)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHitMarkerKillTime(TEXT("cg_hitmarkerKillTime"), 0.32f, TEXT("Hitmarker de baja: duración (s), con un pulso algo mayor."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHitMarkerSize(TEXT("cg_hitmarkerSize"), 1.f, TEXT("Escala del hitmarker (1 = 10 px de trazo a 1080p)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerSize(TEXT("cg_hitmarkerSize"), 1.f, TEXT("Escala global del hitmarker (1 = medidas de 1080p)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerTime(TEXT("cg_hitmarkerTime"), 0.42f, TEXT("Hitmarker normal: vida total (s): golpe, contracción y cola tenue (medido: ~0,42 s)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerHeadTime(TEXT("cg_hitmarkerHeadTime"), 0.48f, TEXT("Hitmarker de cabeza: vida total (s)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerKillTime(TEXT("cg_hitmarkerKillTime"), 0.6f, TEXT("Hitmarker de baja: vida total (s) (medido: ~0,6 s)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerGapStart(TEXT("cg_hitmarkerGapStart"), 25.f, TEXT("Hitmarker: radio del hueco al golpe (px a 1080p; medido ~25)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerGapEnd(TEXT("cg_hitmarkerGapEnd"), 8.f, TEXT("Hitmarker: radio del hueco limpio ya contraído (px a 1080p; medido ~8)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerLen(TEXT("cg_hitmarkerLen"), 16.f, TEXT("Hitmarker: largo de cada trazo diagonal (px a 1080p; medido ~16-17)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerThick(TEXT("cg_hitmarkerThick"), 3.f, TEXT("Hitmarker: ancho máximo del trazo en huso (px a 1080p; promedio ~2)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerExpandMs(TEXT("cg_hitmarkerExpandMs"), 30.f, TEXT("Hitmarker: ms de la micro-expansión del golpe (100 % de opacidad desde el cuadro 0)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerExpandPx(TEXT("cg_hitmarkerExpandPx"), 1.5f, TEXT("Hitmarker: px que se abre el hueco en la micro-expansión (a 1080p)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerHoldMs(TEXT("cg_hitmarkerHoldMs"), 67.f, TEXT("Hitmarker: ms que queda grande antes de contraerse (medido: 4 cuadros a 60 fps)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerKillHoldMs(TEXT("cg_hitmarkerKillHoldMs"), 83.f, TEXT("Hitmarker de baja: ms que queda grande (medido: 5 cuadros)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerContractMs(TEXT("cg_hitmarkerContractMs"), 55.f, TEXT("Hitmarker: ms de la contracción al hueco chico."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerDimAlpha(TEXT("cg_hitmarkerDimAlpha"), 0.55f, TEXT("Hitmarker: opacidad de la cola ya contraída."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerKillPulse(TEXT("cg_hitmarkerKillPulse"), 1.25f, TEXT("Hitmarker de baja: escala inicial del trazo (vuelve a 1)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerKillPulseMs(TEXT("cg_hitmarkerKillPulseMs"), 60.f, TEXT("Hitmarker de baja: ms del pulso de escala."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerHeadAngle(TEXT("cg_hitmarkerHeadAngle"), 28.f, TEXT("Hitmarker de cabeza: grados que se abren los trazos exteriores (chevrón)."), ECVF_Default);
 
 void AMW19HUD::BeginPlay()
 {
@@ -279,7 +293,7 @@ void AMW19HUD::DrawWeaponPickupPrompt(float CenterX, float CenterY, float UIScal
 void AMW19HUD::DrawHitMarker(float CenterX, float CenterY, float UIScale)
 {
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
-	if (!Character || Character->HitMarkerType == EMW19HitMarker::None || !GetWorld())
+	if (!Character || Character->HitMarkerType == EMW19HitMarker::None || !GetWorld() || !Canvas)
 	{
 		return;
 	}
@@ -287,40 +301,93 @@ void AMW19HUD::DrawHitMarker(float CenterX, float CenterY, float UIScale)
 	const bool bKill = Type == EMW19HitMarker::Kill || Type == EMW19HitMarker::KillHeadshot;
 	const bool bHead = Type == EMW19HitMarker::Headshot || Type == EMW19HitMarker::KillHeadshot;
 	const float Duration = FMath::Max(bKill ? CVarHitMarkerKillTime.GetValueOnGameThread()
-		: bHead ? CVarHitMarkerHeadTime.GetValueOnGameThread() : CVarHitMarkerTime.GetValueOnGameThread(), 0.02f);
-	const float T = (GetWorld()->GetTimeSeconds() - Character->HitMarkerTime) / Duration;
-	if (T < 0.f || T >= 1.f)
+		: bHead ? CVarHitMarkerHeadTime.GetValueOnGameThread() : CVarHitMarkerTime.GetValueOnGameThread(), 0.05f);
+	const float Age = GetWorld()->GetTimeSeconds() - Character->HitMarkerTime;
+	if (Age < 0.f || Age >= Duration)
 	{
 		return;
 	}
-	// Apertura rápida (el primer 30 %, salida suave) y desvanecido en el último 55 %. La baja arranca más grande y se asienta (pulso).
-	const float Open = 1.f - FMath::Square(1.f - FMath::Clamp(T / 0.3f, 0.f, 1.f));
-	const float Alpha = 1.f - FMath::SmoothStep(0.45f, 1.f, T);
-	const float Pulse = bKill ? FMath::Lerp(1.35f, 1.f, Open) : 1.f;
-	const float S = UIScale * FMath::Max(CVarHitMarkerSize.GetValueOnGameThread(), 0.1f) * Pulse;
-	// Píxeles a 1080p: hueco desde el centro (se abre de 5 a 8) y largo del trazo.
-	const float Gap = FMath::Lerp(5.f, 8.f, Open) * S;
-	const float Len = (bKill ? 11.f : 10.f) * S;
-	const float Thick = FMath::Max((bKill ? 2.5f : 2.f) * UIScale, 1.f);
-	const FLinearColor Main = bKill ? FLinearColor(1.f, 0.08f, 0.06f, Alpha) : FLinearColor(1.f, 1.f, 1.f, Alpha);
-	const FLinearColor Accent(1.f, 0.62f, 0.1f, Alpha); // dorado / naranja de la cabeza
-	const FLinearColor Shadow(0.f, 0.f, 0.f, 0.3f * Alpha * Alpha);
-	// Centro exacto del píxel central (sin redondeo a entero: la cruz queda simétrica en cualquier resolución).
+	// Ciclo medido cuadro a cuadro en el video de referencia (MWII, 1080p, 60 fps):
+	//  - golpe: 100 % de opacidad en el cuadro 0, hueco grande (~25 px, trazos de ~17 px) con una micro-expansión en 30 ms;
+	//  - se queda grande ~67 ms (la baja ~83 ms) y en ~55 ms se contrae a un hueco de ~8 px mientras baja a ~55 %;
+	//  - queda chico y tenue, y se apaga al final de la duración (normal ~0,42 s; baja ~0,6 s). Cada impacto lo reinicia.
+	const float Ms = Age * 1000.f;
+	const float ExpandMs = FMath::Max(CVarHitMarkerExpandMs.GetValueOnGameThread(), 1.f);
+	const float HoldMs = FMath::Max(bKill ? CVarHitMarkerKillHoldMs.GetValueOnGameThread() : CVarHitMarkerHoldMs.GetValueOnGameThread(), ExpandMs);
+	const float ContractMs = FMath::Max(CVarHitMarkerContractMs.GetValueOnGameThread(), 1.f);
+	const float GapStart = CVarHitMarkerGapStart.GetValueOnGameThread();
+	const float GapEnd = CVarHitMarkerGapEnd.GetValueOnGameThread();
+	const float DimAlpha = FMath::Clamp(CVarHitMarkerDimAlpha.GetValueOnGameThread(), 0.f, 1.f);
+	float GapPx, Alpha;
+	if (Ms < HoldMs)
+	{
+		const float E = Ms < ExpandMs ? 1.f - FMath::Square(1.f - Ms / ExpandMs) : 1.f - FMath::SmoothStep(ExpandMs, HoldMs, Ms);
+		GapPx = GapStart + CVarHitMarkerExpandPx.GetValueOnGameThread() * E;
+		Alpha = 1.f;
+	}
+	else
+	{
+		const float C = FMath::SmoothStep(0.f, 1.f, FMath::Clamp((Ms - HoldMs) / ContractMs, 0.f, 1.f));
+		GapPx = FMath::Lerp(GapStart, GapEnd, C);
+		const float FadeStart = (HoldMs + ContractMs) / 1000.f;
+		const float F = FMath::Clamp((Age - FadeStart) / FMath::Max(Duration - FadeStart, 0.01f), 0.f, 1.f);
+		Alpha = FMath::Lerp(1.f, DimAlpha, C) * (1.f - F * F); // el apagado final se acelera al terminar
+	}
+	// Baja: pulso de escala rápido del trazo (1,25 -> 1 en cg_hitmarkerKillPulseMs).
+	const float PulseU = FMath::Clamp(Ms / FMath::Max(CVarHitMarkerKillPulseMs.GetValueOnGameThread(), 1.f), 0.f, 1.f);
+	const float Pulse = bKill ? FMath::Lerp(CVarHitMarkerKillPulse.GetValueOnGameThread(), 1.f, 1.f - FMath::Square(1.f - PulseU)) : 1.f;
+	const float S = UIScale * FMath::Max(CVarHitMarkerSize.GetValueOnGameThread(), 0.1f);
+	const float Gap = GapPx * S;
+	const float Len = CVarHitMarkerLen.GetValueOnGameThread() * S * Pulse;
+	const float Thick = FMath::Max(CVarHitMarkerThick.GetValueOnGameThread() * S * Pulse, 1.f);
+	const float Border = FMath::Max(UIScale, 1.f); // 1 px de borde a 1080p
+	const FLinearColor Main = bKill ? FLinearColor(FColor(0xE6, 0x22, 0x22)) : FLinearColor::White;
+	const FLinearColor Accent = FLinearColor(FColor(0xFF, 0xE2, 0xA0)); // blanco / dorado claro de la cabeza
+	const FLinearColor Edge(0.f, 0.f, 0.f, 0.6f * Alpha);
+	const FVector2D C(CenterX, CenterY);
+	// Trazo en huso (puntas finas, ancho entero en el 30-70 % del largo, como el de MW) con un borde oscuro de 1 px
+	// alrededor: no se pierde sobre el fogonazo ni paredes claras.
+	auto Tri = [this](const FVector2D& P0, const FVector2D& P1, const FVector2D& P2, const FLinearColor& Col)
+	{
+		FCanvasTriangleItem T(P0, P1, P2, GWhiteTexture);
+		T.SetColor(Col);
+		T.BlendMode = SE_BLEND_Translucent;
+		Canvas->DrawItem(T);
+	};
+	auto Spindle = [&](const FVector2D& A, const FVector2D& B, float HalfW, const FLinearColor& Col)
+	{
+		const FVector2D D = (B - A).GetSafeNormal(), P(-D.Y, D.X);
+		const FVector2D M1 = FMath::Lerp(A, B, 0.3f), M2 = FMath::Lerp(A, B, 0.7f);
+		const FVector2D L1 = M1 + P * HalfW, R1 = M1 - P * HalfW, L2 = M2 + P * HalfW, R2 = M2 - P * HalfW;
+		Tri(A, L1, R1, Col);
+		Tri(L1, L2, R2, Col);
+		Tri(L1, R2, R1, Col);
+		Tri(B, R2, L2, Col);
+	};
+	auto Stroke = [&](const FVector2D& A, const FVector2D& B, float W, FLinearColor Col)
+	{
+		const FVector2D D = (B - A).GetSafeNormal();
+		Spindle(A - D * (Border * 1.5f), B + D * (Border * 1.5f), W * 0.5f + Border, Edge);
+		Col.A = Alpha;
+		Spindle(A, B, W * 0.5f, Col);
+	};
 	for (int32 i = 0; i < 4; ++i)
 	{
-		const FVector2D D(i % 2 == 0 ? 1.f : -1.f, i < 2 ? 1.f : -1.f);
-		const FVector2D N = D * UE_INV_SQRT_2;
-		const FVector2D A = FVector2D(CenterX, CenterY) + N * Gap;
-		const FVector2D B = FVector2D(CenterX, CenterY) + N * (Gap + Len);
-		DrawLine(A.X + 1.f, A.Y + 1.f, B.X + 1.f, B.Y + 1.f, Shadow, Thick + 0.5f);
-		DrawLine(A.X, A.Y, B.X, B.Y, Main, Thick);
-		if (bHead)
+		const FVector2D N = FVector2D(i % 2 == 0 ? 1.f : -1.f, i < 2 ? 1.f : -1.f) * UE_INV_SQRT_2;
+		Stroke(C + N * Gap, C + N * (Gap + Len), Thick, Main);
+	}
+	if (bHead)
+	{
+		// Doble punta / chevrón exterior: 4 trazos cortos más allá de cada brazo, abiertos en ángulo hacia afuera.
+		const float AccLen = 6.f * S * Pulse;
+		const float AccGap = 2.5f * S;
+		const float AccAng = CVarHitMarkerHeadAngle.GetValueOnGameThread();
+		for (int32 i = 0; i < 4; ++i)
 		{
-			// Doble línea: un trazo dorado paralelo por fuera de cada brazo de la cruz.
-			const FVector2D P(-N.Y, N.X);
-			const float Off = Thick * 1.6f;
-			const FVector2D A2 = A + N * (Len * 0.25f) + P * Off, B2 = B + N * (2.f * S) + P * Off;
-			DrawLine(A2.X, A2.Y, B2.X, B2.Y, Accent, FMath::Max(Thick * 0.75f, 1.f));
+			const FVector2D N = FVector2D(i % 2 == 0 ? 1.f : -1.f, i < 2 ? 1.f : -1.f) * UE_INV_SQRT_2;
+			const FVector2D Tip = C + N * (Gap + Len + AccGap);
+			const FVector2D Dir = N.GetRotated(AccAng * ((i == 0 || i == 3) ? 1.f : -1.f));
+			Stroke(Tip, Tip + Dir * AccLen, FMath::Max(Thick * 0.8f, 1.f), Accent);
 		}
 	}
 }

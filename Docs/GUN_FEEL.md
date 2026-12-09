@@ -723,3 +723,24 @@ Sin tocar FWeaponFeelStats ni los tiempos base (cadera 135 ms, ω 6,5, ζ 0,82 e
 - **Medición** (semilla fija, 60 fps, todo apagado = código anterior): trepada idéntica (ADS 6,711°, pico 7,142°; cadera
   7,341°, pico 8,683°); recoil por tiro idéntico. Asentamiento del arma en cadera 0,533 s sin el cerrojo (igual que antes),
   0,550 s con él.
+
+## 2026-12-09: movimiento en cadera (strafe y baile en ráfaga)
+
+Es global, por CVar. No toca FWeaponFeelStats ni la recuperación de la mira (135 ms, ω 6,5, ζ 0,82). Con la misma semilla, la mira es idéntica cuadro a cuadro con `cg_hipDance` en 1 y en 0. Referencia: `Saved/ref/kastov-hip-spread-in-movmnt.mp4`.
+
+**Strafe** (`cg_strafeMotion` 1):
+
+- El roll de costado (PlayMoveRoll) vale x`cg_strafeRollHip` 1,6 en cadera y vuelve a 1 en ADS.
+- Lo empuja la velocidad lateral filtrada (`cg_strafeVelTau` 0,07 s).
+- Inercia lateral en un resorte subamortiguado (`cg_strafeLagFreq` 3,2 Hz, `cg_strafeLagDamping` 0,5): el arma se queda `cg_strafeLagCm` 0,45 cm atrás y la boca gira `cg_strafeLagYaw` 1,1° con pivote en la culata. Al cambiar A/D cruza al otro lado.
+- Medido a 364 cm/s: roll ±2,0-2,4° (antes ±1,45°), inercia ±0,55 cm / ±1,34°.
+
+**Baile en ráfaga** (`cg_hipDance` 1):
+
+- Yaw por tiro de `cg_hipDanceYaw` 0,85° de pico, con pivote en la culata.
+- Alterna de lado con probabilidad `cg_hipDanceAlternate` 0,7.
+- El roll de muñeca sigue ese lado con probabilidad `cg_hipDanceRollCouple` 0,75.
+- Usa el mismo resorte lateral del juego (PlayFreq x `cg_recoilAxisLateral`, PlayDamping) y se apaga en ADS. Medido: ±0,8° alternando.
+- Los sorteos del juego mantienen su orden: el resto del golpe no cambia.
+
+Para registrar: `cg_hipMotionLog 1` escribe [HIPMOTION].

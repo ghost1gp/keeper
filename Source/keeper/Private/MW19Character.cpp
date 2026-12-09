@@ -4730,6 +4730,7 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	UpdateStanceAnims(DeltaTime);
 	UpdateGunPlay(DeltaTime);
 	UpdateAdsSettle(DeltaTime);
+	UpdateHitMarkerDuck();
 	// El codo absorbe el golpe de cadera; en ADS el retroceso hacia el ojo (varios cm) lo lleva el viewmodel entero,
 	// así que el codo solo toma un 10 % (si no, el objetivo del codo se correría ~20 cm).
 	if (UMW19WeaponAnimInstance* AI = GetArmsAnimInstance()) AI->SetRecoilCompression(-VmKickPos.X * FeelOv(CVarElbowCompressionChar, CurrentFeel.ElbowCompression) * FMath::Lerp(1.f, 0.1f, ADSAlphaK));
@@ -4748,6 +4749,7 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	if (GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
 		&& VmBreathPos.IsNearlyZero(1e-4f) && VmBreathRot.IsNearlyZero(1e-4f) && IdleSwayGunCounter.IsNearlyZero(1e-5f) && VmStanceOffset.Equals(FTransform::Identity, 1e-4f)
 		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f) && FMath::Abs(ShoulderKick) < 1e-4f
+		&& FMath::Abs(GunHipYaw) < 1e-4f && StrafeLag.IsNearlyZero(1e-4f)
 		&& AdsSettle.IsNearlyZero(1e-5f))
 	{
 		return;
@@ -4864,11 +4866,29 @@ void AMW19Character::AddGunPlayImpulse()
 	const float Gain = W * FMath::Exp(Z / FMath::Sqrt(1.f - Z * Z) * FMath::Acos(Z));
 	// El roll de muñeca va con la frecuencia más lenta del desfase por eje: su ganancia también (mismo pico).
 	const float GainRoll = MW19WeaponMotion::GetRecoilAxisLateralScale();
+	// Mismo orden de sorteos que antes (la secuencia del juego no cambia); el baile en cadera solo decide el lado.
+	const float BackR = GunPlayRand.FRandRange(0.85f, 1.15f);
+	const float PitchR = GunPlayRand.FRandRange(0.8f, 1.2f);
+	const float RollR = GunPlayRand.FRandRange(0.4f, 1.f);
+	float RollSign = GunPlayRand.FRand() < 0.5f ? -1.f : 1.f;
+	const MW19WeaponMotion::FHipMotionTuning HM = MW19WeaponMotion::GetHipMotionTuning();
+	const float HipW = 1.f - A;
+	if (HM.DanceYawDeg > 0.f && HipW > 0.f)
+	{
+		// Lado del tiro: tiende a alternar (baile de la culata en el hombro) y el roll de muñeca lo acompaña.
+		if (GunHipDanceRand.FRand() < HM.DanceAlternate) GunHipDanceSign = -GunHipDanceSign;
+		const float YawR = GunHipDanceRand.FRandRange(0.55f, 1.f);
+		if (GunHipDanceRand.FRand() < HM.DanceRollCouple * HipW) RollSign = GunHipDanceSign;
+		// Velocidad que da HM.DanceYawDeg de pico en el resorte lateral del juego (misma ganancia que el roll).
+		GunHipYawVel = GunHipYawVel * 0.35f + GunHipDanceSign * HM.DanceYawDeg * YawR * HipW * Gain * GainRoll;
+	}
 	GunPlayVel += FVector(
-		FMath::Lerp(FeelOv(CVarPlayBackHip, CurrentFeel.PlayBackHip), FeelOv(CVarPlayBackADS, CurrentFeel.PlayBackADS), A) * GunPlayRand.FRandRange(0.85f, 1.15f),
-		FMath::Lerp(FeelOv(CVarPlayPitchHip, CurrentFeel.PlayPitchHip), FeelOv(CVarPlayPitchADS, CurrentFeel.PlayPitchADS), A) * GunPlayRand.FRandRange(0.8f, 1.2f),
-		FMath::Lerp(FeelOv(CVarPlayRollHip, CurrentFeel.PlayRollHip), FeelOv(CVarPlayRollADS, CurrentFeel.PlayRollADS), A) * GunPlayRand.FRandRange(0.4f, 1.f) * (GunPlayRand.FRand() < 0.5f ? -1.f : 1.f) * GainRoll) * Gain;
+		FMath::Lerp(FeelOv(CVarPlayBackHip, CurrentFeel.PlayBackHip), FeelOv(CVarPlayBackADS, CurrentFeel.PlayBackADS), A) * BackR,
+		FMath::Lerp(FeelOv(CVarPlayPitchHip, CurrentFeel.PlayPitchHip), FeelOv(CVarPlayPitchADS, CurrentFeel.PlayPitchADS), A) * PitchR,
+		FMath::Lerp(FeelOv(CVarPlayRollHip, CurrentFeel.PlayRollHip), FeelOv(CVarPlayRollADS, CurrentFeel.PlayRollADS), A) * RollR * RollSign * GainRoll) * Gain;
 }
+
+static TAutoConsoleVariable<int32> CVarHipMotionLog(TEXT("cg_hipMotionLog"), 0, TEXT("1 = [HIPMOTION] por cuadro: velocidad lateral, roll/pitch del juego, inercia de strafe y baile en cadera."), ECVF_Default);
 
 void AMW19Character::UpdateGunPlay(float DeltaTime)
 {
@@ -4885,12 +4905,18 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 	const float Moving = FMath::Clamp((float)LocalVel.Size2D() / 300.f, 0.f, 1.5f);
 	const float MoveW = FMath::Lerp(1.f, FMath::Clamp(FeelOv(CVarPlayMoveADS, CurrentFeel.PlayMoveADSScale), 0.f, 1.f), A);
 	const float Sway = FeelOv(CVarPlayMoveSway, CurrentFeel.PlayMoveSwayDeg) * Moving * MoveW * MW19WeaponMotion::GetSwayScale();
+	// Strafe en cadera: velocidad lateral filtrada (sin escalón al cambiar A/D) y roll más marcado; en ADS queda como antes.
+	const MW19WeaponMotion::FHipMotionTuning HM = MW19WeaponMotion::GetHipMotionTuning();
+	StrafeLatVel = HM.StrafeVelTau > KINDA_SMALL_NUMBER
+		? StrafeLatVel + ((float)LocalVel.Y - StrafeLatVel) * (1.f - FMath::Exp(-DeltaTime / HM.StrafeVelTau)) : (float)LocalVel.Y;
+	const float LatN = FMath::Clamp(StrafeLatVel / 300.f, -1.5f, 1.5f);
+	const float StrafeRollScale = FMath::Lerp(HM.StrafeRollHip, 1.f, A);
 	FVector Target;
 	Target.X = 0.f;
 	// En ADS el balanceo va solo en roll: el cabeceo despegaría el alza del guión al caminar.
 	Target.Y = FMath::PerlinNoise1D(GunPlayTime * 1.3f + 5.7f) * Sway * (1.f - A);
 	Target.Z = FMath::PerlinNoise1D(GunPlayTime * 1.1f + 43.9f) * Sway * 1.5f
-		+ FMath::Clamp((float)LocalVel.Y / 300.f, -1.5f, 1.5f) * FeelOv(CVarPlayMoveRoll, CurrentFeel.PlayMoveRoll) * MoveW
+		+ LatN * FeelOv(CVarPlayMoveRoll, CurrentFeel.PlayMoveRoll) * StrafeRollScale * MoveW
 		+ YawRate / 180.f * FeelOv(CVarPlayLookRoll, CurrentFeel.PlayLookRoll) * MoveW
 		- AimRate / 5.f * FeelOv(CVarPlayAimRoll, CurrentFeel.PlayAimRoll);
 
@@ -4905,6 +4931,27 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 		const FVector Wv(W, W, WR);
 		GunPlayVel += ((Target - GunPlay) * (Wv * Wv) - GunPlayVel * (2.f * Z * Wv)) * H;
 		GunPlay += GunPlayVel * H;
+		// Baile en cadera: yaw desde la culata en el mismo resorte lateral del juego (WR, Z): vuelve igual que el roll.
+		GunHipYawVel += (-GunHipYaw * (WR * WR) - GunHipYawVel * (2.f * Z * WR)) * H;
+		GunHipYaw += GunHipYawVel * H;
+	}
+
+	// Inercia lateral de strafe en cadera: el arma se queda atrás (cm a la izquierda yendo a la derecha y la boca girada
+	// hacia atrás) y, subamortiguada, cruza al otro lado al cambiar de dirección.
+	{
+		const float HipW = 1.f - A;
+		const FVector2D LagTarget = FVector2D(-HM.StrafeLagCm, -HM.StrafeLagYawDeg) * (LatN * HipW);
+		const float WL = 2.f * PI * HM.StrafeLagHz;
+		for (int32 i = 0; i < Steps; ++i)
+		{
+			StrafeLagVel += ((LagTarget - StrafeLag) * (WL * WL) - StrafeLagVel * (2.f * HM.StrafeLagDamping * WL)) * H;
+			StrafeLag += StrafeLagVel * H;
+		}
+	}
+	if (CVarHipMotionLog.GetValueOnGameThread() != 0 && IsLocallyControlled())
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[HIPMOTION] t=%.3f lat=%.0f roll=%.2f pitch=%.2f lagcm=%.2f lagyaw=%.2f danceyaw=%.2f ads=%.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
+			StrafeLatVel, GunPlay.Z, GunPlay.Y, StrafeLag.X, StrafeLag.Y, GunHipYaw, A);
 	}
 
 	// Parte delantera: vuelve a una deriva lenta de Perlin (no a un punto clavado).
@@ -4983,7 +5030,10 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 	const float Scale = FMath::Max(CVarGunPlay.GetValueOnGameThread(), 0.f) * (1.f - InspectProcWeight);
 	// El golpe al hombro no depende de cg_gunPlay (es parte del retroceso, no del juego de la mano).
 	const float Shoulder = ShoulderKick * (1.f - InspectProcWeight);
-	if ((Scale <= 0.f || GunPlay.IsNearlyZero(1e-4f)) && FMath::Abs(Shoulder) < 1e-4f)
+	const float HipOnly = Scale * (1.f - (FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f)); // en ADS no corren la mira
+	const float HipYaw = (GunHipYaw + StrafeLag.Y) * HipOnly;
+	const float LagCm = StrafeLag.X * HipOnly;
+	if ((Scale <= 0.f || GunPlay.IsNearlyZero(1e-4f)) && FMath::Abs(Shoulder) < 1e-4f && FMath::Abs(HipYaw) < 1e-4f && FMath::Abs(LagCm) < 1e-4f)
 	{
 		return;
 	}
@@ -5010,6 +5060,14 @@ void AMW19Character::ApplyGunPlay(FTransform& InOutArmsRel) const
 	const FQuat Q = FQuat(Line, FMath::DegreesToRadians(-GunPlay.Z * Scale)) * FRotator(GunPlay.Y * Scale, 0.f, 0.f).Quaternion();
 	InOutArmsRel.SetLocation(Pivot + Q.RotateVector(InOutArmsRel.GetLocation() - Pivot) - Line * (GunPlay.X * Scale + Shoulder));
 	InOutArmsRel.SetRotation(Q * InOutArmsRel.GetRotation());
+	if (FMath::Abs(HipYaw) >= 1e-4f || FMath::Abs(LagCm) >= 1e-4f)
+	{
+		// Baile en cadera e inercia de strafe: yaw con pivote en la culata (la boca barre de costado) y corrimiento lateral.
+		const FVector Stock = InOutArmsRel.TransformPosition(ArmsWorld.InverseTransformPosition(RearComp->GetSocketLocation(Rear)));
+		const FQuat QY(FVector::UpVector, FMath::DegreesToRadians(HipYaw));
+		InOutArmsRel.SetLocation(Stock + QY.RotateVector(InOutArmsRel.GetLocation() - Stock) + FVector(0.f, LagCm, 0.f));
+		InOutArmsRel.SetRotation(QY * InOutArmsRel.GetRotation());
+	}
 }
 
 void AMW19Character::ApplyGunFront(FTransform& InOutArmsRel) const
@@ -6180,6 +6238,10 @@ void AMW19Character::Server_ApplyBulletDamage_Implementation(AActor* Victim, flo
 }
 
 // ---------------- Hitmarkers ----------------
+static TAutoConsoleVariable<float> CVarHitMarkerDuck(TEXT("snd_hitMarkerDuck"), 0.3f, TEXT("Hitmarker: cuánto baja el bus del arma (0,3 = -3 dB) justo al confirmar el impacto. 0 = sin duck."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerDuckHoldMs(TEXT("snd_hitMarkerDuckHoldMs"), 30.f, TEXT("Hitmarker: ms que el duck se mantiene entero."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHitMarkerDuckReleaseMs(TEXT("snd_hitMarkerDuckReleaseMs"), 120.f, TEXT("Hitmarker: ms en que el bus del arma vuelve a su nivel (curva S)."), ECVF_Default);
+
 static TAutoConsoleVariable<int32> CVarHitMarkerLog(TEXT("cg_hitmarkerLog"), 1, TEXT("Escribe [HITMARKER] en el log cada vez que se confirma un impacto."), ECVF_Default);
 
 EMW19HitMarker AMW19Character::ComputeHitMarker(const AActor* Victim, FName Bone, float AppliedDamage) const
@@ -6240,6 +6302,26 @@ void AMW19Character::ConfirmHitMarker(EMW19HitMarker Type, const FVector& Where)
 	{
 		UE_LOG(LogKeeper, Display, TEXT("[HITMARKER] %s t=%.3f capas de sonido %d (%s)"), *StaticEnum<EMW19HitMarker>()->GetNameStringByValue((int64)Type), HitMarkerTime, SoundLayers,
 			HasAuthority() ? TEXT("local") : TEXT("confirmado por el servidor"));
+	}
+}
+
+void AMW19Character::UpdateHitMarkerDuck()
+{
+	if (!WeaponFireSubmix || !GetWorld())
+	{
+		return;
+	}
+	// El tic del hitmarker cae encima del tiro que lo causó y del siguiente (~75 ms a 800 RPM): el bus del arma (ya
+	// comprimido) baja unos dB un instante y vuelve en curva S. El hitmarker no pasa por ese bus.
+	const float Age = GetWorld()->GetTimeSeconds() - HitMarkerTime;
+	const float Hold = FMath::Max(CVarHitMarkerDuckHoldMs.GetValueOnGameThread(), 0.f) / 1000.f;
+	const float Release = FMath::Max(CVarHitMarkerDuckReleaseMs.GetValueOnGameThread(), 1.f) / 1000.f;
+	const float Env = Age < 0.f ? 0.f : Age <= Hold ? 1.f : 1.f - FMath::SmoothStep(0.f, 1.f, (Age - Hold) / Release);
+	const float Gain = 1.f - FMath::Clamp(CVarHitMarkerDuck.GetValueOnGameThread(), 0.f, 0.9f) * Env;
+	if (FMath::Abs(Gain - HitMarkerDuckGain) > 0.002f || (Gain == 1.f && HitMarkerDuckGain != 1.f))
+	{
+		HitMarkerDuckGain = Gain;
+		WeaponFireSubmix->SetSubmixOutputVolume(this, Gain);
 	}
 }
 
