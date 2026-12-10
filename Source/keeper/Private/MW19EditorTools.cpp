@@ -1270,4 +1270,150 @@ static void ProbeDeathDir(const TArray<FString>& Args)
 static FAutoConsoleCommand GProbeDeathDirCommand(TEXT("cg_probeDeathDir"), TEXT("Desplazamiento de cadera y cabeza en clips de muerte (convención de dirección)."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&ProbeDeathDir));
 
+// cg_resampleAnims <carpeta_/Game> [hz=60] [prefijo=vm_]: re-muestrea los clips (recursivo) a hz con Catmull-Rom.
+// Los xanims de IW vienen a 30 Hz y el motor los interpola lineal: a 60+ fps el arma avanza en tramos rectos de 2 cuadros
+// (la velocidad cambia cada 2 cuadros, se ve como un micro-escalón). Las keys nuevas pasan EXACTAMENTE por las originales
+// (Catmull-Rom interpola) y la duración no cambia; los intermedios siguen la curva en vez de la recta. Rotaciones: los 4
+// componentes del cuaternión alineados al mismo hemisferio y normalizados (pasos chicos de 33 ms: igual a squad al 0,01°).
+// Clips en bucle (primera key = última en todas las pistas) usan los vecinos del otro extremo para que el empalme sea suave.
+// También sube el muestreo de compresión (PlatformTargetFrameRate) a hz: si no, ACL vuelve a muestrear a 30.
+namespace
+{
+	template <typename T>
+	T CatmullRom(const T& P0, const T& P1, const T& P2, const T& P3, float t)
+	{
+		const float t2 = t * t, t3 = t2 * t;
+		return (P1 * 2.f + (P2 - P0) * t + (P0 * 2.f - P1 * 5.f + P2 * 4.f - P3) * t2 + (P1 * 3.f - P0 - P2 * 3.f + P3) * t3) * 0.5f;
+	}
+	FQuat4f CatmullRomQ(FQuat4f Q0, const FQuat4f& Q1, FQuat4f Q2, FQuat4f Q3, float t)
+	{
+		if ((Q0 | Q1) < 0.f) Q0 = -Q0;
+		if ((Q2 | Q1) < 0.f) Q2 = -Q2;
+		if ((Q3 | Q2) < 0.f) Q3 = -Q3;
+		const FVector4f V = CatmullRom(FVector4f(Q0.X, Q0.Y, Q0.Z, Q0.W), FVector4f(Q1.X, Q1.Y, Q1.Z, Q1.W), FVector4f(Q2.X, Q2.Y, Q2.Z, Q2.W), FVector4f(Q3.X, Q3.Y, Q3.Z, Q3.W), t);
+		FQuat4f R(V.X, V.Y, V.Z, V.W);
+		R.Normalize();
+		return R;
+	}
+}
+
+static void ResampleAnims(const TArray<FString>& Args)
+{
+	if (Args.Num() < 1) { UE_LOG(LogKeeper, Display, TEXT("[RESAMPLE] uso: cg_resampleAnims <carpeta_/Game> [hz=60] [prefijo=vm_]")); return; }
+	const FString Folder = Args[0];
+	const int32 Hz = Args.Num() > 1 ? FMath::Max(FCString::Atoi(*Args[1]), 1) : 60;
+	const FString Prefix = Args.Num() > 2 ? Args[2] : FString(TEXT("vm_"));
+	IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	AR.ScanPathsSynchronous({ Folder }, true);
+	TArray<FAssetData> Assets;
+	AR.GetAssetsByPath(FName(*Folder), Assets, true);
+	const FFrameRate NewRate(Hz, 1);
+	FStructProperty* TargetProp = FindFProperty<FStructProperty>(UAnimSequence::StaticClass(), TEXT("PlatformTargetFrameRate"));
+	int32 Done = 0, Skipped = 0;
+	for (const FAssetData& AD : Assets)
+	{
+		if (AD.AssetClassPath != UAnimSequence::StaticClass()->GetClassPathName() || !AD.AssetName.ToString().StartsWith(Prefix)) continue;
+		UAnimSequence* Seq = Cast<UAnimSequence>(AD.GetAsset());
+		if (!Seq) continue;
+		const IAnimationDataModel* Model = Seq->GetDataModel();
+		const FFrameRate OldRate = Model->GetFrameRate();
+		const int32 OldKeys = Model->GetNumberOfKeys();
+		const double Len = Seq->GetPlayLength();
+		// Solo factores enteros hacia arriba (30 -> 60): las keys viejas caen exactas en las nuevas.
+		const double Ratio = NewRate.AsDecimal() / OldRate.AsDecimal();
+		const int32 F = FMath::RoundToInt(Ratio);
+		if (OldKeys < 3 || F < 2 || !FMath::IsNearlyEqual(Ratio, (double)F, 1e-6))
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[RESAMPLE] %s: se deja (%.0f Hz, %d keys)"), *AD.AssetName.ToString(), OldRate.AsDecimal(), OldKeys);
+			++Skipped;
+			continue;
+		}
+		TArray<FName> Tracks;
+		Model->GetBoneTrackNames(Tracks);
+		TArray<TArray<FTransform>> Old;
+		Old.SetNum(Tracks.Num());
+		// Bucle = ciclo (idle, caminar, correr...) con la primera key igual a la última. Recargas, inspect o raise también empiezan y
+		// terminan en la pose de reposo, pero no se repiten: ahí los extremos usan su propia tangente.
+		const FString LName = AD.AssetName.ToString().ToLower();
+		bool bLoop = false;
+		for (const TCHAR* Kw : { TEXT("idle"), TEXT("walk"), TEXT("jog"), TEXT("sprint"), TEXT("run"), TEXT("crawl"), TEXT("loop"), TEXT("breath") })
+		{
+			if (LName.Contains(Kw)) { bLoop = true; break; }
+		}
+		if (LName.Contains(TEXT("_to_")) || LName.Contains(TEXT("non_loop"))) bLoop = false; // transiciones y la versión sin bucle
+		for (int32 t = 0; t < Tracks.Num(); ++t)
+		{
+			Model->GetBoneTrackTransforms(Tracks[t], Old[t]);
+			const TArray<FTransform>& K = Old[t];
+			if (K.Num() != OldKeys) { bLoop = false; continue; }
+			if (!K[0].GetTranslation().Equals(K.Last().GetTranslation(), 0.01) || FMath::Abs(K[0].GetRotation() | K.Last().GetRotation()) < 0.9999999
+				|| !K[0].GetScale3D().Equals(K.Last().GetScale3D(), 1e-3)) bLoop = false;
+		}
+		const int32 NewKeys = (OldKeys - 1) * F + 1;
+		IAnimationDataController& C = Seq->GetController();
+		C.OpenBracket(FText::FromString(TEXT("Re-muestrear")), false);
+		C.SetFrameRate(NewRate, false);
+		double MaxErrCm = 0.0, MaxErrDeg = 0.0;
+		for (int32 t = 0; t < Tracks.Num(); ++t)
+		{
+			const TArray<FTransform>& K = Old[t];
+			if (K.Num() != OldKeys) continue;
+			auto At = [&](int32 i) -> const FTransform&
+			{
+				if (i < 0) return bLoop ? K[FMath::Max(OldKeys - 1 + i, 0)] : K[0];
+				if (i >= OldKeys) return bLoop ? K[FMath::Min(i - (OldKeys - 1), OldKeys - 1)] : K[OldKeys - 1];
+				return K[i];
+			};
+			TArray<FVector3f> Pos; TArray<FQuat4f> Rot; TArray<FVector3f> Scl;
+			Pos.Reserve(NewKeys); Rot.Reserve(NewKeys); Scl.Reserve(NewKeys);
+			for (int32 n = 0; n < NewKeys; ++n)
+			{
+				const int32 i = n / F;
+				const float a = float(n % F) / F;
+				if (a == 0.f || i >= OldKeys - 1)
+				{
+					const FTransform& X = K[FMath::Min(i, OldKeys - 1)];
+					Pos.Add(FVector3f(X.GetTranslation())); Rot.Add(FQuat4f(X.GetRotation())); Scl.Add(FVector3f(X.GetScale3D()));
+					continue;
+				}
+				const FTransform &A0 = At(i - 1), &A1 = At(i), &A2 = At(i + 1), &A3 = At(i + 2);
+				Pos.Add(CatmullRom(FVector3f(A0.GetTranslation()), FVector3f(A1.GetTranslation()), FVector3f(A2.GetTranslation()), FVector3f(A3.GetTranslation()), a));
+				Rot.Add(CatmullRomQ(FQuat4f(A0.GetRotation()), FQuat4f(A1.GetRotation()), FQuat4f(A2.GetRotation()), FQuat4f(A3.GetRotation()), a));
+				Scl.Add(CatmullRom(FVector3f(A0.GetScale3D()), FVector3f(A1.GetScale3D()), FVector3f(A2.GetScale3D()), FVector3f(A3.GetScale3D()), a));
+			}
+			C.SetBoneTrackKeys(Tracks[t], Pos, Rot, Scl, false);
+			// Control: las keys originales quedan intactas (rotación: mayor diferencia de componente del cuaternión, sin acos que
+			// amplifica el ruido de float a ~0,03°).
+			for (int32 i = 0; i < OldKeys; ++i)
+			{
+				MaxErrCm = FMath::Max(MaxErrCm, (double)FVector::Dist(FVector(Pos[i * F]), K[i].GetTranslation()));
+				const FQuat Q0 = K[i].GetRotation(), Q1(Rot[i * F]);
+				const double S = (Q0 | Q1) < 0.0 ? -1.0 : 1.0;
+				MaxErrDeg = FMath::Max(MaxErrDeg, FMath::Max(FMath::Max(FMath::Abs(Q0.X - S * Q1.X), FMath::Abs(Q0.Y - S * Q1.Y)), FMath::Max(FMath::Abs(Q0.Z - S * Q1.Z), FMath::Abs(Q0.W - S * Q1.W))));
+			}
+		}
+		if (TargetProp)
+		{
+			TargetProp->ContainerPtrToValuePtr<FPerPlatformFrameRate>(Seq)->Default = NewRate;
+		}
+		C.CloseBracket(false);
+		if (TargetProp)
+		{
+			FPropertyChangedEvent Ev(TargetProp, EPropertyChangeType::ValueSet);
+			Seq->PostEditChangeProperty(Ev);
+		}
+		Seq->MarkPackageDirty();
+		UPackage* Pkg = Seq->GetOutermost();
+		FSavePackageArgs SaveArgs; SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		const bool bOk = UPackage::SavePackage(Pkg, Seq, *FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension()), SaveArgs);
+		++Done;
+		UE_LOG(LogKeeper, Display, TEXT("[RESAMPLE] %s: %.0f -> %.0f Hz, keys %d -> %d, largo %.4f -> %.4f s, muestreo %.0f Hz (%d keys), bucle %s, error en keys originales %.5f cm / quat %.2e, %s"),
+			*AD.AssetName.ToString(), OldRate.AsDecimal(), NewRate.AsDecimal(), OldKeys, Seq->GetDataModel()->GetNumberOfKeys(), Len, Seq->GetPlayLength(),
+			Seq->GetSamplingFrameRate().AsDecimal(), Seq->GetNumberOfSampledKeys(), bLoop ? TEXT("si") : TEXT("no"), MaxErrCm, MaxErrDeg, bOk ? TEXT("guardado") : TEXT("ERROR al guardar"));
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[RESAMPLE] %s: %d re-muestreados, %d sin cambios"), *Folder, Done, Skipped);
+}
+static FAutoConsoleCommand GResampleAnimsCommand(TEXT("cg_resampleAnims"), TEXT("Re-muestrea clips a más Hz con Catmull-Rom: cg_resampleAnims <carpeta_/Game> [hz=60] [prefijo=vm_]"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&ResampleAnims));
+
 #endif

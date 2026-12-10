@@ -10,6 +10,7 @@
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
+#include "PhysicalMaterials/PhysicalMaterial.h"
 #include "Sound/SoundBase.h"
 
 static TAutoConsoleVariable<int32> CVarMuzzleFX(TEXT("cg_muzzleFX"), 1, TEXT("Fogonazo y humo de boca (0 = apagado)."), ECVF_Default);
@@ -45,9 +46,23 @@ EMW19Surface MW19Effects::GetSurface(const FHitResult& Hit)
 	FString N;
 	if (const UPrimitiveComponent* C = Hit.GetComponent())
 	{
-		if (const UMaterialInterface* M = C->GetMaterial(FMath::Max((int32)Hit.ElementIndex, 0)))
+		// 1) Etiqueta del componente "surf_<superficie>" (p. ej. surf_plaster, surf_sheet_metal): manda sobre todo lo demás.
+		for (const FName& Tag : C->ComponentTags)
 		{
-			N = M->GetName().ToLower();
+			const FString T = Tag.ToString().ToLower();
+			if (T.StartsWith(TEXT("surf_"))) { N = T; break; }
+		}
+		// 2) Material físico con nombre (PM_Wood, PM_Glass...), 3) nombre del material de render.
+		if (N.IsEmpty() && Hit.PhysMaterial.IsValid() && !Hit.PhysMaterial->GetName().Contains(TEXT("Default")))
+		{
+			N = Hit.PhysMaterial->GetName().ToLower();
+		}
+		if (N.IsEmpty())
+		{
+			if (const UMaterialInterface* M = C->GetMaterial(FMath::Max((int32)Hit.ElementIndex, 0)))
+			{
+				N = M->GetName().ToLower();
+			}
 		}
 		if (N.IsEmpty() && C->GetOwner())
 		{

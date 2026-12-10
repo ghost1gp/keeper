@@ -251,7 +251,14 @@ EMW19AudioSurface UMW19AudioComponent::DetectSurfaceFromHit(const FHitResult& Hi
 	FString Name;
 	if (const UPrimitiveComponent* Comp = Hit.GetComponent())
 	{
-		if (const UMaterialInterface* Mat = Comp->GetMaterial((int32)Hit.ElementIndex))
+		// Etiqueta "surf_<superficie>" del componente (la misma que lee MW19Effects::GetSurface) manda sobre el material.
+		for (const FName& Tag : Comp->ComponentTags)
+		{
+			const FString T = Tag.ToString().ToLower();
+			if (T.StartsWith(TEXT("surf_"))) { Name = T; break; }
+		}
+		const UMaterialInterface* Mat = Name.IsEmpty() ? Comp->GetMaterial((int32)Hit.ElementIndex) : nullptr;
+		if (Mat)
 		{
 			Name = Mat->GetName().ToLower();
 		}

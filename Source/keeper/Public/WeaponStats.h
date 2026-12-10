@@ -197,11 +197,13 @@ struct FWeaponRecoilStats
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil|Rampa", meta = (ClampMin = "0.0"))
 	float EndingKickPercent = 1.f;
 
-	// Kick agachado / cuerpo a tierra (IW8: ADSCrouch/ProneViewKickFactor). 1 = igual que de pie.
+	// Recoil agachado / cuerpo a tierra (IW8: ADSCrouch/ProneViewKickFactor). De pie = 1. Multiplica el kick de cada tiro (vertical y
+	// horizontal); no toca la recuperación. 2026-12-09: -12 % agachado y -25 % cuerpo a tierra (antes CrouchKickFactor 0,85 /
+	// ProneKickFactor 0,7, renombrados con CoreRedirects en DefaultEngine.ini).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil|Postura", meta = (ClampMin = "0.0"))
-	float CrouchKickFactor = 0.85f;
+	float CrouchRecoilMultiplier = 0.88f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil|Postura", meta = (ClampMin = "0.0"))
-	float ProneKickFactor = 0.7f;
+	float ProneRecoilMultiplier = 0.75f;
 
 	// Parte del retroceso que NO vuelve sola (IW8: ViewKickMaintainFraction). MW19 M4 ADS medido: ~12 % vertical. Se suma a RecoveryFraction:
 	// recuperable = RecoveryFraction * (1 - ViewKickMaintainFraction).
@@ -437,6 +439,31 @@ struct FWeaponMobilityStats
 };
 
 // Todo lo que va en el Data Asset de cada arma (receiver), antes de piezas.
+// Penetración de balas (wallbang, IW8/IW9: bulletPenetrationType / penetrateMultiplier). El poder se mide en "cm de yeso": cada
+// capa cuesta grosor real (cm) x resistencia de la superficie (vidrio 0,15 ... yeso/madera 1 ... ladrillo 2,6, concreto 3,6, metal
+// grueso 7). Si alcanza, la bala sigue con menos daño y un leve desvío. Los defaults son de un 5,56x45 (M4).
+USTRUCT(BlueprintType)
+struct FWeaponPenetrationStats
+{
+	GENERATED_BODY()
+
+	// Poder total de penetración (cm de yeso equivalentes) que la bala puede gastar entre todas las capas. 0 = no penetra.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Penetration", meta = (ClampMin = "0.0", Units = "cm"))
+	float PenetrationPowerCm = 26.f;
+
+	// Capas (paredes, puertas, chapas) que puede atravesar como mucho.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Penetration", meta = (ClampMin = "0", ClampMax = "4"))
+	int32 MaxPenetrationSurfaces = 2;
+
+	// Daño que le queda a la bala cuando gastó todo el poder (con el poder entero queda el 100 %; en el medio, proporcional).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Penetration", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float MinPenetrationDamageFraction = 0.35f;
+
+	// Desvío al azar (cono, grados) de la bala al salir de cada capa.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Penetration", meta = (ClampMin = "0.0", Units = "deg"))
+	float PenetrationSpreadDeg = 1.5f;
+};
+
 USTRUCT(BlueprintType)
 struct FWeaponBaseStats
 {
@@ -465,6 +492,10 @@ struct FWeaponBaseStats
 	// Cargadores de reserva (reserva = capacidad × esto). 0 = usar StartingReserveAmmo del componente.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Firepower", meta = (ClampMin = "0"))
 	int32 ReserveMagazines = 0;
+
+	// Penetración de paredes (wallbang). Kastov 7,62x39 más que la M4 5,56x45.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Firepower")
+	FWeaponPenetrationStats Penetration;
 
 	// ---- Precisión ----
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Precision")

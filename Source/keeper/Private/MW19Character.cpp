@@ -192,6 +192,9 @@ static TAutoConsoleVariable<float> CVarBulletDrag(TEXT("bg_bulletDrag"), 0.f, TE
 static TAutoConsoleVariable<float> CVarBulletLifetime(TEXT("bg_bulletLifetime"), 3.f, TEXT("Segundos máximos de vuelo de una bala."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarBulletDefaultSpeed(TEXT("bg_bulletDefaultSpeed"), 600.f, TEXT("Velocidad (m/s) si el arma no tiene BulletVelocity."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarCasings(TEXT("cg_casings"), 1, TEXT("Casquillos eyectados (0 = no)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarPenetrationScale(TEXT("cg_penetrationScale"), 1.f,
+	TEXT("Escala del poder de penetración de todas las armas (0 = sin wallbang)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarPenetrationLog(TEXT("cg_penetrationLog"), 1, TEXT("1 = log [WALLBANG] de cada capa atravesada o que frena la bala."), ECVF_Default);
 static TAutoConsoleVariable<FString> CVarTracerRounds(TEXT("cg_tracerRounds"), TEXT("10,20,30"), TEXT("Balas del cargador (contando desde lleno) que son trazadoras, separadas por coma."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarAtmoScale(TEXT("snd_atmoScale"), 1.f, TEXT("Escala de la capa de aire del ambiente por tiro (FireSounds.AtmoExterior / AtmoInterior)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTailCutFade(TEXT("snd_tailCutFade"), 0.25f, TEXT("Fundido (s) con el que se apaga una cola abierta vieja cuando hay más de snd_tailVoices."), ECVF_Default);
@@ -2701,6 +2704,14 @@ void AMW19Character::PerformFireTrace()
 	const float SpeedCms = FMath::Max(CurrentWeapon ? CurrentWeapon->GetAggregatedStats().Full.BulletVelocity : 0.f, 0.f) > 0.f
 		? CurrentWeapon->GetAggregatedStats().Full.BulletVelocity * 100.f : CVarBulletDefaultSpeed.GetValueOnGameThread() * 100.f;
 	FMW19Bullet NewBullet;
+	if (CurrentWeapon)
+	{
+		const FWeaponPenetrationStats& Pen = CurrentWeapon->GetAggregatedStats().Full.Penetration;
+		NewBullet.PenPowerTotal = NewBullet.PenPowerLeft = FMath::Max(Pen.PenetrationPowerCm, 0.f) * FMath::Max(CVarPenetrationScale.GetValueOnGameThread(), 0.f);
+		NewBullet.PenMaxLayers = Pen.MaxPenetrationSurfaces;
+		NewBullet.PenMinDamage = FMath::Clamp(Pen.MinPenetrationDamageFraction, 0.f, 1.f);
+		NewBullet.PenSpreadDeg = FMath::Max(Pen.PenetrationSpreadDeg, 0.f);
+	}
 	NewBullet.Pos = TraceStart;
 	NewBullet.Vel = FireDirection * SpeedCms;
 	NewBullet.StartPos = TraceStart;
@@ -2867,6 +2878,126 @@ void AMW19Character::IntegrateBullet(FMW19Bullet& B, float Dt, FVector& OutNewPo
 	OutNewPos = B.Pos + B.Vel * Dt;
 }
 
+// Resistencia por cm de cada superficie, en "cm de yeso" (orden pedido: vidrio < yeso/madera < chapa < ladrillo < concreto < metal).
+static float PenetrationResistance(EMW19Surface S)
+{
+	switch (S)
+	{
+	case EMW19Surface::Cloth:     return 0.1f;
+	case EMW19Surface::Glass:     return 0.15f;
+	case EMW19Surface::Grass:     return 0.2f;
+	case EMW19Surface::Plaster:   return 0.9f;
+	case EMW19Surface::Wood:      return 1.0f;
+	case EMW19Surface::MetalThin: return 1.6f;
+	case EMW19Surface::Brick:     return 2.6f;
+	case EMW19Surface::Dirt:
+	case EMW19Surface::Gravel:    return 3.0f;
+	case EMW19Surface::Sand:      return 3.2f;
+	case EMW19Surface::Concrete:  return 3.6f;
+	case EMW19Surface::Metal:     return 7.0f;
+	default:                      return 1000.f;
+	}
+}
+static const TCHAR* SurfaceName(EMW19Surface S)
+{
+	static const TCHAR* N[] = { TEXT("concreto"), TEXT("yeso"), TEXT("ladrillo"), TEXT("tierra"), TEXT("arena"), TEXT("grava"), TEXT("pasto"), TEXT("madera"), TEXT("metal"), TEXT("chapa"), TEXT("vidrio"), TEXT("tela"), TEXT("carne") };
+	return (uint8)S < UE_ARRAY_COUNT(N) ? N[(uint8)S] : TEXT("?");
+}
+
+bool AMW19Character::TryPenetrate(FMW19Bullet& B, const FHitResult& Hit)
+{
+	UPrimitiveComponent* Comp = Hit.GetComponent();
+	AActor* Other = Hit.GetActor();
+	if (!Comp || B.PenPowerLeft <= 0.f || B.PenLayers >= B.PenMaxLayers)
+	{
+		return false;
+	}
+	// Los cuerpos (jugadores, dummy: mallas esqueléticas con hueso) reciben el tiro; el terreno es macizo.
+	if ((Other && Other->IsA(APawn::StaticClass())) || Comp->IsA<USkeletalMeshComponent>() || !Hit.BoneName.IsNone()
+		|| Comp->GetClass()->GetName().Contains(TEXT("Landscape")))
+	{
+		return false;
+	}
+	const EMW19Surface Surf = MW19Effects::GetSurface(Hit);
+	if (Surf == EMW19Surface::Flesh) return false;
+	const float Res = PenetrationResistance(Surf);
+	const bool bThinKind = Surf == EMW19Surface::Glass || Surf == EMW19Surface::Cloth || Surf == EMW19Surface::Grass || Surf == EMW19Surface::MetalThin;
+	const FVector Dir = B.Vel.GetSafeNormal();
+	const FVector Entry = Hit.ImpactPoint;
+	// Lo más grueso que este poder podría atravesar en este material (y nunca más de 1,5 m).
+	const float MaxDepth = FMath::Min(B.PenPowerLeft / Res, 150.f);
+
+	// Salida: traza desde adentro-lejos hacia la entrada contra el MISMO componente (las caras traseras no se ven desde afuera).
+	// La primera cara que encuentra yendo hacia atrás es la cara de salida más lejana dentro de MaxDepth; si arranca dentro de un
+	// sólido convexo (más grueso que MaxDepth) devuelve un choque "arrancando adentro" y no alcanza.
+	FCollisionQueryParams CP(SCENE_QUERY_STAT(MW19BulletExit), true);
+	FHitResult ExitHit;
+	float Thick = -1.f;
+	const FVector Far = Entry + Dir * MaxDepth;
+	if (Comp->LineTraceComponent(ExitHit, Far, Entry + Dir * 0.05f, CP) && !ExitHit.bStartPenetrating)
+	{
+		Thick = FVector::Dist(Entry, ExitHit.ImpactPoint);
+		// Caras paralelas al tiro o la misma cara de entrada vista del otro lado: no es una salida.
+		if (FVector::DotProduct(FVector(ExitHit.ImpactNormal), Dir) < 0.05f || Thick < 0.2f)
+		{
+			Thick = bThinKind ? 0.5f : -1.f;
+			ExitHit.ImpactPoint = Entry + Dir * 0.5f;
+			ExitHit.ImpactNormal = Dir;
+		}
+	}
+	else if (bThinKind)
+	{
+		// Superficies finas modeladas como un plano (vidrio, lona, chapa, follaje): 1 cm.
+		Thick = 1.f;
+		ExitHit = Hit;
+		ExitHit.ImpactPoint = Entry + Dir * 1.f;
+		ExitHit.Location = ExitHit.ImpactPoint;
+		ExitHit.ImpactNormal = Dir;
+		ExitHit.Normal = Dir;
+	}
+	const float Cost = Thick >= 0.f ? Thick * Res : TNumericLimits<float>::Max();
+	if (Thick < 0.f || Cost > B.PenPowerLeft)
+	{
+		if (CVarPenetrationLog.GetValueOnGameThread() != 0)
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[WALLBANG] frena en %s (%s) capa %d: %s, poder %.1f/%.1f"), *GetNameSafe(Other), SurfaceName(Surf), B.PenLayers + 1,
+				Thick < 0.f ? *FString::Printf(TEXT("sin salida dentro de %.0f cm"), MaxDepth) : *FString::Printf(TEXT("grosor %.1f cm cuesta %.1f"), Thick, Cost),
+				B.PenPowerLeft, B.PenPowerTotal);
+		}
+		return false;
+	}
+
+	// Pasa: daño proporcional al poder que queda (todo el poder = 100 %, nada = MinPenetrationDamageFraction).
+	B.PenPowerLeft -= Cost;
+	++B.PenLayers;
+	const float PowerFrac = B.PenPowerTotal > 0.f ? FMath::Clamp(B.PenPowerLeft / B.PenPowerTotal, 0.f, 1.f) : 0.f;
+	B.DamageScale = FMath::Lerp(B.PenMinDamage, 1.f, PowerFrac);
+	const FVector ExitPoint = ExitHit.ImpactPoint;
+	B.Traveled += FVector::Dist(B.Pos, Entry) + Thick;
+	// Desvío al azar y algo de velocidad perdida (más caída del otro lado).
+	const float Speed = B.Vel.Size() * FMath::Lerp(0.8f, 1.f, PowerFrac);
+	const FVector NewDir = B.PenSpreadDeg > 0.f ? FMath::VRandCone(Dir, FMath::DegreesToRadians(B.PenSpreadDeg)) : Dir;
+	B.Vel = NewDir * Speed;
+	B.Pos = ExitPoint + NewDir * 0.1f;
+
+	// Efectos y sonido de la entrada y de la salida (el audio ya pasa por la oclusión y el retardo del sonido).
+	OnBulletImpact(Hit);
+	FHitResult ExitFx = ExitHit;
+	ExitFx.ImpactNormal = ExitHit.ImpactNormal;
+	ExitFx.TraceStart = Entry;
+	ExitFx.TraceEnd = ExitPoint + Dir * 10.f;
+	ExitFx.bBlockingHit = true;
+	if (!ExitFx.GetComponent()) ExitFx.Component = Comp;
+	OnBulletImpact(ExitFx);
+	if (CVarPenetrationLog.GetValueOnGameThread() != 0)
+	{
+		UE_LOG(LogKeeper, Display, TEXT("[WALLBANG] atraviesa %s (%s) capa %d/%d: grosor %.1f cm x resist %.2f = %.1f, poder %.1f/%.1f, dano x%.2f, desvio %.2f grados, %.0f m/s"),
+			*GetNameSafe(Other), SurfaceName(Surf), B.PenLayers, B.PenMaxLayers, Thick, Res, Cost, B.PenPowerLeft, B.PenPowerTotal, B.DamageScale,
+			FMath::RadiansToDegrees(FMath::Acos(FMath::Clamp(FVector::DotProduct(Dir, NewDir), -1.0, 1.0))), Speed / 100.f);
+	}
+	return true;
+}
+
 static TAutoConsoleVariable<int32> CVarDamageDistFromEye(TEXT("cg_damageDistFromEye"), 1,
 	TEXT("1 = la distancia de los tramos de daño es la recta del ojo del tirador al impacto. 0 = el recorrido de la bala desde el guion / la boca (antes)."), ECVF_Default);
 
@@ -2896,8 +3027,14 @@ bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 			}
 			// Distancia de los tramos de daño: en línea recta del ojo del tirador al impacto (la que ve el jugador y la de IW). El
 			// recorrido de la bala arranca en el guion (en ADS ~70 cm delante del ojo) y en el borde de un tramo cambiaba el daño.
+			if (TryPenetrate(B, Hit))
+			{
+				// Sigue del otro lado en el próximo tramo (lo que faltaba de este tramo, < 5 ms, se descarta).
+				B.Age += H;
+				continue;
+			}
 			const float DmgDist = (B.bHasEye && CVarDamageDistFromEye.GetValueOnGameThread() != 0) ? (float)FVector::Dist(B.EyePos, Hit.ImpactPoint) : B.Traveled;
-			ResolveBulletHit(Hit, B.Vel.GetSafeNormal(), DmgDist);
+			ResolveBulletHit(Hit, B.Vel.GetSafeNormal(), DmgDist, B.DamageScale, B.PenLayers);
 			return true;
 		}
 		B.Traveled += FVector::Dist(B.Pos, NewPos);
@@ -2953,7 +3090,7 @@ bool AMW19Character::PredictBulletImpact(const FMW19Bullet& Start, FHitResult& O
 static TAutoConsoleVariable<int32> CVarDamageLog(TEXT("cg_damageLog"), 1,
 	TEXT("1 = [DMG] por impacto: distancia recorrida por la bala en metros, tramo de daño, zona y daño aplicado."), ECVF_Default);
 
-void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir, float DistanceCm)
+void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir, float DistanceCm, float DamageScale, int32 PenLayers)
 {
 	if (CVarFireLog.GetValueOnGameThread() != 0)
 	{
@@ -2962,8 +3099,13 @@ void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir,
 	}
 	if (Hit.GetActor())
 	{
-		const float Damage = ComputeShotDamage(DistanceCm, Hit.BoneName);
+		const float Damage = ComputeShotDamage(DistanceCm, Hit.BoneName) * DamageScale;
 		LastDamageDistanceCm = DistanceCm;
+		if (PenLayers > 0 && CVarPenetrationLog.GetValueOnGameThread() != 0)
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[WALLBANG] pega en %s (%s) tras %d capa(s) a %.1f m: dano %.1f (x%.2f de %.1f)"), *GetNameSafe(Hit.GetActor()),
+				Hit.BoneName.IsNone() ? TEXT("sin hueso") : *Hit.BoneName.ToString(), PenLayers, DistanceCm / 100.f, Damage, DamageScale, ComputeShotDamage(DistanceCm, Hit.BoneName));
+		}
 		if (CVarDamageLog.GetValueOnGameThread() != 0)
 		{
 			// Distancia que recorrió la bala (cm de Unreal / 100 = metros reales; el mapa importado ya pasó pulgadas x 2,54) y el

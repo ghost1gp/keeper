@@ -822,3 +822,54 @@ mitad de camino la velocidad del ADS se invertía en un cuadro (poste 7,7 → 3,
 por 0 en `cg_adsReverseBlend 0,05` s. Queda una fuente de micro-escalones que no es de código: las animaciones de
 brazos están keyeadas a 30 Hz con interpolación lineal (el arma avanza en pares de cuadros iguales a 60 fps; con
 `a.URO.Enable 0` sigue igual). Arreglarlo exige re-muestrear las xanims a 60 Hz con interpolación cúbica.
+
+## 2026-12-09 (4): animaciones VM a 60 Hz, wallbang, casquillos con física y recoil por postura
+
+**Re-muestreo a 60 Hz (`cg_resampleAnims <carpeta> [hz=60] [prefijo=vm_]`, MW19EditorTools.cpp).** Las xanims de IW vienen a
+30 Hz y el motor interpola lineal entre keys: a 60 fps la velocidad del arma cambia cada 2 cuadros. Cada clip vm_ de
+`anim/wp/kastov762` y `anim/wp/mike4` (brazos, arma y cargador; 88 + 126 clips) se re-muestreó con Catmull-Rom (rotación:
+cuaternión alineado y normalizado). Las keys originales quedan exactas (error 0 cm / 3e-8 en el cuaternión, precisión de
+float), la duración no cambia y los notifies/curvas (por tiempo) tampoco. Los ciclos (idle, walk/jog/sprint_loop,
+retracted_idle) usan los vecinos del otro extremo para empalmar; el resto (recargas, raise, inspect) su propia tangente.
+También se sube `PlatformTargetFrameRate` a 60: si no, la compresión vuelve a muestrear a 30. Los fire de la M4 ya
+estaban a 60 Hz y los clips de 1 cuadro (poses, offsets aditivos) se dejan.
+Medido caminando en cadera (`[CAMLOG]`, `step2.js`: cuánto se concentra el jerk en una de cada dos cuadros, 1 = parejo):
+
+| | Kastov antes | Kastov ahora | M4 antes | M4 ahora |
+|---|---|---|---|---|
+| guion X / Y | 5,5x / 11,0x | 1,08x / 1,43x | 25,1x / 9,1x | 1,05x / 1,23x |
+| arma pitch / yaw / roll | 9,9x / 6,5x / 4,5x | 1,46x / 1,20x / 1,38x | 13,6x / 21,1x / 16,1x | 1,22x / 1,27x / 1,20x |
+
+El jerk medio no cambia (mismo movimiento, sin escalones). ADS sigue en 283 / 383 ms.
+Trampa: los .uasset son `lockable` en Git LFS y quedan de solo lectura; el editor no puede guardarlos hasta sacarles el
+atributo (como "Make Writable").
+
+**Wallbang (`FWeaponPenetrationStats` en `Stats.Penetration`, `AMW19Character::TryPenetrate`).** Poder en "cm de yeso":
+cada capa cuesta grosor real x resistencia (tela 0,1, vidrio 0,15, follaje 0,2, yeso 0,9, madera 1, chapa 1,6, ladrillo
+2,6, tierra/grava 3, arena 3,2, concreto 3,6, metal grueso 7). Kastov 7,62x39: 38; M4 5,56x45: 26 (default). Hasta 2
+capas, daño = Lerp(0,35, 1, poder que queda / poder total), desvío al azar de hasta 1,5° y algo de velocidad perdida. La
+salida se busca con una traza inversa contra el mismo componente (desde adentro-lejos hacia la entrada); si arranca dentro
+de un sólido más grueso de lo que alcanza el poder, no hay salida. Entrada y salida hacen polvo/chispas y sonido (con
+oclusión y retardo). Cuerpos (mallas esqueléticas) y terreno no se atraviesan. Superficie: etiqueta de componente
+`surf_<x>` > material físico con nombre > nombre del material. Prueba: `cg_spawnWall <superficie> <grosor> [dist]` +
+`cg_spawnDummy`. Medido a 6 m (cabeza):
+
+| Pared | Kastov | M4 |
+|---|---|---|
+| yeso 12 cm | pasa, x0,82 (40,8 de daño) | pasa, x0,73 (29,9) |
+| concreto 10 cm | pasa justo, x0,38 (19,2) | frena |
+| ladrillo 25 cm | frena | frena |
+| yeso 12 + madera 4 | pasa las dos, x0,75 (37,3) | pasa las dos, x0,63 (25,8) |
+| metal 3 cm | pasa, x0,64 (32,0) | (no medido; cuesta 21 de 26: pasaría x0,48) |
+| vidrio + yeso + madera | frena en la 3ª capa (máximo 2) | |
+
+**Casquillos (AMW19Casing).** Cápsula física del tamaño de la malla (CCD, 12 g, latón: rebote 0,35, fricción 0,55) que
+solo choca con WorldStatic/WorldDynamic: ignora al jugador, las balas y a los otros casquillos. Sonido por superficie en
+OnComponentHit (máximo `cg_casingMaxSounds` 3, volumen por velocidad normal / 260 cm/s). Vive `cg_casingLife` 60 s; al
+quedar quieto 0,2 s se congela (sin física, sin colisión, sin tick). Tras el primer toque gana resistencia a rodar (una
+cápsula ideal rodaba hasta el corte de 4 s). Medido (30 casquillos): todos quietos en 1,25-2,2 s, 1-2 rebotes con sonido
+cada uno, como mucho 10 simulando a la vez. Log: `cg_casingLog 1`.
+
+**Recoil por postura.** `CrouchRecoilMultiplier` 0,88 y `ProneRecoilMultiplier` 0,75 (antes CrouchKickFactor 0,85 /
+ProneKickFactor 0,7; CoreRedirects en DefaultEngine.ini). Multiplican el kick de cada tiro; la recuperación no cambia.
+`cg_recoilShotLog 1` muestra el factor de cada tiro.

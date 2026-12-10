@@ -95,6 +95,14 @@ struct FMW19Bullet
 	FVector StartDir = FVector::ForwardVector;
 	FVector EyePos = FVector::ZeroVector; // ojo del tirador al disparar: de acá se mide la distancia de los tramos de daño
 	bool bHasEye = false;
+	// Penetración (wallbang): poder que le queda (cm de yeso), capas atravesadas y fracción de daño que conserva.
+	float PenPowerLeft = 0.f;
+	float PenPowerTotal = 0.f;
+	int32 PenLayers = 0;
+	int32 PenMaxLayers = 0;
+	float PenMinDamage = 0.35f;
+	float PenSpreadDeg = 0.f;
+	float DamageScale = 1.f;
 };
 
 UCLASS()
@@ -701,7 +709,10 @@ protected:
 	void IntegrateBullet(FMW19Bullet& B, float Dt, FVector& OutNewPos) const;
 	bool TraceBulletSegment(const FVector& A, const FVector& B, FHitResult& OutHit) const;
 	bool PredictBulletImpact(const FMW19Bullet& Start, FHitResult& OutHit, FVector& OutLocation) const;
-	void ResolveBulletHit(const FHitResult& Hit, const FVector& Dir, float DistanceCm);
+	void ResolveBulletHit(const FHitResult& Hit, const FVector& Dir, float DistanceCm, float DamageScale = 1.f, int32 PenLayers = 0);
+	// Wallbang: si la bala puede atravesar lo que golpeó, busca la salida (traza inversa contra ese componente), descuenta poder y
+	// daño, hace efectos y sonido de entrada y salida, y deja la bala del otro lado con un leve desvío. false = se queda ahí.
+	bool TryPenetrate(FMW19Bullet& B, const FHitResult& Hit);
 	// Impacto de una bala (para efectos: polvo, chispas, agujero según el material).
 	void OnBulletImpact(const FHitResult& Hit);
 	// Punto del mundo que se ve donde está un hueso del viewmodel (que usa otro FOV).

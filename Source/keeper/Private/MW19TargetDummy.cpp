@@ -15,6 +15,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "HAL/IConsoleManager.h"
 #include "UObject/ConstructorHelpers.h"
+#include "Engine/StaticMeshActor.h"
+#include "Components/StaticMeshComponent.h"
+#include "Engine/StaticMesh.h"
 
 AMW19TargetDummy::AMW19TargetDummy()
 {
@@ -274,6 +277,39 @@ static void SpawnDummyCommand(const TArray<FString>& Args, UWorld* World)
 	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 	World->SpawnActor<AMW19TargetDummy>(AMW19TargetDummy::StaticClass(), Loc, (-Fwd).Rotation(), SP);
 }
+// cg_spawnWall <superficie> <grosor_cm> [distancia_cm=300] [ancho_cm=300] [alto_cm=260]: pared de prueba de wallbang delante del
+// jugador, con la etiqueta surf_<superficie> (plaster, wood, sheet_metal, brick, concrete, metal, glass...).
+static void SpawnWallCommand(const TArray<FString>& Args, UWorld* World)
+{
+	APawn* Pawn = World ? UGameplayStatics::GetPlayerPawn(World, 0) : nullptr;
+	UStaticMesh* Cube = LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube"));
+	if (!Pawn || !Cube || Args.Num() < 2) return;
+	const FString Surf = Args[0].ToLower();
+	const float Thick = FMath::Max(FCString::Atof(*Args[1]), 0.1f);
+	const float Dist = Args.Num() > 2 ? FCString::Atof(*Args[2]) : 300.f;
+	const float Width = Args.Num() > 3 ? FCString::Atof(*Args[3]) : 300.f;
+	const float H = Args.Num() > 4 ? FCString::Atof(*Args[4]) : 260.f;
+	const FVector Fwd = Pawn->GetActorForwardVector().GetSafeNormal2D();
+	FVector Base = Pawn->GetActorLocation() + Fwd * (Dist + Thick * 0.5f);
+	FHitResult Floor;
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19WallFloor), false, Pawn);
+	if (World->LineTraceSingleByChannel(Floor, Base + FVector(0, 0, 50.f), Base - FVector(0, 0, 1000.f), ECC_Visibility, Q)) Base = Floor.ImpactPoint;
+	FActorSpawnParameters SP;
+	SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AStaticMeshActor* Wall = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), Base + FVector(0, 0, H * 0.5f), Fwd.Rotation(), SP);
+	if (!Wall) return;
+	UStaticMeshComponent* C = Wall->GetStaticMeshComponent();
+	C->SetMobility(EComponentMobility::Movable);
+	C->SetStaticMesh(Cube);
+	C->ComponentTags.Add(FName(*(TEXT("surf_") + Surf)));
+	Wall->SetActorScale3D(FVector(Thick / 100.f, Width / 100.f, H / 100.f));
+	C->SetCollisionProfileName(TEXT("BlockAll"));
+	UE_LOG(LogTemp, Display, TEXT("[WALLBANG] pared de prueba %s de %.1f cm a %.0f cm (cara en %.0f cm)"), *Surf, Thick, Dist + Thick * 0.5f, Dist);
+}
+static FAutoConsoleCommandWithWorldAndArgs GSpawnWallCommand(TEXT("cg_spawnWall"),
+	TEXT("Pared de prueba de wallbang: cg_spawnWall <superficie> <grosor_cm> [distancia_cm=300] [ancho_cm=300] [alto_cm=260]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SpawnWallCommand));
+
 static FAutoConsoleCommandWithWorldAndArgs GSpawnDummyCommand(TEXT("cg_spawnDummy"),
 	TEXT("Pone un muñeco de prueba de daño por zona (red_dummy) delante del jugador: cg_spawnDummy [distancia_cm=600]"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SpawnDummyCommand));

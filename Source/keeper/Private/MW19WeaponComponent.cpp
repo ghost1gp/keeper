@@ -21,6 +21,7 @@ static TAutoConsoleVariable<float> CVarRecoverTau(TEXT("cg_recoilRecoverTau"), -
 	TEXT("Constante de tiempo (s) de la cola de la recuperación del recoil: cuanto más alta, más suave llega al centro. -1 = la del arma."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarRecoverRamp(TEXT("cg_recoilRecoverRamp"), -1.f,
 	TEXT("Segundos que tarda la recuperación en tomar velocidad (arranque suave). 0 = instantáneo. -1 = la del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarRecoilShotLog(TEXT("cg_recoilShotLog"), 0, TEXT("1 = log [RECOIL] del kick de cada tiro (postura, rampa)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarRecoilRefireKeep(TEXT("cg_recoilRefireKeep"), 1.f,
 	TEXT("Ráfagas cortas seguidas: fracción de la velocidad de vuelta que queda al volver a disparar (antes 0,25 y se congelaba)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarRecoilRefireRepay(TEXT("cg_recoilRefireRepay"), 0.04f,
@@ -315,9 +316,14 @@ FVector2D UMW19WeaponComponent::FireShot()
 		{
 			Ramp = WeaponRecoil.EndingKickPercent;
 		}
-		const float StanceFactor = bStanceProne ? WeaponRecoil.ProneKickFactor : (bStanceCrouched ? WeaponRecoil.CrouchKickFactor : 1.f);
+		const float StanceFactor = bStanceProne ? WeaponRecoil.ProneRecoilMultiplier : (bStanceCrouched ? WeaponRecoil.CrouchRecoilMultiplier : 1.f);
 		VerticalRecoil *= Ramp * StanceFactor;
 		HorizontalRecoil *= Ramp * StanceFactor;
+		if (CVarRecoilShotLog.GetValueOnGameThread() != 0)
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[RECOIL] tiro %d postura %s x%.2f: kick vertical %.3f, horizontal %.3f (rampa %.2f)"), ShotsFiredInBurst + 1,
+				bStanceProne ? TEXT("tierra") : (bStanceCrouched ? TEXT("agachado") : TEXT("pie")), StanceFactor, VerticalRecoil, HorizontalRecoil, Ramp);
+		}
 	}
 
 	const float RecoilMult = (bIsAiming ? ADSRecoilMultiplier : 1.f) * PartRecoilMultiplier;
