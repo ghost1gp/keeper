@@ -90,6 +90,8 @@ public:
 	// FOV de arma+brazos en ADS del arma equipada (0 = usar FirstPersonADSFOV de la cámara).
 	void SetWeaponADSViewmodelFOV(float InFOV) { WeaponADSViewmodelFOV = InFOV; }
 	float WeaponADSViewmodelFOV = 0.f;
+	void SetWeaponHipViewmodelFOV(float InFOV) { WeaponHipViewmodelFOV = InFOV; }
+	float WeaponHipViewmodelFOV = 0.f;
 
 	// FOV del mundo en ADS del arma equipada (valor "Independent"; 0 = DefaultADSZoomFOV).
 	void SetWeaponADSZoomFOV(float InFOV) { WeaponADSZoomFOV = InFOV; }

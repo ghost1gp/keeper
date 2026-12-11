@@ -873,3 +873,109 @@ cada uno, como mucho 10 simulando a la vez. Log: `cg_casingLog 1`.
 **Recoil por postura.** `CrouchRecoilMultiplier` 0,88 y `ProneRecoilMultiplier` 0,75 (antes CrouchKickFactor 0,85 /
 ProneKickFactor 0,7; CoreRedirects en DefaultEngine.ini). Multiplican el kick de cada tiro; la recuperación no cambia.
 `cg_recoilShotLog 1` muestra el factor de cada tiro.
+
+## 2026-12-10: MP5 (mpapa5) y movimiento de cadera contra mp5-movement.mp4
+
+### MP5
+- Se arma con `Scripts/setup_mp5.py` (commandlet con `-AllowCommandletAudio`: sin eso el import de .wav se cae por el
+  decodificador BINKA). Piezas barrel / mag / stock sin pistolgrip (accesorio futuro), 45 clips `vm_sm_mpapa5_*` re-muestreados
+  a 60 Hz, sonidos de disparo por capas y foley en los cuadros de los notetracks.
+- Stats del panel: 800 RPM, 513 m/s, cargador 30, daño 30/22/17 (0 / 15,2 / 40,6 m), cabeza 1,6×, torso y cuello 1,13×,
+  miembros 1×. ADS 211 ms, sprint-to-fire 110 ms, cambio de arma 433 + 733 ms (los clips drop/raise). Velocidades 5,0 / 5,6 /
+  7,2 / 2,1 / 3,3 m/s, costado 0,88 y atrás 0,76.
+- Recoil: gun kick 48,91 °/s y control 33,70 / 11,89 °/s; patrón `Curve_MP5_RecoilVertical/Horizontal` (30 claves): sube en
+  diagonal a la derecha ~16 tiros y después vira hacia arriba a la izquierda. Las curvas se importan como CSV **sin cabecera**
+  (con cabecera el importador la toma como una clave en t = 0 y valor 0).
+- Vaina de 9 mm: la 5,56 acortada con `CasingScale` del Data Asset (nuevo; escala local de la malla del casquillo).
+- Encuadre de cadera: `HipViewmodelFOV` por arma (nuevo; 0 = el de la cámara, 70). En el video (cg_fov 90) el vector guion→alza
+  mide 1,3× menos que en keeper con 70 y tiene el mismo ángulo (24°): es la misma pose más lejos. La MP5 queda en 85.
+  M4 y Kastov no cambian.
+- Prueba: `cg_giveWeapon MP5 [slot] [all]` la pone en la mano (servidor).
+
+### Movimiento de cadera (todas las armas)
+Medido con `Scripts/video/MaskTrack` (ana.cs: plantilla fija con máscara de los píxeles oscuros del arma; los parches
+normales se enganchan al fondo que se ve por el anillo) sobre el bloque del alza, ciclo promedio con `cyclefold.awk` y
+armónicos con `harm.awk`. En keeper: `hipmv_keeper.ps1` + `harm.sh` / `cant.sh` / `roll.sh` (rear2 con cg_testRearDist 34).
+
+| | ciclo lateral | x 1× | y 2× | y 1× |
+|---|---|---|---|---|
+| video MP5 | 0,75 s | 16,8 px | 11,0 @ -160° (U) | 2,6 |
+| keeper antes | 0,60 s | 20,9 | 17,0 @ 108° | 9,2 |
+| keeper ahora | 0,73-0,75 s | 16,9 | 11,0 @ -155° (U) | 3,8 |
+
+- Ritmo: el jog_loop de IW a velocidad nativa da 0,60 s por ciclo (pisadas cada 18 cuadros a 30 fps); en MW19 tarda 0,75 s.
+  `cg_vmJogLoopRate 0.8` escala `GlobalAnimRateScale` de los brazos solo con el jog a la vista, sin acción corriendo y fuera
+  de ADS (escala también el DeltaSeconds del AnimInstance: recarga, disparo e inspección quedan a velocidad normal porque en
+  ese momento vale 1). Ojo: `CurrentAction` queda en la última acción aunque haya terminado; se mira `IsActionRunning` y el peso.
+- Arco: el arma baja al cruzar el centro del vaivén y sube cerca de los extremos (una "U" por paso, vertical al doble de
+  frecuencia). El jog_loop trae una vertical de 1× (un lado sube, el otro baja) y su 2× en otra fase; el bob procedural la
+  corrige solo en cadera: `cg_vmBobHipScaleX 1.364`, `cg_vmBobHipScaleY 2.94`, `cg_vmBobVertPhase -1.62`,
+  `cg_vmBobVert1x 0.71`, `cg_vmBobVert1xPhase -2.09` (resuelto con fasores a partir de 4 corridas de prueba). La fase de la
+  vertical no se puede mover con `bob_client_vertical_cycle_offset`: la sincronía con las pisadas (cg_vmBobSync) la cancela.
+- M4 y Kastov con los mismos valores: ciclo 0,75 s, 2× en fase "U" (-128° / -141°) y la 1× vertical bajó a menos de la mitad
+  (27 → 11,6 px y 21 → 9,3).
+- Canteo: el roll del arma sale casi todo del clip (1×: 2,4-2,6°); el borde del cajón en el video oscila 1,7° de 1× (mezcla roll
+  y giro). El roll del bob (bg_weaponBobAmplitudeRoll) casi no lo mueve: se dejó como estaba.
+- Amortiguación: en el video no hay paradas (siempre se mueve). Los cambios strafe ↔ adelante tardan 0,6-0,8 s y pasan
+  2-3 px de ~130 (≈2 %). En keeper el arma llega al reposo en ~0,3 s al frenar, sin sobrepaso; la inversión derecha ↔
+  izquierda tarda ~1,5 s por la desaceleración del personaje y los clips de parada/arranque (no por los resortes de strafe:
+  con cg_strafeMotion 0 es igual). Los resortes de strafe quedan como se calibraron el 2026-12-09.
+
+## 2026-12-10 (2): correcciones de la MP5 tras probarla en el editor
+
+- **Cadera solo en la MP5.** El ritmo de 0,75 s (`cg_vmJogLoopRate` 0,8) y el arco "U" (`cg_vmBob*`) se aplican solo en armas con
+  `bHipJogArc` en el Data Asset (la MP5). M4 y Kastov vuelven a su movimiento anterior. Medido con `hipmv_keeper.ps1 -Extra "cg_fov 90"`
+  + `harm.sh`:
+
+  | arma | x1 | y2 | y1 |
+  |---|---|---|---|
+  | M4 antes | 53,5 | 28,7∠130 | 27,0 |
+  | M4 ahora | 53,5 | 28,4∠130 | 23,8 |
+  | Kastov antes | 72,1 | 24,5∠146 | 21,4 |
+  | Kastov ahora | 72,6 | 24,0∠147 | 18,8 |
+  | MP5 calibrada (P6) | 16,9 | 11,0∠-153 | 4,2 |
+  | MP5 ahora | 17,2 | 10,2∠-150 | 5,1 |
+
+- **Recoil de cadera.** Nuevo `FWeaponRecoilStats::HipRecoilScale`, que multiplica el kick de la mira fuera de ADS.
+  - Antes la MP5 subía 48,91 × AimKickScale 0,57 = 27,9 °/s en cadera, contra 5,4 °/s en ADS (× 0,194).
+  - Con 0,5 sube 13,9 °/s.
+  - Gun kick de cadera (Feel), antes → ahora:
+
+    | campo | antes | ahora |
+    |---|---|---|
+    | KickRotHip | 0,95 | 0,6 |
+    | KickBackHip | 0,8 | 0,55 |
+    | KickUp | 0,08 | 0,05 |
+    | KickRollHip | 0,8 | 0,5 |
+    | HipRiseStackMax | 0,6 | 0,4 |
+    | HipRiseBurstMax | 0,6 | 0,25 |
+    | HipWristBurstRiseMax | 1,15 | 0,45 |
+
+- **ADSViewmodelFOV** de la MP5: 56 → 60. El poste sigue centrado en el anillo.
+- **Sonidos de MW19** (alias de `xrawfiles/weapon_sm_mpapa5.all.sabs.csv`).
+  - Se importaron:
+    - LFE de iw8_mpapa5.
+    - first_plr 6 + 6 (también LastShot).
+    - Atmo smg ext1 / int1 6 + 6 (`AtmoExterior/Interior`, antes vacíos).
+    - Vacío: deadtrigger de mpapa7, 6 + 6.
+  - **No están exportados** en Greyhound ni en ninguna otra carpeta del disco:
+    - weap_mpapa5_fire_plr_01..06
+    - _fire_plr_mech_01..06
+    - _disconnector_plr_01..06
+    - foley wfoly_pi_mpapa5_reload_empty_boltopen / magin_v2 / boltclose / cloth / end
+
+    Shot, Mech y LowAmmo siguen con los de sm_mpapa5 (MWII) hasta exportarlos.
+- **Foley contra la manija de carga.** j_charging_handle de los clips del arma (`Scripts/anim/measure_mp5_bolt.py`):
+  - Recargas: va atrás entre 0,17 y 0,27 s y vuelve de golpe entre 2,33 y 2,42 s.
+  - raise_first: golpe adelante entre 0,58 y 0,67 s.
+  - Cada cue = instante del tope − ataque del .wav (`Scripts/audio/wav_onset.ps1`).
+  - El cierre usa la palmada de MW19 (`raise_first_closebolt_01`).
+  - Comprobado en juego con `cg_foleyBoltLog 1` ([BOLT]):
+    - Recarga vacía: el ataque del cierre cae en 2,421 s y la manija llega a 0,14 cm en 2,433.
+    - Apertura: el ataque cae en 0,26 s, con la manija a 5,05 cm de 5,67.
+- **Mano izquierda.**
+  - La MP5 no tenía agarre en el Data Asset. Sin agarre aprendido (recién sacada con raise_first y moviéndose), el pin no actuaba: en sprint la animación separa la mano hasta 10 cm.
+  - Agarre medido con `cg_leftGripFromAsset 0` ([LGRIP]): (1,19, −4,72, −0,80) cm y (−11,9°, 30,8°, −128,1°).
+  - Después de raise_first, en jog, sprint y quieto la muñeca queda a ≤ 0,06 cm del agarre.
+- `cg_giveWeapon <arma> first` saca el arma con raise_first (prueba).
+- Todo en `Scripts/fix_mp5_1210.py`, que `setup_mp5.py` llama al final.

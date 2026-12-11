@@ -326,7 +326,7 @@ FVector2D UMW19WeaponComponent::FireShot()
 		}
 	}
 
-	const float RecoilMult = (bIsAiming ? ADSRecoilMultiplier : 1.f) * PartRecoilMultiplier;
+	const float RecoilMult = (bIsAiming ? ADSRecoilMultiplier : WeaponRecoil.HipRecoilScale) * PartRecoilMultiplier;
 	VerticalRecoil *= RecoilMult;
 	HorizontalRecoil *= RecoilMult;
 

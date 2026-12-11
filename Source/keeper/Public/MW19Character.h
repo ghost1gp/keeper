@@ -359,6 +359,8 @@ public:
 	// Servidor: pone un arma en un slot (-1 = el activo) con esa munición (-1 = llena) y la equipa si es el activo.
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "MW19|Inventory")
 	void GiveWeapon(UWeaponReceiverDataAsset* Weapon, int32 SlotIndex = -1, int32 InAmmoInMagazine = -1, int32 InReserveAmmo = -1);
+	// Prueba: el próximo arma que se saque usa raise_first (primer desenfunde), como al aparecer.
+	void ResetFirstEquipForTest() { bHasEquippedWeaponBefore = false; }
 
 	// Servidor: suelta un arma al piso delante del personaje (con su munición). Para cambiar armas o al morir.
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "MW19|Inventory")
@@ -1288,6 +1290,8 @@ private:
 	void UpdateActionSoundCues(const class UMW19WeaponAnimInstance* AnimInst);
 	FName LastCueClip;
 	float LastCueTime = 0.f;
+	FVector FoleyBoltRest = FVector::ZeroVector; // cg_foleyBoltLog
+	float FoleyBoltLast = 0.f;
 
 	// true mientras el jugador MANTIENE apuntar. Separado de bCommittedAimState porque durante la
 	// recarga se sale de ADS aunque el botón siga apretado; al terminar, el Tick lo reaplica.

@@ -242,7 +242,8 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	// FOV del viewmodel (arma + brazos, FirstPersonPrimitiveType=FirstPerson): independiente de
 	// cg_fov, como en MW19 (mover el slider no cambia el tamaño del arma). Fijo en cadera y, si el
 	// arma o la cámara definen un FOV de ADS, se interpola con el mismo ADSAlpha.
-	const float HipVmFov = CVarViewmodelFovHip.GetValueOnGameThread() > 0.f ? CVarViewmodelFovHip.GetValueOnGameThread() : FirstPersonFOV;
+	const float HipVmFov = CVarViewmodelFovHip.GetValueOnGameThread() > 0.f ? CVarViewmodelFovHip.GetValueOnGameThread()
+		: (WeaponHipViewmodelFOV > 0.f ? WeaponHipViewmodelFOV : FirstPersonFOV);
 	const float ViewmodelADSFOV = CVarViewmodelFovADS.GetValueOnGameThread() > 0.f ? CVarViewmodelFovADS.GetValueOnGameThread()
 		: ((WeaponADSViewmodelFOV > 0.f) ? WeaponADSViewmodelFOV : FirstPersonADSFOV);
 	const float ViewmodelFOV = (ViewmodelADSFOV > 0.f)

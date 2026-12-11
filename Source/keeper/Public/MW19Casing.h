@@ -27,7 +27,7 @@ public:
 	// Sonido de rebote por superficie (cemento, tierra, metal, madera, pasto, arena).
 	static USoundBase* PickBounceSound(const struct FHitResult& Hit, const FString& Prefix);
 	// Malla y prefijo de sonidos del casquillo del arma (vacío = los de por defecto).
-	void SetCasing(class UStaticMesh* InMesh, const FString& InSoundPrefix);
+	void SetCasing(class UStaticMesh* InMesh, const FString& InSoundPrefix, const FVector& InScale = FVector::OneVector);
 
 	// Casquillos vivos (simulando + congelados), para el log de rendimiento.
 	static int32 NumAlive;

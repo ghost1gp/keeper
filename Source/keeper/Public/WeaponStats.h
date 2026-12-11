@@ -280,6 +280,11 @@ struct FWeaponRecoilStats
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil|Feel", meta = (ClampMin = "-1.0", ClampMax = "1.0"))
 	float RecoveryFraction = -1.f;
 
+	// Recoil de la mira en CADERA respecto del de RecoilDegPerSecond (1 = igual). En ADS manda ADSRecoilScale.
+	// La MP5 (subfusil 9 mm) trepa menos desde la cadera que lo que da su GunKick.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil|Feel", meta = (ClampMin = "0.0"))
+	float HipRecoilScale = 1.f;
+
 	// Recoil en ADS respecto de cadera (en grados). -1 = usar el ADSRecoilMultiplier del WeaponComponent.
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Recoil|Feel", meta = (ClampMin = "-1.0"))
 	float ADSRecoilScale = -1.f;

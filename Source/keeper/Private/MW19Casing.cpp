@@ -81,7 +81,8 @@ void AMW19Casing::FitBodyToMesh()
 	const UStaticMesh* SM = Mesh->GetStaticMesh();
 	if (!SM) return;
 	const FBoxSphereBounds B = SM->GetBounds();
-	const FVector E = B.BoxExtent;
+	const FVector S = Mesh->GetRelativeScale3D();
+	const FVector E = B.BoxExtent * S;
 	FRotator R = FRotator::ZeroRotator;
 	float Half = E.Z, Rad = FMath::Min(E.X, E.Y);
 	if (E.X >= E.Y && E.X > E.Z) { R = FRotator(-90.f, 0.f, 0.f); Half = E.X; Rad = FMath::Min(E.Y, E.Z); } // X de la malla -> Z
@@ -89,7 +90,7 @@ void AMW19Casing::FitBodyToMesh()
 	Rad = FMath::Clamp(Rad, 0.3f, 1.5f);
 	Body->SetCapsuleSize(Rad, FMath::Max(Half, Rad + 0.05f));
 	Mesh->SetRelativeRotation(R);
-	Mesh->SetRelativeLocation(-R.RotateVector(B.Origin));
+	Mesh->SetRelativeLocation(-R.RotateVector(B.Origin * S));
 }
 
 void AMW19Casing::BeginPlay()
@@ -111,9 +112,9 @@ void AMW19Casing::EndPlay(const EEndPlayReason::Type Reason)
 	Super::EndPlay(Reason);
 }
 
-void AMW19Casing::SetCasing(UStaticMesh* InMesh, const FString& InSoundPrefix)
+void AMW19Casing::SetCasing(UStaticMesh* InMesh, const FString& InSoundPrefix, const FVector& InScale)
 {
-	if (InMesh) { Mesh->SetStaticMesh(InMesh); FitBodyToMesh(); }
+	if (InMesh) { Mesh->SetStaticMesh(InMesh); Mesh->SetRelativeScale3D(InScale); FitBodyToMesh(); }
 	if (!InSoundPrefix.IsEmpty()) SoundPrefix = InSoundPrefix;
 }
 

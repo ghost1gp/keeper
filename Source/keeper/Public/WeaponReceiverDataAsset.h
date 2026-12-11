@@ -52,6 +52,17 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Animation", meta = (ClampMin = "0", ClampMax = "170"))
 	float ADSViewmodelFOV = 0.f;
 
+	// FOV del conjunto arma + brazos en CADERA para esta arma (16:9). 0 = el de la cámara (cg_viewmodelFov / FirstPersonFOV, 70).
+	// Cada arma de MW19 tiene su propio encuadre: la MP5 de mp5-movement.mp4 (cg_fov 90) se ve como keeper con 85.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Animation", meta = (ClampMin = "0", ClampMax = "170"))
+	float HipViewmodelFOV = 0.f;
+
+	// Ritmo y arco del jog de cadera calibrados con mp5-movement.mp4 (cg_vmJogLoopRate 0,8 = ciclo de 0,75 s y arco "U" con
+	// cg_vmBobVertPhase / cg_vmBobHipScaleX/Y / cg_vmBobVert1x). Solo en las armas que lo piden (la MP5): M4 y Kastov quedan
+	// con el jog_loop a velocidad nativa y el bob de antes.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Animation")
+	bool bHipJogArc = false;
+
 	// ADS: distancia extra de la mira al ojo (cm, + = más lejos). Con ADSViewmodelFOV ajusta el tamaño de las miras en pantalla.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Animation")
 	float ADSViewmodelDepthCm = 0.f;
@@ -96,6 +107,10 @@ public:
 	// Scripts/weapon_import/extract_casing.py). Vacío = /Game/_main/fx/SM_ShellCasing_AR (7,62x39).
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Efectos")
 	TObjectPtr<class UStaticMesh> CasingMesh;
+
+	// Escala local de la malla del casquillo (para reutilizar una vaina de otro calibre: la 9x19 es la 5,56 acortada en su eje largo).
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Efectos")
+	FVector CasingScale = FVector::OneVector;
 
 	// Sonidos de rebote de casquillo: prefijo del grupo en /Game/_main/audio/casings (p. ej. blt_case_bounce_556).
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Efectos")

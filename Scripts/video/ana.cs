@@ -130,3 +130,52 @@ public static class Orient {
       foreach (var r in rs) sb.Append(' ').Append(r.Item1).Append(' ').Append(Angle(g, r.Item2[0], r.Item2[1], r.Item2[2], r.Item2[3]).ToString("F2", ci));
       sb.AppendLine(); }
     return sb.ToString(); } }
+// Seguimiento con máscara: del cuadro de referencia se toman solo los píxeles del parche más oscuros que Thr (el arma; el
+// fondo que se ve por el anillo del guion o alrededor no cuenta). Cada cuadro se busca alrededor de la posición anterior
+// (±R) contra la plantilla FIJA del cuadro de referencia: no acumula deriva. Salida: "idx t nombre dx dy error ...".
+public static class MaskTrack {
+  public static string Run(string dir, int refIdx, string patches, float thr, int R) {
+    var fs = System.IO.Directory.GetFiles(dir, "f_*.jpg").OrderBy(f => f).ToArray(); var ci = CultureInfo.InvariantCulture;
+    var ps = patches.Split(';').Select(p => { var a = p.Split(':'); return Tuple.Create(a[0], a[1].Split(',').Select(int.Parse).ToArray()); }).ToArray();
+    var rg = Ana.Gray(fs[refIdx]); int np = ps.Length;
+    var mx = new System.Collections.Generic.List<int>[np]; var my = new System.Collections.Generic.List<int>[np]; var mv = new System.Collections.Generic.List<float>[np];
+    for (int k = 0; k < np; k++) { mx[k] = new System.Collections.Generic.List<int>(); my[k] = new System.Collections.Generic.List<int>(); mv[k] = new System.Collections.Generic.List<float>();
+      var b = ps[k].Item2; for (int y = b[1]; y < b[1] + b[3]; y++) for (int x = b[0]; x < b[0] + b[2]; x++) if (rg[y, x] < thr) { mx[k].Add(x); my[k].Add(y); mv[k].Add(rg[y, x]); } }
+    var px = new double[np]; var py = new double[np]; var sb = new StringBuilder();
+    for (int i = 0; i < fs.Length; i++) { var g = Ana.Gray(fs[i]); int H = g.GetLength(0), W = g.GetLength(1);
+      sb.Append(i).Append(' ').Append(Path.GetFileNameWithoutExtension(fs[i]).Split('_').Last().Replace(',', '.'));
+      for (int k = 0; k < np; k++) { int cx = (int)Math.Round(px[k]), cy = (int)Math.Round(py[k]); var c = new double[2 * R + 1, 2 * R + 1]; double best = 1e30; int bx = 0, by = 0;
+        for (int dy = -R; dy <= R; dy++) for (int dx = -R; dx <= R; dx++) { double s = 0; int n = mx[k].Count;
+          for (int j = 0; j < n; j++) { int xx = mx[k][j] + cx + dx, yy = my[k][j] + cy + dy; if (xx < 0 || yy < 0 || xx >= W || yy >= H) { s = 1e30; break; } s += Math.Abs(g[yy, xx] - mv[k][j]); }
+          s /= Math.Max(n, 1); c[dy + R, dx + R] = s; if (s < best) { best = s; bx = dx; by = dy; } }
+        double fx = bx, fy = by;
+        if (bx > -R && bx < R) { double l = c[by + R, bx + R - 1], m = c[by + R, bx + R], r = c[by + R, bx + R + 1]; double den = l - 2 * m + r; if (den > 1e-9) fx += 0.5 * (l - r) / den; }
+        if (by > -R && by < R) { double u = c[by + R - 1, bx + R], m = c[by + R, bx + R], d = c[by + R + 1, bx + R]; double den = u - 2 * m + d; if (den > 1e-9) fy += 0.5 * (u - d) / den; }
+        px[k] = cx + fx; py[k] = cy + fy;
+        sb.Append(' ').Append(ps[k].Item1).Append(' ').Append(px[k].ToString("F2", ci)).Append(' ').Append(py[k].ToString("F2", ci)).Append(' ').Append(best.ToString("F1", ci)); }
+      sb.AppendLine(); }
+    return sb.ToString(); } }
+// Canteo del arma: ángulo del borde dominante (Orient.Angle) en una caja que sigue a un punto ya seguido (salida de
+// MaskTrack: columnas dx dy del parche "anchor"). box = x,y,w,h en el cuadro de referencia.
+public static class FollowOrient {
+  public static string Run(string dir, string trackFile, int col, string box) {
+    var fs = System.IO.Directory.GetFiles(dir, "f_*.jpg").OrderBy(f => f).ToArray(); var ci = CultureInfo.InvariantCulture;
+    var b = box.Split(',').Select(int.Parse).ToArray(); var lines = File.ReadAllLines(trackFile).Where(l => l.Trim().Length > 0).ToArray(); var sb = new StringBuilder();
+    for (int i = 0; i < Math.Min(fs.Length, lines.Length); i++) { var a = lines[i].Split(' '); double dx = double.Parse(a[col], ci), dy = double.Parse(a[col + 1], ci);
+      var g = Ana.Gray(fs[i]); sb.Append(a[1]).Append(' ').Append(Orient.Angle(g, b[0] + (int)Math.Round(dx), b[1] + (int)Math.Round(dy), b[2], b[3]).ToString("F2", ci)).AppendLine(); }
+    return sb.ToString(); } }
+// Ángulo del borde largo del arma (lomo del cajón / riel) en una caja que sigue a un parche de MaskTrack: media (ángulo doble,
+// pesada por |grad|^2) solo de los bordes con dirección entre Lo y Hi grados (y + = abajo, así se descartan los dientes del riel).
+public static class EdgeBand {
+  public static string Run(string dir, string trackFile, int col, string box, double lo, double hi) {
+    var fs = System.IO.Directory.GetFiles(dir, "f_*.jpg").OrderBy(f => f).ToArray(); var ci = CultureInfo.InvariantCulture;
+    var b = box.Split(',').Select(int.Parse).ToArray(); var lines = File.ReadAllLines(trackFile).Where(l => l.Trim().Length > 0).ToArray(); var sb = new StringBuilder();
+    for (int i = 0; i < Math.Min(fs.Length, lines.Length); i++) { var a = lines[i].Split(' '); int ox = (int)Math.Round(double.Parse(a[col], ci)), oy = (int)Math.Round(double.Parse(a[col + 1], ci));
+      var g = Ana.Gray(fs[i]); int H = g.GetLength(0), W = g.GetLength(1); double sc = 0, ss = 0, sw = 0;
+      for (int y = Math.Max(1, b[1] + oy); y < Math.Min(H - 1, b[1] + oy + b[3]); y++) for (int x = Math.Max(1, b[0] + ox); x < Math.Min(W - 1, b[0] + ox + b[2]); x++) {
+        double gx = g[y, x + 1] - g[y, x - 1], gy = g[y + 1, x] - g[y - 1, x]; double m = gx * gx + gy * gy; if (m < 400) continue;
+        double e = Math.Atan2(gy, gx) * 180 / Math.PI + 90; while (e > 90) e -= 180; while (e <= -90) e += 180; if (e < lo || e > hi) continue;
+        sc += m * Math.Cos(2 * e * Math.PI / 180); ss += m * Math.Sin(2 * e * Math.PI / 180); sw += m; }
+      double ang = sw > 0 ? 0.5 * Math.Atan2(ss, sc) * 180 / Math.PI : double.NaN;
+      sb.Append(a[1]).Append(' ').Append(ang.ToString("F2", ci)).Append(' ').Append((sw / 1e6).ToString("F2", ci)).AppendLine(); }
+    return sb.ToString(); } }

@@ -1704,6 +1704,7 @@ void AMW19Character::RefreshWeaponStats()
 		const float FovOverride = CVarAdsViewmodelFovOverride.GetValueOnGameThread();
 		FirstPersonCamera->SetWeaponADSViewmodelFOV(FovOverride > 0.f ? FovOverride : (Receiver ? Receiver->ADSViewmodelFOV : 0.f));
 		FirstPersonCamera->SetWeaponADSZoomFOV(Receiver ? Receiver->ADSZoomFOV : 0.f);
+		FirstPersonCamera->SetWeaponHipViewmodelFOV(Receiver ? Receiver->HipViewmodelFOV : 0.f);
 	}
 	// Precarga de todas las variaciones de las capas de disparo y reflexiones: sin esto, la primera vez que sonaba cada
 	// variación el estampido llegaba >100 ms tarde (streaming de audio). Recorre las listas por reflexión, así cualquier
@@ -2848,7 +2849,7 @@ void AMW19Character::SpawnWeaponFireFX(const FVector& FireDirection)
 			{
 				if (const UWeaponReceiverDataAsset* WData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr)
 				{
-					C->SetCasing(WData->CasingMesh, WData->CasingSoundPrefix);
+					C->SetCasing(WData->CasingMesh, WData->CasingSoundPrefix, WData->CasingScale);
 				}
 				const FVector V = R * FMath::FRandRange(220.f, 320.f) + U * FMath::FRandRange(120.f, 200.f) - Fw * FMath::FRandRange(0.f, 60.f) + GetVelocity();
 				C->Launch(V, FVector(FMath::FRandRange(-900.f, 900.f), FMath::FRandRange(600.f, 1500.f), FMath::FRandRange(-300.f, 300.f)), this, CurrentWeapon);
@@ -3877,7 +3878,8 @@ void AMW19Character::UpdateActionSoundCues(const UMW19WeaponAnimInstance* AnimIn
 	}
 	const float Now = AnimInst->ActionTimeElapsed;
 	// Acción nueva (o la misma reiniciada): los cues desde 0 vuelven a sonar.
-	if (Clip != LastCueClip || Now < LastCueTime)
+	const bool bNewAction = Clip != LastCueClip || Now < LastCueTime;
+	if (bNewAction)
 	{
 		LastCueTime = -0.001f;
 		LastCueClip = Clip;
@@ -3886,12 +3888,44 @@ void AMW19Character::UpdateActionSoundCues(const UMW19WeaponAnimInstance* AnimIn
 	{
 		return;
 	}
+	// cg_foleyBoltLog 1: manija de carga / cerrojo del arma (j_charging_handle o j_bolt, cm desde el inicio de la acción) en
+	// cada cuadro en que se mueve y en cada foley que suena, para comprobar que el golpe del sonido cae con el movimiento.
+	static IConsoleVariable* CVarFoleyBoltLog = IConsoleManager::Get().RegisterConsoleVariable(TEXT("cg_foleyBoltLog"), 0,
+		TEXT("1 = log [BOLT] del desplazamiento de j_charging_handle / j_bolt del arma durante las acciones y de cada foley."), ECVF_Default);
+	float BoltCm = -1.f;
+	if (CVarFoleyBoltLog->GetInt() != 0 && CurrentWeapon)
+	{
+		for (USkeletalMeshComponent* M : CurrentWeapon->GetAllMeshComponents())
+		{
+			for (const TCHAR* Bone : { TEXT("j_charging_handle"), TEXT("j_bolt") })
+			{
+				if (M && M->GetBoneIndex(Bone) != INDEX_NONE)
+				{
+					const FVector L = M->GetBoneTransform(M->GetBoneIndex(Bone), FTransform::Identity).GetLocation()
+						- M->GetBoneTransform(0, FTransform::Identity).GetLocation();
+					if (bNewAction) { FoleyBoltRest = L; FoleyBoltLast = 0.f; }
+					BoltCm = FVector::Dist(L, FoleyBoltRest);
+					if (FMath::Abs(BoltCm - FoleyBoltLast) > 0.2f)
+					{
+						UE_LOG(LogKeeper, Display, TEXT("[BOLT] %s t=%.3f %s %.2f cm"), *Clip.ToString(), Now, Bone, BoltCm);
+						FoleyBoltLast = BoltCm;
+					}
+					break;
+				}
+			}
+			if (BoltCm >= 0.f) break;
+		}
+	}
 	for (const FMW19ActionSoundCue& Cue : Data->ActionSounds)
 	{
 		if (Cue.ClipName == Clip && Cue.Time > LastCueTime && Cue.Time <= Now)
 		{
 			PlayWeaponSoundLayer(Cue.Sounds, Cue.Volume);
 			UE_LOG(LogKeeper, Verbose, TEXT("[FOLEY] %s t=%.3f (clip %.3f)"), *Clip.ToString(), Cue.Time, Now);
+			if (BoltCm >= 0.f)
+			{
+				UE_LOG(LogKeeper, Display, TEXT("[BOLT] foley %s cue %.3f suena en t=%.3f, manija %.2f cm"), Cue.Sounds.Num() && Cue.Sounds[0] ? *Cue.Sounds[0]->GetName() : TEXT("-"), Cue.Time, Now, BoltCm);
+			}
 		}
 	}
 	LastCueTime = Now;
@@ -4502,6 +4536,32 @@ static FAutoConsoleCommandWithWorldAndArgs GSpawnWeaponPickupCommand(
 			if (!P) continue;
 			P->InitPickup(Data, Args.Num() > 2 ? FCString::Atoi(*Args[2]) : -1, Args.Num() > 3 ? FCString::Atoi(*Args[3]) : -1, false);
 			P->FinishSpawning(T);
+		}
+	}));
+
+// ---------------- Prueba: equipar un arma directo en un slot ----------------
+
+static FAutoConsoleCommandWithWorldAndArgs GGiveWeaponCommand(
+	TEXT("cg_giveWeapon"),
+	TEXT("Equipa un arma en la mano: cg_giveWeapon <MP5|M4|Kastov762|ruta /Game/...> [slot 0|1, por defecto el activo] [all = todos los personajes] [first = con raise_first]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		if (!World || Args.Num() < 1) return;
+		APlayerController* PC = World->GetFirstPlayerController();
+		APawn* Pawn = PC ? PC->GetPawn() : nullptr;
+		if (!Pawn || !Pawn->HasAuthority()) { UE_LOG(LogKeeper, Warning, TEXT("[PICKUP] cg_giveWeapon solo en el servidor.")); return; }
+		const FString Path = Args[0].StartsWith(TEXT("/")) ? Args[0] : FString::Printf(TEXT("/Game/_main/DA_Weapon_%s.DA_Weapon_%s"), *Args[0], *Args[0]);
+		UWeaponReceiverDataAsset* Data = LoadObject<UWeaponReceiverDataAsset>(nullptr, *Path);
+		if (!Data) { UE_LOG(LogKeeper, Warning, TEXT("[PICKUP] No existe %s"), *Path); return; }
+		const int32 Slot = Args.Num() > 1 && Args[1].IsNumeric() ? FCString::Atoi(*Args[1]) : -1;
+		const bool bFirst = Args.Contains(TEXT("first"));
+		const bool bAll = Args.Contains(TEXT("all"));
+		for (TActorIterator<AMW19Character> It(World); It; ++It)
+		{
+			if (!bAll && *It != Pawn) continue;
+			if (bFirst) It->ResetFirstEquipForTest();
+			It->GiveWeapon(Data, Slot);
+			UE_LOG(LogKeeper, Log, TEXT("[PICKUP] %s recibe %s en slot %d"), *It->GetName(), *Data->GetName(), Slot);
 		}
 	}));
 

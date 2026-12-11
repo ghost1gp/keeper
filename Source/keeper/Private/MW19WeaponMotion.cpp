@@ -11,6 +11,8 @@
 #include "HAL/IConsoleManager.h"
 #include "Engine/Engine.h"
 #include "MW19WeaponAnimInstance.h"
+#include "WeaponReceiverDataAsset.h"
+#include "MW19WeaponActor.h"
 #include "keeper.h"
 
 // ---------------- Recoil ----------------
@@ -258,6 +260,25 @@ static TAutoConsoleVariable<float> CVarBobProneADSRateScale(
 // ---------------- Bob sobre el jog del arma y head bob (2026-12-08) ----------------
 static TAutoConsoleVariable<float> CVarVMJogBobScale(TEXT("cg_vmJogBobScale"), 0.4f,
 	TEXT("Cadera: parte del bob procedural que queda mientras suena el jog_loop del arma (el clip ya trae su balanceo). 1 = todo (antes)."), ECVF_Default);
+// ---------------- Ritmo del jog de cadera (mp5-movement.mp4, 2026-12-10) ----------------
+// En el video el vaivén lateral del arma tarda 0,72-0,75 s por ciclo (dos pasos) en todos los tramos, con la vertical al
+// doble de frecuencia; el jog_loop de IW a velocidad nativa da 0,60 s (pisadas izquierdas en 3, 21, 39 y 56 a 30 fps).
+static TAutoConsoleVariable<float> CVarVMJogLoopRate(TEXT("cg_vmJogLoopRate"), 0.8f,
+	TEXT("Cadera: velocidad de reproducción del jog_loop del arma (1 = la del clip, 0,6 s por ciclo; 0,8 = 0,75 s como en MW19). Solo con el bucle a la vista, sin acciones."), ECVF_Default);
+// Forma del arco en cadera (mp5-movement.mp4): la vertical del arma va al doble de frecuencia que el vaivén lateral y forma una
+// "U" (baja al cruzar el centro, sube cerca de los extremos), sin componente vertical de 1×. El jog_loop de IW trae una vertical de
+// 1× (un lado sube, el otro baja) y su 2× en otra fase: el bob procedural la corrige. La fase del bob la fija la sincronía con las
+// pisadas del clip (cg_vmBobSync), así que la vertical se rota con su propio desfase y no con el cycle_offset.
+static TAutoConsoleVariable<float> CVarVMBobVertPhase(TEXT("cg_vmBobVertPhase"), -1.62f,
+	TEXT("Cadera: desfase extra (rad) de la vertical del bob (2×) respecto de las pisadas del clip."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVMBobHipScaleX(TEXT("cg_vmBobHipScaleX"), 1.364f,
+	TEXT("Cadera: multiplicador de la amplitud horizontal del bob (en ADS no cambia)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVMBobHipScaleY(TEXT("cg_vmBobHipScaleY"), 2.94f,
+	TEXT("Cadera: multiplicador de la amplitud vertical (2×) del bob (en ADS no cambia)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVMBobVert1x(TEXT("cg_vmBobVert1x"), 0.71f,
+	TEXT("Cadera: vertical de 1× (una subida por ciclo de dos pasos), como fracción de la amplitud horizontal del bob. Cancela la del jog_loop."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarVMBobVert1xPhase(TEXT("cg_vmBobVert1xPhase"), -2.09f,
+	TEXT("Cadera: fase (rad) de la vertical de 1× del bob."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarVMBobSync(TEXT("cg_vmBobSync"), 1,
 	TEXT("1 = la fase del bob procedural sigue los pasos del bucle de locomoción del arma (la bajada cae en la pisada del clip). 0 = por distancia recorrida (antes)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHeadBobScale(TEXT("cg_headBobScale"), 1.f,
@@ -487,6 +508,20 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 	FVector2D TargetAmplitude = FVector2D::ZeroVector;
 	float TargetRate = 0.f;
 	float ADSBobRateK = 1.f;
+
+	// Ritmo y arco de cadera de mp5-movement.mp4: solo en armas con bHipJogArc (MP5). M4 y Kastov quedan como antes.
+	const UWeaponReceiverDataAsset* ArcData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	const bool bHipJogArcWeapon = ArcData && ArcData->bHipJogArc;
+
+	// Ritmo del jog_loop en cadera (cg_vmJogLoopRate). GlobalAnimRateScale escala también el DeltaSeconds del AnimInstance,
+	// así que solo se aplica sin acción en curso (recarga, disparo, inspección usan ese tiempo) y fuera de ADS.
+	if (const UMW19WeaponAnimInstance* LoopAI = GetArmsAnimInstance())
+	{
+		// (CurrentAction queda en la última acción jugada aunque haya terminado: se mira si corre y su peso.)
+		const bool bJogLoop = LoopAI->LocomotionState == EMW19LocomotionAnimState::Jog && !LoopAI->IsActionRunningPublic() && LoopAI->GetActionWeightValue() < 0.05f
+			&& ADSAlpha < 0.05f && Move && Move->IsMovingOnGround() && !Move->IsProne() && !bIsCrouched;
+		FirstPersonArmsMesh->GlobalAnimRateScale = (bJogLoop && bHipJogArcWeapon) ? FMath::Clamp(CVarVMJogLoopRate.GetValueOnGameThread(), 0.1f, 2.f) : 1.f;
+	}
 
 	// Pasos del bucle de locomoción del arma (jog / sprint): u = 0 en cada pisada del clip.
 	float StepU = 0.f, StepClipW = 0.f;
@@ -764,14 +799,19 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 	{
 	// ---- Forma del ciclo: horizontal a 1×, vertical y adelante/atrás a 2× (un "8" por par de pasos) ----
 	const float HWave = FMath::Sin(WeaponBobPhase + CVarBobHorizontalCycleOffset.GetValueOnGameThread());
-	const float VWave = FMath::Sin(2.f * WeaponBobPhase + CVarBobVerticalCycleOffset.GetValueOnGameThread());
+	// La forma del arco (fase extra de la vertical y vertical de 1×) solo en cadera: en ADS queda el bob de siempre.
+	const float HipShapeW = bHipJogArcWeapon ? (FirstPersonCamera ? 1.f - FirstPersonCamera->GetADSAlpha() : 1.f) : 0.f;
+	const float VWave = FMath::Sin(2.f * WeaponBobPhase + CVarBobVerticalCycleOffset.GetValueOnGameThread() + CVarVMBobVertPhase.GetValueOnGameThread() * HipShapeW);
 	const float FWave = FMath::Sin(2.f * WeaponBobPhase + CVarBobForwardCycleOffset.GetValueOnGameThread());
+	const float V1Wave = FMath::Sin(WeaponBobPhase + CVarVMBobVert1xPhase.GetValueOnGameThread()) * CVarVMBobVert1x.GetValueOnGameThread() * HipShapeW;
+	const float HipKX = FMath::Lerp(1.f, CVarVMBobHipScaleX.GetValueOnGameThread(), HipShapeW);
+	const float HipKY = FMath::Lerp(1.f, CVarVMBobHipScaleY.GetValueOnGameThread(), HipShapeW);
 
 	// Espacio del padre de los brazos (la cámara): X adelante, Y derecha, Z arriba.
 	OffsetCm += FVector(
 		FWave * WeaponBobAmplitude.Y * CVarWeaponBobForwardScale.GetValueOnGameThread(),
-		HWave * WeaponBobAmplitude.X,
-		VWave * WeaponBobAmplitude.Y) * CmPerInch;
+		HWave * WeaponBobAmplitude.X * HipKX,
+		VWave * WeaponBobAmplitude.Y * HipKY + V1Wave * WeaponBobAmplitude.X) * CmPerInch;
 
 	// Roll de hasta bg_weaponBobAmplitudeRoll grados, que llega al máximo con 1" de amplitud horizontal.
 	RollDeg = HWave * CVarBobAmplitudeRoll.GetValueOnGameThread() * FMath::Min(WeaponBobAmplitude.X, 1.f);
