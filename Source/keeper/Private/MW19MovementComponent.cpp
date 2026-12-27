@@ -31,11 +31,14 @@ static TAutoConsoleVariable<float> CVarSlideJumpAirBraking(TEXT("cg_slideJumpAir
 UMW19MovementComponent::UMW19MovementComponent()
 {
 	PrimaryComponentTick.bCanEverTick = true;
+	SetNetworkMoveDataContainer(NetMoveContainer); // qué manda el cliente en cada movimiento (MW19MovementNet.h)
 
 	// SIN ESTO, Crouch() no hace absolutamente nada — bCanCrouch es false por default en
 	// Unreal, y CanCrouchInCurrentState() lo chequea antes de agachar. No tira ningún error,
 	// simplemente no pasa nada, que es justo el síntoma que veníamos viendo.
 	NavAgentProps.bCanCrouch = true;
+	// El motor frena en el borde a quien está agachado: el slide se clavaba en la orilla de una plataforma en vez de caer.
+	bCanWalkOffLedgesWhenCrouching = true;
 
 	// Salto con gravedad firme estilo MW19 (ver JumpApexHeight): g = 980 * 1,65 = 1617 cm/s², v = sqrt(2 * 1617 * 73) = 486 cm/s,
 	// 0,3 s hasta el punto más alto. Los escalones hasta 45 cm se suben caminando.
@@ -107,12 +110,27 @@ void UMW19MovementComponent::UnCrouch(bool bClientSimulation)
 
 	if (!bClientSimulation)
 	{
+		// Con algo encima no entra parado: sigue agachado y se para solo cuando hay lugar (el motor lo reintenta cada movimiento).
+		// En el servidor y en las repeticiones manda lo que ya decidió el cliente.
+		if (CurrentState != EMW19MovementState::Prone && !IsNetDriven() && !Owner->bClientUpdating && !CanStandUpTo(StandingCapsuleHalfHeight))
+		{
+			bStandBlocked = true;
+			bStandingFromSlideCancel = false;
+			return;
+		}
+		bStandBlocked = false;
 		Owner->bIsCrouched = false;
 	}
 	Owner->OnEndCrouch(0.f, 0.f);
 }
 
 float UMW19MovementComponent::GetMaxSpeed() const
+{
+	// En red el movimiento entero usa el tope con el que lo simuló el cliente (MW19MovementNet).
+	return MoveSpeedCap >= 0.f ? MoveSpeedCap : ComputeMaxSpeed();
+}
+
+float UMW19MovementComponent::ComputeMaxSpeed() const
 {
 	// Base del motor: ya resuelve correctamente Walking/Crouched/Swimming/etc. por su cuenta,
 	// leyendo MaxWalkSpeed/MaxWalkSpeedCrouched (que TickSprint sigue actualizando como
@@ -198,13 +216,15 @@ float UMW19MovementComponent::GetDirectionalSpeedMultiplier() const
 bool UMW19MovementComponent::DoJump(bool bReplayingMoves, float DeltaTime)
 {
 	const bool bFromSlide = bSlideJumpPending;
+	const bool bJumped = Super::DoJump(bReplayingMoves, DeltaTime); // adentro vuelve a llamar a CanJump: el aviso se borra después
 	bSlideJumpPending = false;
-	if (!Super::DoJump(bReplayingMoves, DeltaTime))
+	if (!bJumped)
 	{
 		return false;
 	}
 	if (bFromSlide)
 	{
+		if (!bReplayingMoves) bMoveSlideJump = true; // va en el movimiento que sale ahora
 		// Saltar desde el slide ya no conserva todo el impulso (antes salía a la velocidad del slide y no frenaba en el aire).
 		const float Cv = CVarSlideJumpScale.GetValueOnGameThread();
 		const float Scale = FMath::Clamp(Cv >= 0.f ? Cv : SlideJumpSpeedScale, 0.f, 1.f);
@@ -248,6 +268,16 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	{
 		bSlideJumpAir = false;
 	}
+	// Peón de un cliente en el servidor, o copia en otro cliente: el estado y la cápsula llegan por la red, no se calculan acá.
+	if (IsNetDriven())
+	{
+		SyncMeshToCapsule();
+		return;
+	}
+	if (CharacterOwner && !(CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy))
+	{
+		bMoveSlideStart = bMoveSlideJump = false; // sin cliente no hay movimiento que mandar
+	}
 
 	if (SlideCooldownRemaining > 0.f)
 	{
@@ -286,7 +316,6 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 			SuperSprintTimeRemaining = SuperSprintDuration;
 			bWantsToSprint = true;
 			UE_LOG(LogKeeper, Verbose, TEXT("[MW19-SPRINT] AUTO-FIRE (cooldown terminó con cola pendiente) t=%.3f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
-			if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 2.f, FColor::Yellow, TEXT("SuperSprint AUTO-FIRE"));
 		}
 	}
 
@@ -351,11 +380,20 @@ bool UMW19MovementComponent::CanSprintNow() const
 {
 	// Nunca mientras se apunta, y solo con input hacia adelante (W, W+A, W+D) — nunca de
 	// costado solo o hacia atrás.
-	return !bAimingBlocksSprint && ForwardInputValue > KINDA_SMALL_NUMBER;
+	return !bAimingBlocksSprint && ForwardInputValue > KINDA_SMALL_NUMBER && !(bStandBlocked && CharacterOwner && CharacterOwner->bIsCrouched);
+}
+
+void UMW19MovementComponent::RememberAllowedCap()
+{
+	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+	const float Cap = GetAllowedSpeedCap();
+	PrevAllowedCap = Now < PrevAllowedCapUntil ? FMath::Max(PrevAllowedCap, Cap) : Cap;
+	PrevAllowedCapUntil = Now + 1.5f;
 }
 
 void UMW19MovementComponent::SetWeaponSpeedMultiplier(float NewMultiplier)
 {
+	RememberAllowedCap();
 	WeaponSpeedMultiplier = NewMultiplier;
 	// La velocidad agachado no pasa por TickSprint (no tiene aceleración/inercia propia en
 	// este sistema), así que la ajustamos directo acá cada vez que cambia el multiplicador.
@@ -365,6 +403,7 @@ void UMW19MovementComponent::SetWeaponSpeedMultiplier(float NewMultiplier)
 void UMW19MovementComponent::SetWeaponMobility(float MoveSpeedMs, float CrouchSpeedMs, float SprintSpeedMs, float ADSMoveSpeedMs,
 	float SuperSprintSpeedMs, float SuperSprintDurationSec)
 {
+	RememberAllowedCap();
 	// La primera vez guardamos las velocidades del componente (las de Details) como "sin arma".
 	if (!bCapturedDefaultSpeeds)
 	{
@@ -419,7 +458,6 @@ void UMW19MovementComponent::OnSprintPressed()
 		bIsSuperSprinting ? TEXT("true") : TEXT("false"),
 		bSuperSprintQueued ? TEXT("true") : TEXT("false"),
 		bWantsToSprint ? TEXT("true") : TEXT("false"));
-	if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 2.f, FColor::Cyan, FString::Printf(TEXT("SprintPressed t=%.3f gap=%.3f cd=%.3f"), NowLog, TimeSinceLastSprintPress, SuperSprintCooldownRemaining));
 
 	// Cancel slide con sprint (como en el video de Ghost 00-10-29): sale del slide directo a esprintar (nunca apaga el
 	// sprint, aunque bWantsToSprint siga prendido del sprint anterior).
@@ -497,7 +535,6 @@ void UMW19MovementComponent::OnSprintPressed()
 				SuperSprintTimeRemaining = SuperSprintDuration;
 				bSuperSprintQueued = false;
 				UE_LOG(LogKeeper, Verbose, TEXT("[MW19-SPRINT] DIRECT-FIRE (double-tap con cooldown listo) t=%.3f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
-				if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 2.f, FColor::Green, TEXT("SuperSprint DIRECT-FIRE"));
 				if (CanSprintNow())
 				{
 					CurrentState = EMW19MovementState::Sprinting;
@@ -618,16 +655,27 @@ void UMW19MovementComponent::TrySlide()
 	SlideTimeRemaining = SlideDuration;
 	SlideDirection = Velocity.GetSafeNormal2D();
 
-	OriginalGroundFriction = GroundFriction;
-	OriginalBrakingDeceleration = BrakingDecelerationWalking;
-
-	const float FrictionCv = CVarSlideFriction.GetValueOnGameThread(), BrakingCv = CVarSlideBraking.GetValueOnGameThread();
-	GroundFriction = FrictionCv >= 0.f ? FrictionCv : SlideFriction;
-	BrakingDecelerationWalking = BrakingCv >= 0.f ? BrakingCv : SlideBraking; // frena más despacio que caminando, para que "deslice"
+	ApplySlideFriction(true);
 
 	Velocity = SlideDirection * SlideImpulse;
+	bMoveSlideStart = true; // red: el servidor aplica el mismo impulso en el movimiento que sale ahora
 
 	Owner->Crouch();
+}
+
+void UMW19MovementComponent::ApplySlideFriction(bool bSliding)
+{
+	if (bSliding)
+	{
+		const float FrictionCv = CVarSlideFriction.GetValueOnGameThread(), BrakingCv = CVarSlideBraking.GetValueOnGameThread();
+		GroundFriction = FrictionCv >= 0.f ? FrictionCv : SlideFriction;
+		BrakingDecelerationWalking = BrakingCv >= 0.f ? BrakingCv : SlideBraking; // frena más despacio que caminando, para que "deslice"
+	}
+	else
+	{
+		GroundFriction = OriginalGroundFriction;
+		BrakingDecelerationWalking = OriginalBrakingDeceleration;
+	}
 }
 
 void UMW19MovementComponent::TickSlide(float DeltaTime)
@@ -643,8 +691,7 @@ void UMW19MovementComponent::TickSlide(float DeltaTime)
 
 void UMW19MovementComponent::EndSlide()
 {
-	GroundFriction = OriginalGroundFriction;
-	BrakingDecelerationWalking = OriginalBrakingDeceleration;
+	ApplySlideFriction(false);
 
 	SlideCooldownRemaining = SlideCooldown;
 	CurrentState = EMW19MovementState::None;
@@ -762,19 +809,20 @@ bool UMW19MovementComponent::CanStandUpTo(float TargetHalfHeight) const
 		return true; // nos quedamos igual o nos achicamos, siempre hay lugar
 	}
 
-	// Sweep de una esfera desde la punta actual de la cápsula hasta donde llegaría la punta
-	// si creciéramos — si choca contra algo, no hay lugar para pararse del todo.
-	const FVector Start = Owner->GetActorLocation() + FVector::UpVector * CurrentHalfHeight;
-	const FVector End = Start + FVector::UpVector * HeightDelta;
+	// La media esfera de arriba de la cápsula, de donde está a donde quedaría con los pies en el mismo lugar (la cabeza sube el
+	// doble de lo que crece la media altura). Radio 2 cm menor: una pared al costado no cuenta como techo.
+	const float R = Capsule->GetScaledCapsuleRadius();
+	const FVector Start = Owner->GetActorLocation() + FVector::UpVector * FMath::Max(CurrentHalfHeight - R, 0.f);
+	const FVector End = Start + FVector::UpVector * (2.f * HeightDelta);
 
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(MW19ProneStandCheck), false, Owner);
+	TArray<AActor*> Attached;
+	Owner->GetAttachedActors(Attached, true, true);
+	Params.AddIgnoredActors(Attached);
 
 	FHitResult Hit;
-	const bool bBlocked = GetWorld()->SweepSingleByChannel(
-		Hit, Start, End, FQuat::Identity, ECC_Pawn,
-		FCollisionShape::MakeSphere(Capsule->GetScaledCapsuleRadius() * 0.9f), Params);
-
-	return !bBlocked;
+	return !GetWorld()->SweepSingleByChannel(Hit, Start, End, FQuat::Identity, Capsule->GetCollisionObjectType(),
+		FCollisionShape::MakeSphere(FMath::Max(R - 2.f, 5.f)), Params, FCollisionResponseParams(Capsule->GetCollisionResponseToChannels()));
 }
 
 void UMW19MovementComponent::TryProne()
@@ -851,6 +899,7 @@ void UMW19MovementComponent::TickCapsuleHeight(float DeltaTime)
 
 	if (bAtTarget)
 	{
+		SetCapsuleFeetPlanted(TargetHalfHeight); // el último resto: queda exacta
 		if (bIsCapsuleTransitioning)
 		{
 			// Recién llegamos al target este mismo frame — arrancamos el "acomodo": un ratito
@@ -901,15 +950,28 @@ void UMW19MovementComponent::TickCapsuleHeight(float DeltaTime)
 	{
 		CrouchToHalfHeight = -1.f;
 	}
-	const float HeightDelta = NewHalfHeight - CurrentHalfHeight; // + si crece, - si achica
+	// Se está parando y se metió abajo de algo: vuelve a la postura de antes (y se para solo cuando hay lugar).
+	if (NewHalfHeight > CurrentHalfHeight && !CanStandUpTo(NewHalfHeight))
+	{
+		CrouchToHalfHeight = -1.f;
+		bStandingFromSlideCancel = false;
+		if (Owner->bIsCrouched)
+		{
+			CurrentState = EMW19MovementState::Prone;
+			Owner->UnCrouch();
+			Owner->bIsCrouched = false;
+		}
+		else
+		{
+			Owner->bIsCrouched = true;
+			bStandBlocked = true;
+			if (CurrentState == EMW19MovementState::Sprinting) CurrentState = EMW19MovementState::None;
+		}
+		return;
+	}
 
-	Capsule->SetCapsuleHalfHeight(NewHalfHeight);
-
-	// Mantenemos los pies plantados: si la cápsula CRECE, subimos el actor esa misma
-	// cantidad (la cabeza sube, los pies se quedan); si ACHICA, lo bajamos (la cabeza baja,
-	// los pies se quedan) — sin esto, el personaje "flota" o se hunde en el piso mientras
-	// interpola.
-	Owner->AddActorWorldOffset(FVector(0.f, 0.f, HeightDelta));
+	// Pies plantados: la cápsula crece o achica y el actor sube o baja lo mismo, así la base no se mueve.
+	SetCapsuleFeetPlanted(NewHalfHeight);
 }
 
 void UMW19MovementComponent::SyncMeshToCapsule()

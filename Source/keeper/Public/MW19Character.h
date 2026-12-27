@@ -10,6 +10,7 @@
 #include "MW19Ragdoll.h"
 #include "MW19MantleComponent.h"
 #include "MW19HitMarker.h"
+#include "MW19MovementComponent.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
@@ -382,6 +383,14 @@ public:
 	float HeadLogTimer = 0.f;
 
 	virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
+	virtual void PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker) override;
+	virtual void PostNetReceiveLocationAndRotation() override;
+
+	// Estado del movimiento y altura de la cápsula para las copias de los demás clientes (MW19MovementNet).
+	UPROPERTY(ReplicatedUsing = OnRep_MoveRep)
+	FMW19MoveRep MoveRep;
+	UFUNCTION()
+	void OnRep_MoveRep();
 
 	// Para pruebas (cg_autoTest): simula mantener/soltar la tecla de interactuar.
 	void SetInteractHeld(bool bHeld);
@@ -445,6 +454,8 @@ protected:
 	float MantleNetGrace = 0.f;
 	bool bMantleNetFlags = false;
 	void TickMantleNet(float DeltaTime);
+	// Servidor: mientras el cliente trepa se acepta su posición (sin correcciones).
+	void ApplyMantleNetFlags(bool bFollowClient);
 	// Viewmodel: gesto del brazo izquierdo + movimiento del arma del clip _rhand (como el slide).
 	bool UpdateMantleAnimation(class UMW19WeaponAnimInstance* AnimInst);
 	bool bMantleAnimWasOn = false;

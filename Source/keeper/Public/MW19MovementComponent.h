@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "MW19MovementNet.h"
 #include "MW19MovementComponent.generated.h"
 
 UENUM(BlueprintType)
@@ -14,6 +15,18 @@ enum class EMW19MovementState : uint8
 	Sliding,
 	Mantling,
 	Prone
+};
+
+// Estado del movimiento que el servidor replica a los demás clientes (no al dueño): sin la altura de la cápsula, la copia no
+// sabía si la posición que llegaba era la de alguien parado o agachado.
+USTRUCT()
+struct FMW19MoveRep
+{
+	GENERATED_BODY()
+	UPROPERTY() uint8 State = 0;
+	UPROPERTY() uint16 HalfHeight100 = 0; // media altura x 100 (0 = todavía no llegó)
+	bool operator==(const FMW19MoveRep& O) const { return State == O.State && HalfHeight100 == O.HalfHeight100; }
+	bool operator!=(const FMW19MoveRep& O) const { return !(*this == O); }
 };
 
 UCLASS()
@@ -301,7 +314,18 @@ public:
 
 	// El Character avisa que el salto que viene corta un slide (DoJump aplica SlideJumpSpeedScale).
 	void MarkSlideJump() { bSlideJumpPending = true; }
+	bool IsSlideJumpPending() const { return bSlideJumpPending; }
 	bool IsInSlideJump() const { return bSlideJumpAir; }
+
+	// ---------------- RED (MW19MovementNet.h / .cpp) ----------------
+	// true si el estado llega por la red: peón de un cliente en el servidor, o copia simulada en otro cliente.
+	bool IsNetDriven() const;
+	void BeginRecordedMove(class FSavedMove_MW19& Move); // cliente: anota con qué se simula el movimiento que empieza
+	void ApplyNetState(const FMW19MoveNetState& S, bool bFromClient);
+	void SetSlideAir(bool bAir, float Cap) { bSlideJumpAir = bAir; SlideJumpAirCap = Cap; }
+	FMW19MoveRep MakeMoveRep() const;
+	void ApplyMoveRep(const FMW19MoveRep& R);
+	virtual class FNetworkPredictionData_Client* GetPredictionData_Client() const override;
 
 protected:
 	virtual void TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
@@ -322,7 +346,34 @@ protected:
 	virtual bool DoJump(bool bReplayingMoves, float DeltaTime) override;
 	virtual void CalcVelocity(float DeltaTime, float Friction, bool bFluid, float BrakingDeceleration) override;
 
+	virtual void ReplicateMoveToServer(float DeltaTime, const FVector& NewAcceleration) override;
+	virtual void MoveAutonomous(float ClientTimeStamp, float DeltaTime, uint8 CompressedFlags, const FVector& NewAccel) override;
+	virtual bool ClientUpdatePositionAfterServerUpdate() override;
+	virtual void OnClientCorrectionReceived(class FNetworkPredictionData_Client_Character& ClientData, float TimeStamp, FVector NewLocation, FVector NewVelocity,
+		UPrimitiveComponent* NewBase, FName NewBaseBoneName, bool bHasBase, bool bBaseRelativePosition, uint8 ServerMovementMode, FVector ServerGravityDirection) override;
+
 private:
+	// Tope de velocidad según el estado, el arma y los recortes temporales (GetMaxSpeed devuelve esto o el del movimiento en red).
+	float ComputeMaxSpeed() const;
+	float GetAllowedSpeedCap() const;
+	void RememberAllowedCap();
+	void ApplySlideFriction(bool bSliding);
+	// Cambia la altura dejando los pies donde están.
+	void SetCapsuleFeetPlanted(float NewHalfHeight);
+
+	FMW19NetworkMoveDataContainer NetMoveContainer;
+	float MoveSpeedCap = -1.f;             // >= 0: el movimiento en curso usa este tope (red)
+	bool bMoveSlideStart = false;          // este cuadro arrancó un slide (va en el movimiento que sigue)
+	bool bMoveSlideJump = false;           // el salto de este cuadro cortó un slide
+	float LastRecordedHalfHeight = 0.f;
+	float HalfHeightBeforeCorrection = -1.f;
+	float LastServerSlideStamp = -999.f;
+	float PrevAllowedCap = 0.f;
+	float PrevAllowedCapUntil = 0.f;
+
+	// Agachado con algo encima: pidió pararse y no entra (se para solo cuando hay lugar, como en CoD).
+	bool bStandBlocked = false;
+
 	EMW19MovementState CurrentState = EMW19MovementState::None;
 
 	bool bWantsToSprint = false;

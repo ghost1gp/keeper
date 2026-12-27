@@ -130,6 +130,15 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 	const FMW19AutoTestStep& Step = AutoTestQueue[0];
 	auto Has = [&Step](const TCHAR* A) { return Step.Actions.Contains(A); };
 
+	// "waitplayers=<n>": el paso no arranca hasta que haya n jugadores con cuerpo (pruebas en red: el anfitrión espera al cliente).
+	for (const FString& A : Step.Actions)
+	{
+		if (bAutoTestStepStarted || !A.StartsWith(TEXT("waitplayers="))) continue;
+		int32 NPlayers = 0;
+		for (TActorIterator<AMW19Character> It(GetWorld()); It; ++It) NPlayers += It->IsPlayerControlled() ? 1 : 0;
+		if (NPlayers < FCString::Atoi(*A.RightChop(12))) return;
+	}
+
 	if (!bAutoTestStepStarted)
 	{
 		bAutoTestStepStarted = true;

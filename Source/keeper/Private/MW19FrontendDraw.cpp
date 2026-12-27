@@ -141,7 +141,7 @@ using FPaint = FMW19MenuPaint;
 static FString Upper(const FString& T) { return FText::FromString(T).ToUpper().ToString(); }
 
 static const FLinearColor TitleCol = FPaint::Col(112, 148, 160), LabelCol = FPaint::Col(113, 144, 156), OnCol = FPaint::Col(123, 209, 234), BodyCol = FPaint::Col(150, 148, 146), PartCol = FPaint::Col(190, 190, 190);
-static const FLinearColor NameCol = FPaint::Col(204, 192, 185), Amber = FPaint::Col(255, 184, 66), GoodCol = FPaint::Col(143, 205, 120), BadCol = FPaint::Col(214, 84, 64);
+static const FLinearColor FENameCol = FPaint::Col(204, 192, 185), FEAmber = FPaint::Col(255, 184, 66), FEGoodCol = FPaint::Col(143, 205, 120), FEBadCol = FPaint::Col(214, 84, 64);
 
 void AMW19Frontend::AddHit(const FMW19MenuPaint& P, float X, float Y, float W, float H, EHit Kind, int32 Arg) const
 {
@@ -162,7 +162,7 @@ void AMW19Frontend::DrawStats(const FMW19MenuPaint& P, float X, float Y, float W
 		P.Text(Rows[i], LabelX, CY, 10.8f, BodyCol, TEXT("Medium"), 1.f);
 		P.Box(BarX, CY - 2.f, BarW, 4.f, FPaint::Col(62, 58, 58));
 		P.Box(BarX, CY - 2.f, BarW * Lo, 4.f, FPaint::Col(176, 170, 161));
-		if (Hi - Lo > 0.004f) P.Box(BarX + BarW * Lo, CY - 2.f, BarW * (Hi - Lo), 4.f, V > B ? GoodCol : FPaint::Col(196, 62, 44));
+		if (Hi - Lo > 0.004f) P.Box(BarX + BarW * Lo, CY - 2.f, BarW * (Hi - Lo), 4.f, V > B ? FEGoodCol : FPaint::Col(196, 62, 44));
 	}
 }
 
@@ -202,7 +202,7 @@ void AMW19Frontend::DrawList(const FMW19MenuPaint& Base, int32 Num, TFunctionRef
 		P.Card(X, Y, 404.f, 120.f, bOn, FPaint::LookList());
 		P.Icon(Icon(i), X + 202.f, Y + 66.f, 190.f, 78.f, bOn ? FPaint::Col(240, 244, 246) : FPaint::Col(158, 154, 150));
 		P.Text(Name(i), X + 22.f, Y + 24.f, 15.f, bOn ? OnCol : LabelCol, TEXT("Medium"));
-		if (Equipped(i)) P.Dot(X + 380.f, Y + 24.f, 27.f, Amber);
+		if (Equipped(i)) P.Dot(X + 380.f, Y + 24.f, 27.f, FEAmber);
 		if (Edge > 0.5f) AddHit(P, X, Y, 404.f, 120.f, HitItem, i);
 	}
 	P.Alpha = In;
@@ -320,7 +320,7 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 		const AMW19DisplayOperator* O = Operators[OperatorIndex];
 		const float X = 111.f + (Sel - 1.f) * 18.f;
 		P.Alpha = Sel;
-		P.Text(Upper(O->DisplayName.ToString()), X, 244.f, 26.f, NameCol, TEXT("Bold"));
+		P.Text(Upper(O->DisplayName.ToString()), X, 244.f, 26.f, FENameCol, TEXT("Bold"));
 		P.Text(Upper(O->Faction.ToString()), X, 284.f, 11.f, LabelCol);
 		P.Text(FString::Printf(TEXT("%d/%d"), OperatorIndex + 1, Operators.Num()), X, 318.f, 11.f, PartCol);
 		P.Alpha = 1.f;
@@ -335,7 +335,7 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 			P.Card(111.f, Y, 404.f, 120.f, false, FPaint::LookList());
 			P.Icon(Weapons[Loadout[r]]->HUDIcon, 313.f, Y + 66.f, 190.f, 78.f, FPaint::Col(190, 186, 182));
 			P.Text(Weapons[Loadout[r]]->WeaponName.ToString(), 133.f, Y + 24.f, 13.f, LabelCol);
-			for (int32 k = 0; k < Builds[Loadout[r]].Parts.Num(); ++k) P.Dot(491.f - k * 21.f, Y + 24.f, 20.f, Amber);
+			for (int32 k = 0; k < Builds[Loadout[r]].Parts.Num(); ++k) P.Dot(491.f - k * 21.f, Y + 24.f, 20.f, FEAmber);
 		}
 		DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), TEXT("ENTRAR AL CAMPO"), KeyAccept } });
 	}
@@ -354,7 +354,7 @@ void AMW19Frontend::DrawLoadout(const FMW19MenuPaint& P) const
 		P.Text(G->WeaponName.ToString(), X + 24.f, Y + 48.f, 10.f, bOn ? FPaint::Col(205, 220, 224) : BodyCol);
 		P.Icon(G->HUDIcon, X + 190.f, Y + 106.f, 230.f, 88.f, bOn ? FPaint::Col(232, 238, 240) : FPaint::Col(170, 166, 162));
 		P.Text(ClassName[static_cast<int32>(G->WeaponClass)], X + 24.f, Y + 164.f, 9.f, bOn ? FPaint::Col(180, 205, 212) : BodyCol);
-		for (int32 k = 0; k < Builds[Loadout[r]].Parts.Num(); ++k) P.Dot(X + 372.f - k * 20.f, Y + 24.f, 19.f, Amber);
+		for (int32 k = 0; k < Builds[Loadout[r]].Parts.Num(); ++k) P.Dot(X + 372.f - k * 20.f, Y + 24.f, 19.f, FEAmber);
 		AddHit(P, X, Y, 403.f, 191.f, HitItem, r * 2);
 		// Ficha del armero, al costado.
 		P.Card(X + 413.f, Y + 3.f, 130.f, 117.f, bSmith, FPaint::LookLoadout());
@@ -367,7 +367,7 @@ void AMW19Frontend::DrawLoadout(const FMW19MenuPaint& P) const
 void AMW19Frontend::DrawWeaponInfo(const FMW19MenuPaint& P) const
 {
 	const UWeaponReceiverDataAsset* G = Weapons[ClassWeapons[Focus]];
-	P.Text(G->WeaponName.ToString(), 710.f, 244.f, 27.f, NameCol, TEXT("Bold"));
+	P.Text(G->WeaponName.ToString(), 710.f, 244.f, 27.f, FENameCol, TEXT("Bold"));
 	const float Y = P.Paragraph(G->Description.ToString(), 710.f, 281.f, 470.f, BodyCol) + 16.f;
 	if (ClassWeapons[Focus] == Loadout[EditRow])
 	{
@@ -406,14 +406,14 @@ void AMW19Frontend::DrawGunsmith(const FMW19MenuPaint& P) const
 			P.Icon(Part->Icon, K.X + 26.f, K.Y + 32.f, 46.f, 46.f, FPaint::Col(215, 215, 215));
 			P.Text(K.Name, K.X + 53.f, K.Y + 22.f, 12.5f, Title);
 			P.Text(Part->DisplayName.ToString(), K.X + 53.f, K.Y + 46.f, 10.5f, bOn ? FPaint::Col(190, 214, 228) : PartCol);
-			P.Dot(K.X + CW - 12.f, K.Y + 22.f, 18.f, Amber);
+			P.Dot(K.X + CW - 12.f, K.Y + 22.f, 18.f, FEAmber);
 		}
 		else P.Text(K.Name, K.X + 8.f, K.Y + 22.f, 12.5f, Title);
 		if (bOn && !bHas) P.Text(TEXT("Sin accesorios para esta arma"), K.X + 8.f, bTop ? K.Y - 16.f : K.Y + CH + 16.f, 9.f, FPaint::Col(150, 100, 90));
 		AddHit(P, K.X, K.Y, CW, CH, HitItem, i);
 	}
 	const float EW = P.Text(FString::Printf(TEXT("Equipados %d/%d:"), B.Parts.Num(), MaxParts), 135.f, 797.f, 13.f, FPaint::Col(92, 100, 120));
-	for (int32 k = 0; k < MaxParts; ++k) P.Dot(135.f + EW + 30.f + k * 34.f, 797.f, 26.f, k < B.Parts.Num() ? Amber : FPaint::Col(70, 72, 76, 0.7f));
+	for (int32 k = 0; k < MaxParts; ++k) P.Dot(135.f + EW + 30.f + k * 34.f, 797.f, 26.f, k < B.Parts.Num() ? FEAmber : FPaint::Col(70, 72, 76, 0.7f));
 	DrawStats(P, 95.f, 817.f, 412.f, 160.f, 190.f, 200.f, 284.f, 842.f);
 }
 
@@ -429,7 +429,7 @@ void AMW19Frontend::DrawPartList(const FMW19MenuPaint& Base, float Sel) const
 	auto Name = [this, Factory](int32 i) { return Options[i] ? Options[i]->DisplayName.ToString() : (Factory ? Factory->DisplayName.ToString() : FString(TEXT("Sin accesorio"))); };
 	DrawList(P, Options.Num(), Name, [this, Factory](int32 i) -> UTexture2D* { const UWeaponPartDataAsset* D = Options[i] ? Options[i].Get() : Factory; return D ? D->Icon.Get() : nullptr; }, [this, Now](int32 i) { return Options[i].Get() == Now; });
 	P.Alpha = Sel;
-	P.Text(Name(Focus), 640.f, 244.f, 20.f, NameCol, TEXT("Bold"));
+	P.Text(Name(Focus), 640.f, 244.f, 20.f, FENameCol, TEXT("Bold"));
 	float Y = 284.f;
 	if (const UWeaponPartDataAsset* D = Options[Focus])
 	{
@@ -440,7 +440,7 @@ void AMW19Frontend::DrawPartList(const FMW19MenuPaint& Base, float Sel) const
 			{ TEXT("Alcance del daño"), D->DamageRangeMultiplier, true }, { TEXT("Velocidad de la bala"), D->BulletVelocityMultiplier, true }, { TEXT("Velocidad de movimiento"), D->MovementSpeedMultiplier, true }, { TEXT("Movimiento al apuntar"), D->ADSMoveSpeedMultiplier, true } };
 		if (D->MagazineCapacityBonus)
 		{
-			P.Text(FString::Printf(TEXT("%+d balas"), D->MagazineCapacityBonus), 640.f, Y, 11.f, D->MagazineCapacityBonus > 0 ? GoodCol : BadCol);
+			P.Text(FString::Printf(TEXT("%+d balas"), D->MagazineCapacityBonus), 640.f, Y, 11.f, D->MagazineCapacityBonus > 0 ? FEGoodCol : FEBadCol);
 			Y += 24.f;
 		}
 		for (int32 Pass = 0; Pass < 2; ++Pass)
@@ -448,7 +448,7 @@ void AMW19Frontend::DrawPartList(const FMW19MenuPaint& Base, float Sel) const
 			{
 				const float Diff = (R.bMoreIsBetter ? R.V - 1.f : 1.f - R.V) * 100.f;
 				if (FMath::Abs(Diff) < 0.5f || (Diff > 0.f) != (Pass == 0)) continue;
-				P.Text(FString::Printf(TEXT("%s %s"), Pass == 0 ? TEXT("+") : TEXT("-"), R.Name), 640.f, Y, 10.5f, Pass == 0 ? GoodCol : BadCol);
+				P.Text(FString::Printf(TEXT("%s %s"), Pass == 0 ? TEXT("+") : TEXT("-"), R.Name), 640.f, Y, 10.5f, Pass == 0 ? FEGoodCol : FEBadCol);
 				Y += 24.f;
 			}
 	}

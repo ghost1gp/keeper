@@ -2145,7 +2145,10 @@ void AMW19Character::Server_StartMantle_Implementation(FMantleDetectionResult De
 	{
 		return;
 	}
+	// Ya mismo y no en el Tick: los movimientos del cliente que vienen en el mismo paquete se procesan antes de que corra el Tick, y el
+	// primero en vuelo volvía corregido (el cliente bajaba ~15 cm un cuadro al arrancar la trepada).
 	MantleNetGrace = 0.3f;
+	ApplyMantleNetFlags(true);
 	++MantleRep.Seq;
 	MantleRep.Tier = (uint8)Detection.SelectedTier;
 	MantleRep.bVault = Detection.bIsVault;
@@ -2251,13 +2254,16 @@ void AMW19Character::TickMantleNet(float DeltaTime)
 		return;
 	}
 	MantleNetGrace = IsMantling() ? 0.3f : FMath::Max(MantleNetGrace - DeltaTime, 0.f);
-	const bool bWant = IsMantling() || MantleNetGrace > 0.f;
-	if (bWant != bMantleNetFlags)
-	{
-		bMantleNetFlags = bWant;
-		GetCharacterMovement()->bIgnoreClientMovementErrorChecksAndCorrection = bWant;
-		GetCharacterMovement()->bServerAcceptClientAuthoritativePosition = bWant;
-	}
+	ApplyMantleNetFlags(IsMantling() || MantleNetGrace > 0.f);
+}
+
+void AMW19Character::ApplyMantleNetFlags(bool bFollowClient)
+{
+	UCharacterMovementComponent* CMC = GetCharacterMovement();
+	if (!CMC || bFollowClient == bMantleNetFlags) return;
+	bMantleNetFlags = bFollowClient;
+	CMC->bIgnoreClientMovementErrorChecksAndCorrection = bFollowClient;
+	CMC->bServerAcceptClientAuthoritativePosition = bFollowClient;
 }
 
 void AMW19Character::Input_AimStart()
@@ -4245,7 +4251,33 @@ void AMW19Character::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 	DOREPLIFETIME(AMW19Character, ActiveWeaponSlot);
 	DOREPLIFETIME_CONDITION(AMW19Character, TPAnimState, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AMW19Character, MantleRep, COND_SkipOwner);
+	DOREPLIFETIME_CONDITION(AMW19Character, MoveRep, COND_SkipOwner);
 	DOREPLIFETIME(AMW19Character, Health);
+}
+
+void AMW19Character::PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker)
+{
+	Super::PreReplication(ChangedPropertyTracker);
+	// Acá y no en el Tick: la altura de la cápsula sale en el mismo paquete que la posición que le corresponde.
+	if (const UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		MoveRep = Move->MakeMoveRep();
+	}
+}
+
+void AMW19Character::PostNetReceiveLocationAndRotation()
+{
+	// Primero la altura (los pies quedan donde estaban) y después la posición: el suavizado solo ve lo que se movieron los pies.
+	OnRep_MoveRep();
+	Super::PostNetReceiveLocationAndRotation();
+}
+
+void AMW19Character::OnRep_MoveRep()
+{
+	if (UMW19MovementComponent* Move = GetMW19Movement())
+	{
+		Move->ApplyMoveRep(MoveRep);
+	}
 }
 
 void AMW19Character::EnsureWeaponSlots()
@@ -5787,7 +5819,8 @@ void AMW19Character::UpdateViewmodelBreath(float DeltaTime)
 bool AMW19Character::CanJumpInternal_Implementation() const
 {
 	// Salto para cancelar el slide: el motor no deja saltar agachado, pero acá la cápsula todavía se está parando.
-	if (bSlideCancelJump)
+	const UMW19MovementComponent* Move = GetMW19Movement();
+	if (bSlideCancelJump || (Move && Move->IsSlideJumpPending())) // el segundo: servidor y repeticiones del cliente
 	{
 		return JumpIsAllowedInternal();
 	}

@@ -24,6 +24,8 @@
 #include "EngineUtils.h"
 #include "UnrealClient.h"
 #include "Misc/Paths.h"
+#include "Containers/Ticker.h"
+#include "GameFramework/PlayerState.h"
 
 AMW19TargetDummy::AMW19TargetDummy()
 {
@@ -440,6 +442,47 @@ static FAutoConsoleCommandWithWorldAndArgs GViewFromCommand(TEXT("cg_viewFrom"),
 			return;
 		}
 		PlaceViewCam(World, FVector(FCString::Atof(*A[0]), FCString::Atof(*A[1]), FCString::Atof(*A[2])), FRotator(FCString::Atof(*A[3]), FCString::Atof(*A[4]), 0.f), A.Num() > 5 ? FCString::Atof(*A[5]) : 70.f);
+	}));
+
+// cg_watch <other|self|nombre> <distancia> <yaw> <altura> [fov=55]: la cámara de revisión sigue a un personaje (yaw = respecto del mundo).
+// Para mirar en pruebas de red cómo ve el anfitrión al jugador remoto. cg_watch sin argumentos: vuelve al jugador.
+static TWeakObjectPtr<AActor> GWatchTarget;
+static FString GWatchWho;
+static FVector4 GWatchArgs(350.f, 90.f, 40.f, 55.f);
+static FTSTicker::FDelegateHandle GWatchTicker;
+static AActor* FindWatchTarget(UWorld* World, const FString& Who)
+{
+	const APawn* Mine = World && World->GetFirstPlayerController() ? World->GetFirstPlayerController()->GetPawn() : nullptr;
+	for (TActorIterator<ACharacter> It(World); It; ++It)
+	{
+		if (Who == TEXT("self") ? *It == Mine : Who == TEXT("other") ? (*It != Mine && It->GetPlayerState() != nullptr) : It->GetName().Contains(Who)) return *It;
+	}
+	return nullptr;
+}
+static FAutoConsoleCommandWithWorldAndArgs GWatchCommand(TEXT("cg_watch"), TEXT("cg_watch <other|self|nombre> <distancia> <yaw> <altura> [fov=55]: la cámara sigue a un personaje (sin argumentos: vuelve al jugador)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* World)
+	{
+		if (GWatchTicker.IsValid()) { FTSTicker::GetCoreTicker().RemoveTicker(GWatchTicker); GWatchTicker.Reset(); }
+		if (A.Num() < 1 || !World)
+		{
+			if (APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr) PC->SetViewTarget(PC->GetPawn());
+			return;
+		}
+		GWatchWho = A[0].ToLower();
+		for (int32 i = 1; i < 5 && i < A.Num(); ++i) GWatchArgs[i - 1] = FCString::Atof(*A[i]);
+		TWeakObjectPtr<UWorld> W = World;
+		GWatchTicker = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([W](float)
+		{
+			if (!W.IsValid()) return false;
+			if (!GWatchTarget.IsValid() || !GWatchTarget->GetName().Contains(GWatchWho)) GWatchTarget = FindWatchTarget(W.Get(), GWatchWho);
+			const ACharacter* C = Cast<ACharacter>(GWatchTarget.Get());
+			if (!C) return true;
+			// Desde los pies: la cápsula cambia de alto al agacharse y la cámara no tiene que saltar con ella.
+			const FVector Aim = C->GetActorLocation() - FVector(0, 0, C->GetSimpleCollisionHalfHeight()) + FVector(0, 0, 80.f);
+			const FVector Eye = Aim + FRotator(0.f, GWatchArgs.Y, 0.f).RotateVector(FVector(GWatchArgs.X, 0, 0)) + FVector(0, 0, GWatchArgs.Z);
+			PlaceViewCam(W.Get(), Eye, (Aim - Eye).Rotation(), GWatchArgs.W);
+			return true;
+		}));
 	}));
 
 // cg_shotDummies <prefijo> [dist=260] [altura=130] [etiqueta]: una foto de cada maniquí cuyo nombre empieza así (Saved/DeathShots/<etiqueta>).
