@@ -1490,7 +1490,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		SmoothedSpeed = 0.f;
 	}
 	SmoothedSpeed = FMath::FInterpTo(SmoothedSpeed, bFalling ? SmoothedSpeed : SpeedTarget, Dt, 10.f);
-	if (CVarTPDirLog.GetValueOnGameThread() != 0 && Character && Character->IsLocallyControlled() == (CVarTPDirLog.GetValueOnGameThread() == 1))
+	if (CVarTPDirLog.GetValueOnGameThread() != 0 && Character && Character->IsLocalHuman() == (CVarTPDirLog.GetValueOnGameThread() == 1))
 	{
 		const FVector LV(FVector::DotProduct(FwdCS, VelCS), FVector::CrossProduct(FwdCS, VelCS).Z, 0.f);
 		UE_LOG(LogKeeper, Display, TEXT("[TPDIR] %s: vel (%.0f %.0f) input %d dir %.0f° vel suav %.0f"), *GetNameSafe(GetOwningActor()), LV.X, LV.Y, bDirInput ? 1 : 0,
@@ -1651,7 +1651,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	}
 	if (!bLandUnder) ApplyLand();
 	// cg_tpLandLog 1: fracción de la locomoción que queda a la vista mientras aterriza (las dos capas encima de ella).
-	if (CVarTPLandLog.GetValueOnGameThread() != 0 && (Land.Clip || AirW > 0.001f || bLandNoInputHold) && !bFalling && Character && Character->IsLocallyControlled())
+	if (CVarTPLandLog.GetValueOnGameThread() != 0 && (Land.Clip || AirW > 0.001f || bLandNoInputHold) && !bFalling && Character && Character->IsLocalHuman())
 	{
 		// "piernas en marcha" = lo visible x cuánto se mueven (la locomoción con velocidad suavizada < 80 es casi el idle).
 		const float Visible = (1.f - AirW) * (1.f - LandWApplied);

@@ -25,6 +25,8 @@ public:
 
 	/** Vuelve a aplicar en el próximo tick (cg_lookSet). */
 	void Invalidate() { Applied = -1; }
+	/** 0 = sano, 1 = casi muerto: apaga el color de la imagen. */
+	void SetPain(float InPain) { Pain = InPain; }
 
 private:
 	void Apply(int32 Look);
@@ -35,5 +37,6 @@ private:
 	TArray<FSun> Suns;
 	TArray<FSky> Skies;
 	int32 Applied = -1;
+	float Pain = 0.f, PainApplied = -1.f;
 	bool bOff = false, bBegun = false;
 };

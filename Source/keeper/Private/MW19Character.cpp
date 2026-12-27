@@ -272,7 +272,7 @@ static FAutoConsoleCommandWithWorldAndArgs GTestFlinchCommand(
 		const float Damage = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 34.f;
 		for (TActorIterator<AMW19Character> It(World); It; ++It)
 		{
-			if (It->IsLocallyControlled()) It->ApplyFlinch(Damage);
+			if (It->IsLocalHuman()) It->ApplyFlinch(Damage);
 		}
 	}));
 
@@ -528,7 +528,7 @@ void AMW19Character::BeginPlay()
 	{
 		GetMesh()->SetAnimInstanceClass(UMW19BodyAnimInstance::StaticClass());
 	}
-	if (FireTraceChannel != ECC_GameTraceChannel1 && IsLocallyControlled())
+	if (FireTraceChannel != ECC_GameTraceChannel1 && IsLocalHuman())
 	{
 		UE_LOG(LogKeeper, Warning, TEXT("[HITZONE] FireTraceChannel = %d, no Bullet: los tiros no van a traer el hueso de los cuerpos"), (int32)FireTraceChannel.GetValue());
 	}
@@ -541,7 +541,7 @@ void AMW19Character::BeginPlay()
 
 	// Tope del tiempo de cuadro: con un cuadro de 190 ms la transición sprint -> slide de los brazos se hacía entera de golpe
 	// (mano y arma saltaban 15-22 cm). Con 50 ms el juego va un poco lento en ese cuadro en vez de saltar.
-	if (IsLocallyControlled())
+	if (IsLocalHuman())
 	{
 		if (AWorldSettings* WS = GetWorldSettings())
 		{
@@ -578,7 +578,7 @@ void AMW19Character::BeginPlay()
 	// pisar uno que se arme más adelante.
 	if (APlayerController* PC = Cast<APlayerController>(GetController()))
 	{
-		if (IsLocallyControlled() && (!PC->GetHUD() || PC->GetHUD()->GetClass() == AHUD::StaticClass()))
+		if (IsLocalHuman() && (!PC->GetHUD() || PC->GetHUD()->GetClass() == AHUD::StaticClass()))
 		{
 			PC->ClientSetHUD(AMW19HUD::StaticClass());
 		}
@@ -797,16 +797,17 @@ void AMW19Character::Tick(float DeltaTime)
 			WL.X, WL.Y, WL.Z, WR.X, WR.Y, WR.Z, ProcCm, ProcDeg, GunPlay.X, GunPlay.Y, GunPlay.Z, GunFront.X, GunFront.Y, Mag.X, Mag.Y, Mag.Z,
 			MagG.X, MagG.Y, MagG.Z, Bolt.X, Bolt.Y, Bolt.Z, Mag2.X, Mag2.Y, Mag2.Z, WClip ? *WClip->GetName() : TEXT("-"), WSNI ? WSNI->GetCurrentTime() : -1.f);
 	}
-	if (!RecPreTickHandle.IsValid() && IsLocallyControlled()) SetupInputRecorder();
+	if (!RecPreTickHandle.IsValid() && IsLocalHuman()) SetupInputRecorder();
 	Super::Tick(DeltaTime);
 	StepBullets(DeltaTime);
 	if (bDead)
 	{
 		TickDeath(DeltaTime);
 		// El autotest sigue (capturas de la cámara de muerte) solo mientras este cuerpo es el del jugador.
-		if (IsLocallyControlled()) TickAutoTest(DeltaTime);
+		if (IsLocalHuman()) TickAutoTest(DeltaTime);
 		return;
 	}
+	TickHealth(DeltaTime);
 	UpdateWeaponFeel(DeltaTime);
 	// Balas del cargador visibles = munición del HUD.
 	if (CurrentWeapon && WeaponComponent)
@@ -1696,7 +1697,7 @@ void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData
 	CurrentWeapon->SetPartOverrides(Parts);
 	CurrentWeapon->InitializeWeapon(ReceiverData);
 	// Banco de alias de IW: precarga sus wav al equipar (el primer uso de cada uno llegaba tarde a su tick agendado).
-	if (IWWeaponAudio && ReceiverData->IWSoundBank && IsLocallyControlled())
+	if (IWWeaponAudio && ReceiverData->IWSoundBank && IsLocalHuman())
 	{
 		IWWeaponAudio->PrimeBank(ReceiverData->IWSoundBank);
 	}
@@ -1749,6 +1750,7 @@ void AMW19Character::Landed(const FHitResult& Hit)
 	const float FallSpeed = FMath::Abs(GetVelocity().Z);
 
 	Super::Landed(Hit);
+	ApplyFallDamage(FallSpeed);
 
 	if (UMW19MovementComponent* Move = GetMW19Movement())
 	{
@@ -2583,7 +2585,7 @@ void AMW19Character::ApplyAimRecoil(const FVector2D& RecoilDegrees)
 	}
 
 	AController* PC = GetController();
-	if (!PC || !IsLocallyControlled())
+	if (!PC || !IsLocalHuman())
 	{
 		return;
 	}
@@ -3154,7 +3156,7 @@ bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 		// Con el sistema de alias de IW el tirador no oye el chasquido de su propia bala (como en MW19). En el sistema anterior
 		// sigue sonando: el filtro de CheckAndPlayBulletWhizBy solo descarta el primer tramo (1,5 m) de la trayectoria.
 		const UWeaponReceiverDataAsset* IWData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
-		const bool bOwnBulletIW = IsLocallyControlled() && IWData && IWData->IWSoundBank && CVarIWFire.GetValueOnGameThread() != 0;
+		const bool bOwnBulletIW = IsLocalHuman() && IWData && IWData->IWSoundBank && CVarIWFire.GetValueOnGameThread() != 0;
 		if (AudioComponent && !bOwnBulletIW && B.Vel.SizeSquared() > FMath::Square(30000.f))
 		{
 			AudioComponent->CheckAndPlayBulletWhizBy(B.Pos, NewPos);
@@ -3697,54 +3699,6 @@ void AMW19Character::GetFireOriginAndDirection(FVector& OutOrigin, FVector& OutD
 	}
 	OutOrigin = FMath::Lerp(OutOrigin, SightOrigin, Alpha);
 	OutDirection = FQuat::Slerp(FQuat::Identity, FQuat::FindBetweenNormals(OutDirection, SightDir), Alpha).RotateVector(OutDirection).GetSafeNormal();
-}
-
-float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
-{
-	if (bDead)
-	{
-		return 0.f;
-	}
-	const float Applied = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
-	// Vida (solo el servidor llega acá con Applied > 0: APawn::ShouldTakeDamage exige autoridad).
-	if (Applied > 0.f && HasAuthority())
-	{
-		Health = FMath::Max(Health - Applied, 0.f);
-		UE_LOG(LogKeeper, Display, TEXT("[LIFE] %s: -%.1f -> vida %.1f/%.0f"), *GetName(), Applied, Health, MaxHealth);
-		// Con 0,01 de margen (dos tiros de 50 tienen que matar, ver el dummy).
-		if (Health <= 0.01f)
-		{
-			FName Bone;
-			FVector Dir = -GetActorForwardVector(), Where = GetActorLocation();
-			if (DamageEvent.IsOfType(FPointDamageEvent::ClassID))
-			{
-				const FPointDamageEvent& P = static_cast<const FPointDamageEvent&>(DamageEvent);
-				Bone = P.HitInfo.BoneName;
-				Dir = P.ShotDirection;
-				Where = P.HitInfo.ImpactPoint;
-			}
-			const AMW19Character* Shooter = Cast<AMW19Character>(DamageCauser);
-			Die(Shooter ? Shooter->ResolveHitZone(Bone) : ResolveHitZone(Bone), Bone, Dir, Where);
-			return Applied;
-		}
-	}
-	if (Applied > 0.f)
-	{
-		if (IsLocallyControlled())
-		{
-			ApplyFlinch(Applied);
-		}
-		else if (HasAuthority())
-		{
-			ClientFlinch(Applied);
-		}
-	}
-	return Applied;
-}
-
-void AMW19Character::ClientFlinch_Implementation(float Damage)
-{
-	ApplyFlinch(Damage);
 }
 
 void AMW19Character::ApplyFlinch(float Damage)
@@ -4451,7 +4405,7 @@ void AMW19Character::UpdateThirdPersonWeapon()
 		ThirdPersonWeapon->SetOwnerVisibility(false, true);
 		// Sombra del arma TP (2026-12-08): oculta para el dueño, pero con sombra (bCastHiddenShadow) como el cuerpo, así la
 		// sombra del jugador en el piso tiene el arma en las manos. Va con la del cuerpo (cg_ownerBodyShadow).
-		const bool bShadow = !Body || Body->bCastHiddenShadow || !IsLocallyControlled();
+		const bool bShadow = !Body || Body->bCastHiddenShadow || !IsLocalHuman();
 		ThirdPersonWeapon->SetHiddenShadow(bShadow);
 	}
 }
@@ -4575,7 +4529,7 @@ void AMW19Character::Input_InteractReleased()
 
 void AMW19Character::UpdatePickupFocus(float DeltaTime)
 {
-	if (!IsLocallyControlled() || !GetWorld())
+	if (!IsLocalHuman() || !GetWorld())
 	{
 		FocusedPickup = nullptr;
 		return;
@@ -4919,7 +4873,7 @@ static FAutoConsoleCommandWithWorldAndArgs GGiveWeaponCommand(
 
 void AMW19Character::LogFireFrame(float DeltaTime)
 {
-	if (CVarFireLog.GetValueOnGameThread() == 0 || !IsLocallyControlled() || FireLogTime > 1.2f || !FirstPersonCamera)
+	if (CVarFireLog.GetValueOnGameThread() == 0 || !IsLocalHuman() || FireLogTime > 1.2f || !FirstPersonCamera)
 	{
 		return;
 	}
@@ -5627,7 +5581,7 @@ void AMW19Character::UpdateGunPlay(float DeltaTime)
 			StrafeRoll += StrafeRollVel * H;
 		}
 	}
-	if (CVarHipMotionLog.GetValueOnGameThread() != 0 && IsLocallyControlled())
+	if (CVarHipMotionLog.GetValueOnGameThread() != 0 && IsLocalHuman())
 	{
 		UE_LOG(LogKeeper, Display, TEXT("[HIPMOTION] t=%.3f lat=%.0f fwd=%.0f roll=%.2f pitch=%.2f strafeRoll=%.2f turnYaw=%.2f turnPitch=%.2f lagcm=%.2f lagyaw=%.2f fwdcm=%.2f dropcm=%.2f movepitch=%.2f danceyaw=%.2f ads=%.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
 			StrafeLatVel, StrafeFwdVel, GunPlay.Z, GunPlay.Y, StrafeRoll, TurnStockSway.X, TurnStockSway.Y, StrafeLag.X, StrafeLag.Y, MoveLag.X, MoveLag.Y, MoveLag.Z, GunHipYaw, A);
@@ -6321,7 +6275,7 @@ static FAutoConsoleCommandWithWorldAndArgs GFeelDumpCommand(
 		if (!World) return;
 		for (TActorIterator<AMW19Character> It(World); It; ++It)
 		{
-			if (!It->IsLocallyControlled()) continue;
+			if (!It->IsLocalHuman()) continue;
 			FString Text;
 			for (TFieldIterator<FFloatProperty> P(FWeaponFeelStats::StaticStruct()); P; ++P)
 			{
@@ -6340,7 +6294,7 @@ static FAutoConsoleCommandWithWorldAndArgs GFeelPresetCommand(
 		if (!World || Args.Num() == 0) return;
 		for (TActorIterator<AMW19Character> It(World); It; ++It)
 		{
-			if (!It->IsLocallyControlled()) continue;
+			if (!It->IsLocalHuman()) continue;
 			const FString P = Args[0].ToLower();
 			if (P == TEXT("off")) { It->FeelPresetOverride.Reset(); }
 			else
@@ -6434,7 +6388,7 @@ float AMW19Character::GetHitZoneMultiplier(EWeaponHitZone Zone) const
 
 void AMW19Character::UpdateTPAnimState(float DeltaTime)
 {
-	if (!IsLocallyControlled())
+	if (!IsLocalHuman())
 	{
 		return;
 	}
@@ -6546,7 +6500,7 @@ static TAutoConsoleVariable<float> CVarPronePitchBlend(TEXT("cg_pronePitchBlend"
 // cada cuadro) en lugar de saltar.
 void AMW19Character::UpdateProneViewPitch(float DeltaTime)
 {
-	if (!IsLocallyControlled()) return;
+	if (!IsLocalHuman()) return;
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	APlayerCameraManager* PCM = PC ? PC->PlayerCameraManager.Get() : nullptr;
 	if (!PCM) return;
@@ -6598,7 +6552,7 @@ static TAutoConsoleVariable<int32> CVarMantleFPBody(TEXT("cg_mantleFPBody"), 0,
 // proporción. Las luces locales del canal 0 (puntuales, focos) dejan de iluminar las piernas FP.
 void AMW19Character::UpdateFPBodySun(bool bVisible)
 {
-	const bool bWant = bVisible && CVarFPBodySelfShadow.GetValueOnGameThread() != 0 && IsLocallyControlled() && FPBodyMesh;
+	const bool bWant = bVisible && CVarFPBodySelfShadow.GetValueOnGameThread() != 0 && IsLocalHuman() && FPBodyMesh;
 	if (FPBodyMesh)
 	{
 		const bool bCh1 = FPBodyMesh->LightingChannels.bChannel1 && !FPBodyMesh->LightingChannels.bChannel0;
@@ -6684,7 +6638,7 @@ void AMW19Character::UpdateFPBody()
 		return;
 	}
 	UMW19BodyAnimInstance* Source = Cast<UMW19BodyAnimInstance>(GetMesh()->GetAnimInstance());
-	const bool bWant = !GDebugCamHideFP && CVarFPBody.GetValueOnGameThread() != 0 && IsLocallyControlled() && GetNetMode() != NM_DedicatedServer
+	const bool bWant = !GDebugCamHideFP && CVarFPBody.GetValueOnGameThread() != 0 && IsLocalHuman() && GetNetMode() != NM_DedicatedServer
 		&& Source && GetMesh()->GetSkeletalMeshAsset() && !bDead && !IsFPBodyProne() && !(IsMantling() && CVarMantleFPBody.GetValueOnGameThread() == 0);
 	if (bWant && !bFPBodyLinked)
 	{
@@ -6762,7 +6716,7 @@ void AMW19Character::UpdateFPBody()
 		if (!FPBodyMesh->GetRelativeRotation().Equals(Rot, 0.01f)) FPBodyMesh->SetRelativeRotation(Rot);
 	}
 	UpdateFPBodySun(bFPBodyLinked && FPBodyMesh->IsVisible());
-	if (bGDebugCamFollow && IsLocallyControlled()) PlaceDebugCam(this);
+	if (bGDebugCamFollow && IsLocalHuman()) PlaceDebugCam(this);
 	// Sombra de la cabeza sobre el VM (2026-12-07). Con FirstPersonScale 0,1 el renderer dibuja el VM comprimido a pocos cm de la
 	// cámara, y la sombra se lee ahí: adentro de la cabeza TP (oculta al dueño pero con sombra). Medido con cg_debugFPCam: los
 	// cinco puntos del VM los tapaba j_forehead a 1-6 cm; adelantar la cámara no lo resuelve. La cabeza del dueño se corre a lo
@@ -6773,7 +6727,7 @@ void AMW19Character::UpdateFPBody()
 	{
 		FVector Want = FVector::ZeroVector;
 		const float Margin = CVarHeadShadowSlide.GetValueOnGameThread();
-		if (Margin > 0.f && IsLocallyControlled() && !bDead && FirstPersonCamera && GetMesh()->GetBoneIndex(TEXT("j_head")) != INDEX_NONE)
+		if (Margin > 0.f && IsLocalHuman() && !bDead && FirstPersonCamera && GetMesh()->GetBoneIndex(TEXT("j_head")) != INDEX_NONE)
 		{
 			if (!CachedSun.IsValid())
 			{
@@ -6792,8 +6746,8 @@ void AMW19Character::UpdateFPBody()
 		HeadShadowOffset = FMath::VInterpTo(HeadShadowOffset, Want, GetWorld()->GetDeltaSeconds(), 20.f);
 		if (!HeadMesh->GetRelativeLocation().Equals(HeadShadowOffset, 0.05f)) HeadMesh->SetRelativeLocation(HeadShadowOffset);
 	}
-	if (IsLocallyControlled()) TickDebugFPCam(this);
-	if (FirstPersonArmsMesh && IsLocallyControlled() && !bDead && FirstPersonArmsMesh->IsVisible() != (CVarDrawGun.GetValueOnGameThread() != 0))
+	if (IsLocalHuman()) TickDebugFPCam(this);
+	if (FirstPersonArmsMesh && IsLocalHuman() && !bDead && FirstPersonArmsMesh->IsVisible() != (CVarDrawGun.GetValueOnGameThread() != 0))
 	{
 		FirstPersonArmsMesh->SetVisibility(CVarDrawGun.GetValueOnGameThread() != 0, true);
 	}
@@ -6950,7 +6904,7 @@ void AMW19Character::NotifyHitConfirmed(EMW19HitMarker Type, const FVector& Wher
 	{
 		return;
 	}
-	if (IsLocallyControlled())
+	if (IsLocalHuman())
 	{
 		ConfirmHitMarker(Type, Where);
 	}
@@ -7010,96 +6964,6 @@ void AMW19Character::UpdateHitMarkerDuck()
 	}
 }
 
-void AMW19Character::Die(EWeaponHitZone Zone, FName HitBone, const FVector& ShotDir, const FVector& HitPoint)
-{
-	if (!HasAuthority() || bDead)
-	{
-		return;
-	}
-	FMW19DeathInfo I;
-	I.Stance = TPAnimState.Stance;
-	I.bInAir = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
-	I.Context = IsMantling() ? EMW19DeathContext::Mantle : TPAnimState.bSliding && !I.bInAir ? EMW19DeathContext::Slide : EMW19DeathContext::Normal;
-	I.Zone = FMW19DeathInfo::ZoneFromHit((uint8)Zone, HitBone);
-	I.ShotDir = ShotDir.GetSafeNormal();
-	I.HitPoint = HitPoint;
-	I.HitBone = HitBone;
-	I.Velocity = GetVelocity();
-	I.Variant = (uint8)FMath::RandRange(0, 255);
-	Health = 0.f;
-	DropWeaponOnDeath(I.ShotDir);
-	SetReplicateMovement(false); // desde acá cada máquina mueve el cuerpo con la misma información (FMW19DeathMotion)
-	Multicast_Die(I);
-	GetWorldTimerManager().SetTimer(RespawnTimer, this, &AMW19Character::Respawn, FMath::Max(RespawnDelay, 0.5f), false);
-}
-
-void AMW19Character::Multicast_Die_Implementation(const FMW19DeathInfo& Info)
-{
-	HandleDeath(Info);
-}
-
-void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
-{
-	if (bDead)
-	{
-		return;
-	}
-	bDead = true;
-	bRagdolled = false;
-	DeathInfo = Info;
-	DeathTimer = 0.f;
-	DeathTracker.Reset();
-	float DeathGravityZ = GetWorld()->GetGravityZ();
-	if (UCharacterMovementComponent* M = GetCharacterMovement())
-	{
-		DeathGravityZ = M->GetGravityZ();
-		M->StopMovementImmediately();
-		M->DisableMovement();
-	}
-	// Los demás pasan por encima; el cuerpo (ragdoll) sigue pegando con el mundo y con el canal Bullet. La cápsula no puede
-	// bloquear cuerpos físicos: el ragdoll arranca dentro de ella y la depenetración lo lanzaba por el aire.
-	// Sin colisión desde el primer cuadro (ni consultas ni física): ni bloquea a los vivos ni sostiene al cuerpo en el aire.
-	GetCapsuleComponent()->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-	// Primera persona fuera; el dueño ve su cuerpo entero desde la cámara de muerte.
-	if (FirstPersonArmsMesh) FirstPersonArmsMesh->SetVisibility(false, true);
-	if (CurrentWeapon) CurrentWeapon->SetActorHiddenInGame(true);
-	if (FPBodyMesh) FPBodyMesh->SetVisibility(false);
-	GetMesh()->SetOwnerNoSee(false);
-	if (HeadMesh) HeadMesh->SetOwnerNoSee(false);
-	// El arma de la mano ya cayó al piso (DropWeaponOnDeath en el servidor, replicada como pickup): la de tercera persona se va.
-	if (ThirdPersonWeapon)
-	{
-		ThirdPersonWeapon->Destroy();
-		ThirdPersonWeapon = nullptr;
-	}
-
-	UMW19BodyAnimInstance* A = Cast<UMW19BodyAnimInstance>(GetMesh()->GetAnimInstance());
-	const FString Clip = A ? A->PlayDeath(Info) : FString();
-	DeathMotion.Begin(this, GetMesh(), Info, A ? A->GetDeathClipLength() : 0.f, A ? A->GetDeathClipVelocity() : FVector::ZeroVector, DeathGravityZ);
-	DeathAnimTime = DeathMotion.AnimTime;
-
-	if (IsLocallyControlled())
-	{
-		if (APlayerController* PC = Cast<APlayerController>(GetController()))
-		{
-			DisableInput(PC);
-			FActorSpawnParameters SP;
-			SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			const FVector Eye = FirstPersonCamera ? FirstPersonCamera->GetComponentLocation() : GetActorLocation();
-			DeathCamera = GetWorld()->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Eye, GetControlRotation(), SP);
-			if (DeathCamera)
-			{
-				DeathCamera->GetCameraComponent()->SetFieldOfView(80.f);
-				DeathCamera->GetCameraComponent()->bConstrainAspectRatio = false;
-				DeathCamera->SetLifeSpan(RespawnDelay + 3.f);
-				PC->SetViewTargetWithBlend(DeathCamera, 0.4f, VTBlend_EaseInOut, 2.f);
-			}
-		}
-	}
-	UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s muere: zona %d hueso %s, clip %s, ragdoll a los %.2f s%s"), *GetName(), (int32)Info.Zone, *Info.HitBone.ToString(),
-		Clip.IsEmpty() ? TEXT("(ninguno)") : *Clip, DeathAnimTime, IsLocallyControlled() ? TEXT(" (cámara de muerte)") : TEXT(""));
-}
-
 static TAutoConsoleVariable<int32> CVarHeadLog(TEXT("cg_headLog"), 0,
 	TEXT("Pruebas: [HEAD] cada 0,5 s (vivo, muerte y ragdoll) con el padre, el Leader Pose y el desfase de la cabeza contra el cuerpo."), ECVF_Default);
 
@@ -7156,124 +7020,6 @@ static void MaybeLogHeadAlive(AMW19Character* C, float Dt)
 	C->CheckHeadAnchor(TEXT("vivo"), false);
 }
 
-bool AMW19Character::FindDeathCameraSpot(const FVector& Hip, FVector& Out)
-{
-	const FVector Back = -GetActorForwardVector().GetSafeNormal2D();
-	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DeathCam), false, this);
-	auto Reach = [&](float Yaw, FVector& Loc)
-	{
-		const FVector Want = Hip + Back.RotateAngleAxis(Yaw, FVector::UpVector) * 230.f + FVector(0.f, 0.f, 160.f);
-		// El cuerpo puede haber quedado contra un mueble o encima: si el punto de salida cae adentro de algo, se prueba más arriba.
-		for (const float Z : { 40.f, 85.f, 130.f })
-		{
-			FHitResult H;
-			const bool bHit = GetWorld()->SweepSingleByChannel(H, Hip + FVector(0.f, 0.f, Z), Want, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(12.f), Q);
-			if (bHit && H.bStartPenetrating) continue;
-			Loc = bHit ? H.Location : Want;
-			return static_cast<float>(FVector::Dist(Loc, Hip));
-		}
-		return 0.f;
-	};
-	float Best = Reach(DeathCamYaw, Out);
-	if (Best < 170.f)
-	{
-		float Score = Best + 60.f;		// no saltar de lado por poca diferencia
-		for (const float Yaw : { 0.f, 40.f, -40.f, 80.f, -80.f, 125.f, -125.f, 180.f })
-		{
-			FVector Loc;
-			const float D = Reach(Yaw, Loc);
-			if (D - FMath::Abs(Yaw) * 0.15f > Score) { Score = D - FMath::Abs(Yaw) * 0.15f; Best = D; Out = Loc; DeathCamYaw = Yaw; }
-		}
-	}
-	return Best > 100.f;
-}
-
-void AMW19Character::TickDeath(float DeltaTime)
-{
-	DeathTimer += DeltaTime;
-	if (CVarHeadLog.GetValueOnGameThread() != 0 && (HeadLogTimer += DeltaTime) >= 0.5f)
-	{
-		HeadLogTimer = 0.f;
-		CheckHeadAnchor(bRagdolled ? TEXT("ragdoll") : TEXT("muerte"), false);
-	}
-	if (!bRagdolled)
-	{
-		DeathTracker.Sample(GetMesh(), DeltaTime);
-		if (DeathMotion.Tick(this, GetMesh(), DeltaTime))
-		{
-			UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s: ragdoll a los %.2f s (%s), contexto %d aire %d, inercia %.0f cm/s"), *GetName(), DeathMotion.Time, DeathMotion.Reason,
-				(int32)DeathInfo.Context, DeathMotion.bAir, DeathMotion.Velocity.Size());
-			MW19Ragdoll::Start(GetMesh(), &DeathTracker, DeathInfo.ShotDir, DeathInfo.HitPoint, DeathInfo.HitBone, DeathMotion.Velocity);
-			bRagdolled = true;
-			CheckHeadAnchor(TEXT("inicio del ragdoll"), true);
-			RagdollTime = 0.f;
-			RagdollLogTimer = 0.f;
-		}
-	}
-	else
-	{
-		RagdollTime += DeltaTime;
-		static IConsoleVariable* LogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cg_ragdollLog"));
-		if (LogVar && LogVar->GetInt() != 0 && RagdollTime <= 4.01f && (RagdollLogTimer += DeltaTime) >= 0.25f)
-		{
-			RagdollLogTimer = 0.f;
-			MW19Ragdoll::LogSettle(GetMesh(), RagdollTime, *GetName());
-		}
-	}
-	// Cámara de muerte: atrás y arriba del cuerpo (según hacia dónde miraba), siguiendo la cadera, sin meterse en paredes.
-	if (DeathCamera)
-	{
-		const FVector Hip = GetMesh()->GetBoneLocation(TEXT("j_mainroot"));
-		FVector Pos;
-		if (!FindDeathCameraSpot(Hip, Pos)) Pos = DeathCamera->GetActorLocation();		// sin lugar: se queda donde está, nunca adentro del cuerpo
-		const float A = 1.f - FMath::Exp(-DeltaTime * 6.f);
-		const FVector Loc = DeathTimer < DeltaTime * 1.5f ? Pos : FMath::Lerp(DeathCamera->GetActorLocation(), Pos, A);
-		DeathCamera->SetActorLocationAndRotation(Loc, (Hip - Loc).Rotation());
-	}
-}
-
-void AMW19Character::Respawn()
-{
-	AController* C = GetController();
-	AGameModeBase* GM = GetWorld() ? GetWorld()->GetAuthGameMode() : nullptr;
-	UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s: reaparece (%s)"), *GetName(), C && GM ? TEXT("RestartPlayer") : TEXT("sin controlador o GameMode"));
-	if (C && GM)
-	{
-		C->UnPossess();
-		GM->RestartPlayer(C);
-		// Lo que falta de la prueba automática sigue en el personaje nuevo.
-		if (AMW19Character* N = Cast<AMW19Character>(C->GetPawn()); N && N != this && AutoTestQueue.Num() > 1)
-		{
-			AutoTestQueue.RemoveAt(0);
-			N->AutoTestQueue = MoveTemp(AutoTestQueue);
-			AutoTestQueue.Reset();
-		}
-	}
-	SetLifeSpan(10.f);
-}
-
-// cg_killSelf [zona=torso] [desde=0]: mata al jugador local (servidor) como si le pegaran en esa zona (head, torso, legl, legr,
-// arml, armr) desde esa dirección (grados respecto de donde mira: 0 = de frente, 90 = de su derecha, 180 = por la espalda).
-static void KillSelfCommand(const TArray<FString>& Args, UWorld* World)
-{
-	AMW19Character* C = World ? Cast<AMW19Character>(UGameplayStatics::GetPlayerPawn(World, 0)) : nullptr;
-	if (!C || !C->HasAuthority()) { UE_LOG(LogKeeper, Warning, TEXT("[DEATH] cg_killSelf: solo el jugador del servidor.")); return; }
-	const FString Z = Args.Num() > 0 ? Args[0].ToLower() : TEXT("torso");
-	const float From = Args.Num() > 1 ? FCString::Atof(*Args[1]) : 0.f;
-	EWeaponHitZone Zone = EWeaponHitZone::UpperTorso;
-	FName Bone = TEXT("j_spine4");
-	if (Z == TEXT("head")) { Zone = EWeaponHitZone::Head; Bone = TEXT("j_head"); }
-	else if (Z == TEXT("legl")) { Zone = EWeaponHitZone::UpperLegs; Bone = TEXT("j_knee_le"); }
-	else if (Z == TEXT("legr")) { Zone = EWeaponHitZone::UpperLegs; Bone = TEXT("j_knee_ri"); }
-	else if (Z == TEXT("arml")) { Zone = EWeaponHitZone::UpperArms; Bone = TEXT("j_elbow_le"); }
-	else if (Z == TEXT("armr")) { Zone = EWeaponHitZone::UpperArms; Bone = TEXT("j_elbow_ri"); }
-	const FVector FromDir = FRotator(0.f, C->GetActorRotation().Yaw + From, 0.f).Vector();
-	C->Die(Zone, Bone, -FromDir, C->GetMesh()->GetBoneLocation(Bone));
-}
-static FAutoConsoleCommandWithWorldAndArgs GKillSelfCommand(TEXT("cg_killSelf"),
-	TEXT("Mata al jugador local para probar la muerte: cg_killSelf [head|torso|legl|legr|arml|armr] [grados desde donde viene el tiro, 0 = de frente]"),
-	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&KillSelfCommand));
-
 // cg_damageTable [m1 m2 ...]: daño del arma equipada del jugador local por distancia (tramo base y por zona), para revisar la
 // caída de daño sin tener que acertar tiros a 60 m. Usa el mismo cálculo que el impacto (ComputeShotDamage).
 static void DamageTableCommand(const TArray<FString>& Args, UWorld* World)
@@ -7304,7 +7050,7 @@ static FAutoConsoleCommandWithWorldAndArgs GDamageTableCommand(TEXT("cg_damageTa
 void AMW19Character::TickSlidePitchCenter(float DeltaTime, bool bSliding, bool bWasSliding)
 {
 	AController* C = GetController();
-	if (!IsLocallyControlled() || !C)
+	if (!IsLocalHuman() || !C)
 	{
 		return;
 	}

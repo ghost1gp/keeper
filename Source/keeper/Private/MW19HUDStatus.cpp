@@ -25,25 +25,10 @@ namespace
 {
 	using MW19UI::Col;
 
-	void Tile(UCanvas& C, UTexture2D* T, float X, float Y, float W, float H, const FLinearColor& K)
-	{
-		if (!T || !T->GetResource() || K.A <= 0.003f) return;
-		FCanvasTileItem I(FVector2D(X, Y), T->GetResource(), FVector2D(W, H), K);
-		I.BlendMode = SE_BLEND_Translucent;
-		C.DrawItem(I);
-	}
-	/** Rectángulo con su sombra fina, como todo el HUD de MW19. */
-	void Bar(UCanvas& C, float X, float Y, float W, float H, const FLinearColor& K, float S)
-	{
-		const float O = FMath::Max(1.f, S);
-		Tile(C, MW19UI::White(), X + O, Y + O, W, H, FLinearColor(0.f, 0.f, 0.f, 0.45f * K.A));
-		Tile(C, MW19UI::White(), X, Y, W, H, K);
-	}
-	UTexture2D* Diamond()
-	{
-		static TStrongObjectPtr<UTexture2D> T(MW19UI::Make(48, 48, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y) { return 22.f - FMath::Abs(x - 23.5f) - FMath::Abs(y - 23.5f); }));
-		return T.Get();
-	}
+	using MW19UI::Bar;
+	using MW19UI::Diamond;
+	using MW19UI::Tile;
+
 	const TCHAR* Cardinal(int32 Deg)
 	{
 		static const TCHAR* Names[8] = { TEXT("N"), TEXT("NE"), TEXT("E"), TEXT("SE"), TEXT("S"), TEXT("SO"), TEXT("O"), TEXT("NO") };

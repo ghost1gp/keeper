@@ -26,6 +26,7 @@
 #include "CoreMinimal.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimInstanceProxy.h"
+#include "MW19Combat.h"
 #include "MW19BodyAnimInstance.generated.h"
 
 class UAnimSequence;
@@ -123,6 +124,7 @@ struct FMW19DeathInfo
 	UPROPERTY() FVector_NetQuantize10 Velocity = FVector::ZeroVector;
 	// Para que todas las máquinas elijan la misma variante.
 	UPROPERTY() uint8 Variant = 0;
+	UPROPERTY() FMW19KillInfo Kill;
 
 	// Zona de muerte a partir de la zona de daño y el hueso (lado _le / _ri).
 	static EMW19DeathZone ZoneFromHit(uint8 WeaponHitZone, FName Bone);

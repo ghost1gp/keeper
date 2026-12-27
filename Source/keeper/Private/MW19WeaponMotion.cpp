@@ -613,7 +613,7 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 		{
 			FirstPersonCamera->SetHeadBob(Loc, Rot);
 		}
-		if (CVarHeadBobLog.GetValueOnGameThread() != 0 && IsLocallyControlled())
+		if (CVarHeadBobLog.GetValueOnGameThread() != 0 && IsLocalHuman())
 		{
 			UE_LOG(LogKeeper, Display, TEXT("[HEADBOB] pasos %d (peso %.2f sprint %d) n %d período %.3f manos %.2f u %.2f amp %.2f z %.2f lado %.2f bob arma %.2f,%.2f fase %.2f"),
 				bStepClip ? 1 : 0, StepClipW, bStepSprint ? 1 : 0, StepCount, StepPeriod, StepZFilt, FMath::Fmod(U + 20.f * PI, 4.f * PI), HeadBobAmp, Loc.Z, Loc.Y,

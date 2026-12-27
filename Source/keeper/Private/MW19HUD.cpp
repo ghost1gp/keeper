@@ -101,7 +101,12 @@ void AMW19HUD::DrawHUD()
 	const float UIScale = Canvas->ClipY / 1080.f;
 
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
-	if (Character && Character->IsDead()) return;		// en la cámara de muerte MW19 no muestra nada
+	if (Character && Character->IsDead())
+	{
+		DrawDeath(CenterX, CenterY, UIScale);		// muerto no hay mira, munición ni brújula
+		return;
+	}
+	DrawPain();		// debajo de todo el HUD
 	const UMW19WeaponComponent* Weapon = Character ? Character->WeaponComponent.Get() : nullptr;
 	const UMW19CameraComponent* Camera = Character ? Character->FirstPersonCamera.Get() : nullptr;
 	const float ADSAlpha = Camera ? Camera->GetADSAlpha() : 0.f;
@@ -143,6 +148,7 @@ void AMW19HUD::DrawHUD()
 		DrawAmmo(UIScale);
 	}
 	DrawCompass(CenterX, UIScale);
+	DrawDamageArcs(CenterX, CenterY, UIScale);
 	if (!Minimap.IsValid()) Minimap = MakeShared<FMW19Minimap>();
 	if (Character && GetOwningPlayerController() && GetOwningPlayerController()->PlayerCameraManager) Minimap->Draw(*Canvas, Character, GetOwningPlayerController()->PlayerCameraManager->GetCameraRotation().Yaw, UIScale);
 	DrawEnemyName(CenterX, CenterY, UIScale);

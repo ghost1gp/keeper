@@ -99,7 +99,7 @@ static FAutoConsoleCommandWithWorldAndArgs GReplayCommand(TEXT("cg_replay"),
 
 void AMW19Character::SetupInputRecorder()
 {
-	if (!IsLocallyControlled() || !GetWorld()) return;
+	if (!IsLocalHuman() || !GetWorld()) return;
 	TWeakObjectPtr<AMW19Character> Weak(this);
 	RecPreTickHandle = FWorldDelegates::OnWorldPreActorTick.AddLambda([Weak](UWorld* World, ELevelTick, float)
 	{

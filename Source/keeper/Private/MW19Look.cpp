@@ -71,11 +71,17 @@ void UMW19LookSubsystem::Tick(float DeltaTime)
 	Super::Tick(DeltaTime);
 	const int32 Look = FMath::Clamp(CVarLook.GetValueOnGameThread(), 0, 2);
 	if (bBegun && !bOff && Look != Applied) Apply(Look);
+	if (Volume && Look > 0 && !bOff && FMath::Abs(Pain - PainApplied) > 0.004f)
+	{
+		PainApplied = Pain;
+		Volume->Settings.ColorSaturation = FVector4(1, 1, 1, GLooks[Look - 1].Sat * FMath::Lerp(1.f, 0.5f, Pain));
+	}
 }
 
 void UMW19LookSubsystem::Apply(int32 Look)
 {
 	Applied = Look;
+	PainApplied = -1.f;
 	const FLook& L = GLooks[FMath::Max(Look, 1) - 1];
 	for (const FSun& S : Suns)
 		if (UDirectionalLightComponent* C = S.Light.Get())

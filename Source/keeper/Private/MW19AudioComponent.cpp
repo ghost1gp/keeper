@@ -37,6 +37,7 @@ void UMW19AudioComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		SlideLoopComponent->Stop();
 	}
+	if (DeathsDoorLoop) DeathsDoorLoop->Stop();
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -170,7 +171,7 @@ bool UMW19AudioComponent::IsLocallyControlledOwner() const
 {
 	if (const APawn* Pawn = Cast<APawn>(GetOwner()))
 	{
-		return Pawn->IsLocallyControlled();
+		return Pawn->IsLocallyControlled() && Pawn->IsPlayerControlled(); // los bots del servidor también son "locales"
 	}
 	return false;
 }
@@ -370,6 +371,40 @@ void UMW19AudioComponent::PlayBreath(const TCHAR* Prefix, int32 MaxVars, float V
 	}
 }
 
+UAudioComponent* UMW19AudioComponent::PlayHealth(const TCHAR* Name, float Volume, float Pitch)
+{
+	USoundBase* Snd = LoadSoundCached(FString::Printf(TEXT("/Game/_main/audio/health/%s.%s"), Name, Name));
+	return Snd ? UGameplayStatics::SpawnSound2D(GetWorld(), Snd, Volume, Pitch) : nullptr;
+}
+
+void UMW19AudioComponent::StopDeathsDoor(float FadeSec)
+{
+	if (DeathsDoorLoop && DeathsDoorLoop->IsPlaying()) DeathsDoorLoop->FadeOut(FadeSec, 0.f);
+	DeathsDoorLoop = nullptr;
+}
+
+void UMW19AudioComponent::PlayDamageTaken(EMW19DamageKind Kind, float Damage, bool bHead, bool bDeathsDoor)
+{
+	if (Kind == EMW19DamageKind::Fall || Kind == EMW19DamageKind::World) return; // la caída ya suena en PlayLand
+	const TCHAR* Folder = TEXT("/Game/_main/audio/health/");
+	const float K = FMath::GetMappedRangeValueClamped(FVector2f(10.f, 60.f), FVector2f(0.7f, 1.f), Damage);
+	auto Play = [&](const TCHAR* Prefix, int32 Max, float Volume)
+	{
+		if (USoundBase* S = PickRandomSound(Folder, Prefix, Max)) UGameplayStatics::PlaySound2D(GetWorld(), S, Volume * K, FMath::FRandRange(0.96f, 1.04f));
+	};
+	if (bHead) Play(TEXT("bullet_flesh_plr_head"), 8, 0.5f);
+	else Play(TEXT("blt_imp_flesh_plr"), 14, 0.42f);
+	Play(TEXT("blt_imp_flesh_lyr_plr"), 16, 0.28f);
+	PlayHealth(TEXT("blt_imp_flesh_plr_lfe"), 0.4f * K);
+	if (bDeathsDoor) Play(TEXT("deaths_door_plr_impact"), 7, 0.35f);
+}
+
+void UMW19AudioComponent::PlayOwnDeath()
+{
+	StopDeathsDoor(0.05f);
+	PlayHealth(TEXT("player_death"), 0.6f);
+}
+
 void UMW19AudioComponent::TickBreathAudio(float DeltaTime, const AMW19Character* Char, const UMW19MovementComponent* Move, bool bSprintingNow, bool bSuperNow)
 {
 	const UWorld* World = GetWorld();
@@ -443,6 +478,7 @@ void UMW19AudioComponent::TickBreathAudio(float DeltaTime, const AMW19Character*
 	const float Lost = PrevHealth - Hp;
 	if (Hp <= 0.f)
 	{
+		StopDeathsDoor(0.05f);
 		bPainBreathing = false;
 		RecoveryBreathsLeft = 0;
 	}
@@ -454,30 +490,32 @@ void UMW19AudioComponent::TickBreathAudio(float DeltaTime, const AMW19Character*
 			PlayBreath(TEXT("plr_breath_pain_init"), 9, FMath::Clamp(Lost / 40.f, 0.4f, 1.f), FMath::Lerp(1.02f, 0.94f, FMath::Clamp(Lost / 60.f, 0.f, 1.f)));
 			NextPainBreathTime = Now + 0.9f;
 		}
-		const bool bLow = (Hp / MaxHp) < LowHealthFraction;
-		if (bLow)
+		// Puertas de la muerte (healthoverlay.gsc): golpe grave y zumbido al entrar, exhalación de dolor cada 1,7 s, y al salir el alivio.
+		if (Char->IsAtDeathsDoor())
 		{
 			if (!bPainBreathing)
 			{
 				bPainBreathing = true;
-				NextPainBreathTime = FMath::Max(NextPainBreathTime, Now + 0.8f);
+				NextPainBreathTime = Now + 0.5f;
+				PlayHealth(TEXT("sys_deaths_door_initial_impact"), 0.5f);
+				PlayHealth(TEXT("sys_deaths_door_intro_impact_low"), 0.4f);
+				StopDeathsDoor(0.1f);
+				DeathsDoorLoop = PlayHealth(TEXT("deaths_door_lp_01"), 0.22f);
+				if (DeathsDoorLoop) DeathsDoorLoop->FadeIn(0.6f, 1.f);
 			}
 			if (Now >= NextPainBreathTime)
 			{
-				const float Severity = 1.f - FMath::Clamp(Hp / (MaxHp * LowHealthFraction), 0.f, 1.f);
-				const float Vol = FMath::Lerp(0.3f, 0.7f, Severity);
-				if (bBreathInhale) PlayBreath(TEXT("plr_breath_pain_ong_inh"), 10, Vol);
-				else PlayBreath(TEXT("plr_breath_pain_ong_exh"), 11, Vol * 1.1f);
-				bBreathInhale = !bBreathInhale;
-				NextPainBreathTime = Now + FMath::Lerp(1.6f, 1.0f, Severity);
+				PlayBreath(TEXT("plr_breath_pain_ong_exh"), 11, FMath::GetMappedRangeValueClamped(FVector2f(0.8f, 0.2f), FVector2f(0.35f, 0.75f), Hp / MaxHp));
+				NextPainBreathTime = Now + 1.7f;
 			}
 		}
 		else if (bPainBreathing)
 		{
-			// Salió de la zona crítica (regeneración): alivio y exhalación de recuperación.
 			bPainBreathing = false;
-			PlayBreath(TEXT("plr_breath_better"), 7, 0.6f);
+			StopDeathsDoor(0.9f);
+			PlayHealth(TEXT("deaths_door_exit_2"), 0.3f);
 		}
+		if (Hp >= MaxHp && PrevHealth < MaxHp && Now - LastPainInitTime > 1.f) PlayBreath(TEXT("plr_breath_better"), 7, 0.6f);
 	}
 	PrevHealth = Hp;
 }
@@ -493,6 +531,7 @@ void UMW19AudioComponent::TickMovementAudio(float DeltaTime)
 	if (Char->IsDead())
 	{
 		if (bSlideActive) StopSlideAudio();
+		StopDeathsDoor(0.05f);
 		bPainBreathing = false;
 		RecoveryBreathsLeft = 0;
 		SprintTimeSec = 0.f;

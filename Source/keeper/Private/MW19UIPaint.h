@@ -5,8 +5,11 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "CanvasItem.h"
+#include "Engine/Canvas.h"
 #include "Engine/Texture2D.h"
 #include "TextureResource.h"
+#include "Misc/Paths.h"
 #include "UObject/StrongObjectPtr.h"
 
 namespace MW19UI
@@ -96,6 +99,51 @@ namespace MW19UI
 			return FMath::Max(FMath::Clamp(18.f - R, 0.f, 1.f), FMath::Clamp(4.f - 2.f * FMath::Abs(R - 27.f), 0.f, 1.f));
 		}));
 		return T.Get();
+	}
+	/** Rombo lleno (marca de los enemigos). */
+	inline UTexture2D* Diamond() { static TStrongObjectPtr<UTexture2D> T(Make(48, 48, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y) { return 22.f - FMath::Abs(x - 23.5f) - FMath::Abs(y - 23.5f); })); return T.Get(); }
+	/** Textura del proyecto por ruta de paquete ("/Game/_main/ui/..."); se queda cargada. Nulo si no está. */
+	inline UTexture2D* Load(const TCHAR* Package)
+	{
+		static TMap<FString, TStrongObjectPtr<UTexture2D>> Cache;
+		if (const TStrongObjectPtr<UTexture2D>* Found = Cache.Find(Package)) return Found->Get();
+		const FString P(Package);
+		return Cache.Add(P, TStrongObjectPtr<UTexture2D>(LoadObject<UTexture2D>(nullptr, *FString::Printf(TEXT("%s.%s"), *P, *FPaths::GetCleanFilename(P)), nullptr, LOAD_NoWarn | LOAD_Quiet))).Get();
+	}
+
+	inline void Tile(UCanvas& C, UTexture2D* T, float X, float Y, float W, float H, const FLinearColor& K, ESimpleElementBlendMode Blend = SE_BLEND_Translucent)
+	{
+		if (!T || !T->GetResource() || K.A <= 0.003f) return;
+		FCanvasTileItem I(FVector2D(X, Y), T->GetResource(), FVector2D(W, H), K);
+		I.BlendMode = Blend;
+		C.DrawItem(I);
+	}
+	/** Recuadro liso. */
+	inline void Rect(UCanvas& C, float X, float Y, float W, float H, const FLinearColor& K) { Tile(C, White(), X, Y, W, H, K); }
+	/** Rectángulo con su sombra fina, como todo el HUD de MW19. */
+	inline void Bar(UCanvas& C, float X, float Y, float W, float H, const FLinearColor& K, float S)
+	{
+		const float O = FMath::Max(1.f, S);
+		Tile(C, White(), X + O, Y + O, W, H, FLinearColor(0.f, 0.f, 0.f, 0.45f * K.A));
+		Tile(C, White(), X, Y, W, H, K);
+	}
+	/** Rejilla de cuadraditos encima de un recuadro. */
+	inline void Dots(UCanvas& C, float X, float Y, float W, float H, float UIScale, float A)
+	{
+		const int32 Cell = CellPx(UIScale);
+		UTexture2D* T = Grid(Cell);
+		if (!T->GetResource() || A <= 0.003f) return;
+		FCanvasTileItem I(FVector2D(X, Y), T->GetResource(), FVector2D(W, H), FVector2D(0.f, 0.f), FVector2D(W / Cell, H / Cell), FLinearColor(0.f, 0.f, 0.f, A));
+		I.BlendMode = SE_BLEND_Translucent;
+		C.DrawItem(I);
+	}
+	/** Triángulo liso (sin suavizar). */
+	inline void Tri(UCanvas& C, const FVector2D& P0, const FVector2D& P1, const FVector2D& P2, const FLinearColor& K)
+	{
+		FCanvasTriangleItem T(P0, P1, P2, White()->GetResource());
+		T.SetColor(K);
+		T.BlendMode = SE_BLEND_Translucent;
+		C.DrawItem(T);
 	}
 	/** Tecla: recuadro blanco de puntas redondeadas con la letra en negro. */
 	inline UTexture2D* KeyCap()

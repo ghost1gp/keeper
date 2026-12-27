@@ -360,7 +360,7 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		LandingBrakeTimeRemaining -= DeltaTime;
 	}
 
-	if ((bShowSpeedDebug || CVarShowSpeed.GetValueOnGameThread() > 0) && CharacterOwner && CharacterOwner->IsLocallyControlled())
+	if ((bShowSpeedDebug || CVarShowSpeed.GetValueOnGameThread() > 0) && CharacterOwner && CharacterOwner->IsLocallyControlled() && CharacterOwner->IsPlayerControlled())
 	{
 		DrawSpeedDebug();
 	}

@@ -83,7 +83,7 @@ static FAutoConsoleCommandWithWorldAndArgs GAutoTestCommand(
 		if (!World) return;
 		for (TActorIterator<AMW19Character> It(World); It; ++It)
 		{
-			if (It->IsLocallyControlled())
+			if (It->IsLocalHuman())
 			{
 				It->QueueAutoTest(Args);
 				return;
@@ -119,7 +119,7 @@ void AMW19Character::QueueAutoTest(const TArray<FString>& Args)
 
 void AMW19Character::TickAutoTest(float DeltaTime)
 {
-	if (GPendingAutoTest.Num() > 0 && IsLocallyControlled())
+	if (GPendingAutoTest.Num() > 0 && IsLocalHuman())
 	{
 		for (const TArray<FString>& Pending : GPendingAutoTest) QueueAutoTest(Pending);
 		GPendingAutoTest.Reset();

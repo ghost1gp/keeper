@@ -23,6 +23,10 @@ public:
 	 *  Face: "Default", "Light" (títulos de menú) o "Bold". Align: 0 = X es el borde izquierdo, 0,5 = el centro, 1 = el derecho.
 	 *  Wide estira a lo ancho: la letra del HUD de MW19 es más ancha que la DIN del sistema. */
 	float DrawUIText(const FString& Text, float X, float CenterY, float CapPx, const FLinearColor& Color, float UIScale, FName Face = TEXT("Default"), float Align = 0.f, float Shadow = 0.5f, float Wide = 1.f) const;
+	/** Nombre que se muestra de un personaje, bot o maniquí. */
+	static FString NameOf(const AActor* A);
+	/** Icono del arma o equipo de una baja. */
+	static UTexture2D* KillIcon(const struct FMW19KillInfo& K);
 	static float MeasureUIText(const FString& Text, float CapPx, float UIScale, FName Face = TEXT("Default"));
 
 	// Texturas de las líneas de la retícula (importadas desde pngs/ con Scripts/import_hud_pngs.py).
@@ -87,6 +91,16 @@ private:
 	void DrawHitMarkerMW19(float CenterX, float CenterY, float UIScale, float CrossGapPx);
 	// Aviso de puntaje de MW19 al costado de la mira: "+125" y debajo las líneas (ELIMINACIÓN, DISPARO A LA CABEZA...).
 	void DrawScoreFeed(float CenterX, float CenterY, float UIScale);
+	// Daño y muerte (MW19HUDDamage.cpp).
+	void DrawPain();
+	void DrawDamageArcs(float CenterX, float CenterY, float UIScale) const;
+	void DrawDeath(float CenterX, float CenterY, float UIScale);
+	void DrawFullscreen(const TCHAR* Texture, float Alpha) const;
+	/** Tarjeta de jugador de MW19 abajo en el medio: título, nombre, emblema y tarjeta. */
+	void DrawCard(const FString& Title, const FString& Name, float CenterX, float UIScale, float Alpha) const;
+	/** Tabla de arriba a la derecha al morir: quién te pegó, cuánto daño y cuántos impactos (MWII). */
+	void DrawAttackers(const struct FMW19KillInfo& K, float UIScale, float Alpha) const;
+	float DeathCutTime = -100.f;
 	void DrawFeedText(const FString& Text, float X, float CenterY, float CapPx, float Alpha, float UIScale) const;
 	struct FFeedLine { FString Text; float Start = 0.f; };
 	TArray<FFeedLine> FeedLines;

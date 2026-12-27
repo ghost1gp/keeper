@@ -10,6 +10,7 @@
 #include "CoreMinimal.h"
 #include "Components/ActorComponent.h"
 #include "Engine/HitResult.h"
+#include "MW19Combat.h"
 #include "MW19HitMarker.h"
 #include "MW19AudioComponent.generated.h"
 
@@ -135,9 +136,6 @@ public:
 	// Segundos de sprint acumulados para llegar a fatiga total (super sprint cuenta 1,6x).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Breath", meta = (ClampMin = "1.0"))
 	float FatigueFullSec = 8.f;
-	// Vida (fracción) por debajo de la cual el operador respira con dolor.
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Audio|Breath", meta = (ClampRange = "0.0, 1.0"))
-	float LowHealthFraction = 0.35f;
 
 	// ---------------- CONFIGURACIÓN MOVIMIENTO ----------------
 	// Distancia (cm) de la traza hacia abajo desde los pies para detectar PhysicalMaterial.
@@ -168,6 +166,12 @@ public:
 	int32 PlayHitMarker(EMW19HitMarker Type);
 	// Acento 3D de baja por la cabeza (blt_imp_flesh_kill_head_accent, IW9) en el punto de impacto, con la acústica del resto.
 	void PlayKillHeadAccent(const FVector& Where);
+	/** Daño recibido por el jugador de esta máquina (2D): carne + golpe + grave, distinto en la cabeza y con poca vida. */
+	void PlayDamageTaken(EMW19DamageKind Kind, float Damage, bool bHead, bool bDeathsDoor);
+	/** Muerte del jugador de esta máquina. */
+	void PlayOwnDeath();
+	/** Sonido 2D del jugador de /Game/_main/audio/health. */
+	UAudioComponent* PlayHealth(const TCHAR* Name, float Volume, float Pitch = 1.f);
 
 	/**
 	 * Evalúa si un segmento de bala [SegmentStart, SegmentEnd] pasó cerca del oyente local
@@ -315,6 +319,9 @@ private:
 	bool bPrevSprinting = false;
 	bool bPrevSuperSprint = false;
 	bool bPainBreathing = false;
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> DeathsDoorLoop;
+	void StopDeathsDoor(float FadeSec);
 	void TickBreathAudio(float DeltaTime, const class AMW19Character* Char, const class UMW19MovementComponent* Move, bool bSprintingNow, bool bSuperNow);
 	void PlayBreath(const TCHAR* Prefix, int32 MaxVars, float Volume, float Pitch = 1.f);
 	float ReadOwnerFloat(const TCHAR* PropName, float Default) const;

@@ -1290,8 +1290,8 @@ private:
 public:
 	// Flinch: al recibir daño la mira salta (menos con FlinchResistance del arma). Solo en el jugador que controla.
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, AActor* DamageCauser) override;
-	UFUNCTION(Client, Unreliable)
-	void ClientFlinch(float Damage);
+	/** Controlado por la persona de esta máquina. IsLocallyControlled() también es verdadero para los bots en el servidor. */
+	bool IsLocalHuman() const { return Controller && Controller->IsLocalController() && Controller->IsPlayerController(); }
 	// Público para cg_testFlinch (probar el flinch sin que nadie dispare).
 	void ApplyFlinch(float Damage);
 
@@ -1307,7 +1307,28 @@ public:
 	float Health = 100.f;
 	bool IsDead() const { return bDead; }
 	// Servidor: mata al personaje (también cg_killSelf). ShotDir = hacia donde iba la bala.
-	void Die(EWeaponHitZone Zone, FName HitBone, const FVector& ShotDir, const FVector& HitPoint);
+	void Die(EWeaponHitZone Zone, FName HitBone, const FVector& ShotDir, const FVector& HitPoint, const FMW19KillInfo& Kill = FMW19KillInfo());
+	/** Con poca vida (entra bajo el 55 %, sale sobre el 80 %): respiración de dolor, venas y color apagado. */
+	bool IsAtDeathsDoor() const { return bDeathsDoor; }
+	/** Lo que se ve del dolor en pantalla (0 = sano, 1 = casi muerto), suavizado. */
+	float GetPainView() const { return PainView; }
+	const TArray<FMW19DamageMark>& GetDamageMarks() const { return DamageMarks; }
+	float LastPainTime = -100.f, LastPainAmount = 0.f;	// último daño recibido por el jugador de esta máquina
+	/** Arma o equipo con el que este personaje hace un daño de ese tipo (data asset con icono y nombre). */
+	UObject* GetDamageItem(EMW19DamageKind Kind, const AActor* Causer) const;
+	const TArray<FMW19Attacker>& GetAttackers() const { return Attackers; }
+	const FMW19DeathInfo& GetDeathInfo() const { return DeathInfo; }
+	/** Segundos desde la muerte. */
+	float GetDeathTime() const { return DeathTimer; }
+	bool IsDeathFirstPerson() const { return bDeathFirstPerson; }
+	bool CanSkipRespawn() const;
+	UFUNCTION(Server, Reliable)
+	void Server_RequestRespawn();
+	/** Daño por caída según la velocidad con que toca el piso (servidor). */
+	void ApplyFallDamage(float FallSpeed);
+	UFUNCTION(Client, Reliable)
+	void Client_DamageFeedback(float Damage, FVector_NetQuantize From, EMW19DamageKind Kind, bool bHead);
+	void OnLocalDamage(float Damage, const FVector& From, EMW19DamageKind Kind, bool bHead);
 	UFUNCTION(NetMulticast, Reliable)
 	void Multicast_Die(const FMW19DeathInfo& Info);
 	// Un cliente que simula su bala y pega en un actor replicado (otro jugador) le pide al servidor que aplique el daño.
@@ -1331,6 +1352,20 @@ public:
 	float HitMarkerDuckGain = 1.f;
 private:
 	bool bDead = false;
+	bool bDeathsDoor = false;
+	float LastDamageTime = -100.f;			// servidor
+	TArray<FMW19Attacker> Attackers;		// servidor
+	TArray<FMW19DamageMark> DamageMarks;	// jugador de esta máquina
+	float PainView = 0.f;
+	void TickHealth(float DeltaTime);
+	void UpdatePainView(float DeltaTime, float Target);
+	// Vista de muerte de MW19: ojos del que murió cayendo al piso, mirando al que lo mató.
+	bool bDeathFirstPerson = false, bDeathCamPlaced = false;
+	FVector DeathEye = FVector::ZeroVector, DeathLookAt = FVector::ZeroVector;
+	float DeathFloorZ = 0.f;
+	void StartDeathCamera(const FVector& Eye);
+	void TickDeathCamera(float DeltaTime);
+	void EndDeathFirstPerson();
 	bool bRagdolled = false;
 	float DeathTimer = 0.f;
 	float DeathAnimTime = 0.f;
