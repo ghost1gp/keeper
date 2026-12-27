@@ -1,6 +1,7 @@
 // MW19Ragdoll.cpp — ver el header.
 #include "MW19Ragdoll.h"
 #include "keeper.h"
+#include "MW19BodyAnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "PhysicsEngine/BodySetup.h"
@@ -46,6 +47,10 @@ static TAutoConsoleVariable<float> CVarRagdollMuscleDamp(TEXT("cg_ragdollMuscleD
 	TEXT("Ragdoll: fricción articular (amortiguación del drive, 1/s) al soltar el ragdoll; baja a la mitad con el tono."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarRagdollMuscleDecay(TEXT("cg_ragdollMuscleDecay"), 1.2f,
 	TEXT("Ragdoll: segundos en que el tono muscular pasa de cg_ragdollMuscleStiff a cg_ragdollMuscleStiffEnd (curva en S)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRagdollArmDecay(TEXT("cg_ragdollArmDecay"), 0.4f,
+	TEXT("Ragdoll: segundos en que los brazos pierden todo el tono (si no, un cuerpo boca abajo queda apoyado en los codos como si apuntara)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarRagdollArmSplay(TEXT("cg_ragdollArmSplay"), 110.f,
+	TEXT("Ragdoll: cm/s con que un brazo vertical debajo del pecho se abre hacia afuera y adelante (0 = el cuerpo puede quedar apoyado en los codos)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarRagdollMuscleInvert(TEXT("cg_ragdollMuscleInvert"), 0,
 	TEXT("Ragdoll (diagnóstico): 1 = invierte la convención del objetivo del drive (padre->hijo en vez de hijo respecto del padre)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarRagdollFriction(TEXT("cg_ragdollFriction"), 1.1f,
@@ -65,6 +70,7 @@ namespace
 		float Time = 0.f;
 		TArray<FQuat> Targets;      // por restricción (Mesh->Constraints), relativo hijo/padre en sus marcos
 		TArray<uint8> Grounded;     // por cuerpo (Mesh->Bodies)
+		TArray<uint8> Arm;          // por restricción: hombro, codo o muñeca
 		float NextLog = 0.1f;
 		int32 Rescued = 0;          // cuadros-cuerpo sacados del piso
 	};
@@ -95,7 +101,9 @@ namespace
 		{
 			const FTransform ET = E.GetTransform() * BT;
 			FHitResult F;
-			if (!World->LineTraceSingleByChannel(F, ET.GetLocation() + FVector(0, 0, 60.f), ET.GetLocation() - FVector(0, 0, 300.f), ECC_Visibility, Q)) continue;
+			// Solo el mapa: con el canal Visibility otro cuerpo encima contaba como piso y el rescate lo empujaba para arriba.
+			if (!World->LineTraceSingleByObjectType(F, ET.GetLocation() + FVector(0, 0, 60.f), ET.GetLocation() - FVector(0, 0, 300.f), FCollisionObjectQueryParams(ECC_WorldStatic), Q)) continue;
+			if (F.bStartPenetrating) continue; // el rayo arranca adentro de una pared: no es piso (daba -77 cm y el rescate empujaba para siempre)
 			MinGap = FMath::Min(MinGap, float(ET.GetLocation().Z - F.ImpactPoint.Z - E.Radius - FMath::Abs(ET.GetRotation().GetAxisZ().Z) * E.Length * 0.5f));
 		}
 		return MinGap;
@@ -125,9 +133,13 @@ namespace
 			const float Damp = FMath::Lerp(CVarRagdollMuscleDamp.GetValueOnGameThread(), CVarRagdollMuscleDamp.GetValueOnGameThread() * 0.5f, S);
 			if (St.Time - Dt < Decay + 0.1f)
 			{
-				for (FConstraintInstance* CI : Mesh->Constraints)
+				const float ArmA = FMath::SmoothStep(0.f, 1.f, FMath::Clamp(St.Time / FMath::Max(CVarRagdollArmDecay.GetValueOnGameThread(), 0.01f), 0.f, 1.f));
+				for (int32 c = 0; c < Mesh->Constraints.Num(); ++c)
 				{
-					if (CI) CI->SetAngularDriveParams(Stiff, Damp, 0.f);
+					FConstraintInstance* CI = Mesh->Constraints[c];
+					if (!CI) continue;
+					const bool bArm = St.Arm.IsValidIndex(c) && St.Arm[c] != 0;
+					CI->SetAngularDriveParams(bArm ? Stiff * 0.5f * (1.f - ArmA) : Stiff, bArm ? FMath::Lerp(Damp, 3.f, ArmA) : Damp, 0.f);
 				}
 			}
 
@@ -174,6 +186,39 @@ namespace
 					BI->UpdateDampingProperties();
 					St.Grounded[i] = bOn ? 1 : 0;
 				}
+			}
+
+			// Boca abajo con el brazo parado bajo el pecho: la fricción del codo aguanta el torso y el cuerpo queda como apuntando. El
+			// brazo resbala hacia afuera y adelante hasta que el pecho baja.
+			const float Splay = CVarRagdollArmSplay.GetValueOnGameThread();
+			if (Splay > 0.f && St.Time > 0.05f && St.Time < 1.8f)
+			{
+				const FVector Chest = Mesh->GetBoneLocation(TEXT("j_spine4")), Hip = Mesh->GetBoneLocation(TEXT("j_mainroot"));
+				const FVector Up2 = (Chest - Hip).GetSafeNormal2D();
+				for (const TCHAR* Side : { TEXT("_le"), TEXT("_ri") })
+				{
+					FBodyInstance* El = Mesh->GetBodyInstance(FName(*(FString(TEXT("j_elbow")) + Side)));
+					if (!El || !El->IsValidBodyInstance() || Up2.IsNearlyZero()) continue;
+					const FVector Sh = Mesh->GetBoneLocation(FName(*(FString(TEXT("j_shoulder")) + Side))), Eb = Mesh->GetBoneLocation(FName(*(FString(TEXT("j_elbow")) + Side)));
+					const int32 Idx = Mesh->Bodies.Find(El);
+					const float Steep = -(Eb - Sh).GetSafeNormal().Z;
+					if (Steep < 0.4f || !St.Grounded.IsValidIndex(Idx) || St.Grounded[Idx] == 0) continue;
+					FVector Lat = (Sh - Chest) - Up2 * FVector::DotProduct(Sh - Chest, Up2);
+					Lat = (Lat.GetSafeNormal2D() * 0.85f + Up2 * 0.5f).GetSafeNormal2D();
+					if (Lat.IsNearlyZero()) continue;
+					const float Want = Splay * FMath::Clamp((Steep - 0.4f) / 0.25f, 0.f, 1.f);
+					FVector V = El->GetUnrealWorldVelocity();
+					const float Has = FVector::DotProduct(V, Lat);
+					if (Has < Want) El->SetLinearVelocity(V + Lat * (Want - Has), false);
+				}
+			}
+
+			// Ya asentado: se duerme (si no, una mano o un tobillo apoyado seguía temblando 10-25 cm/s). Un tiro lo despierta.
+			if (St.Time > 3.f && NumGround >= 6)
+			{
+				float VMax = 0.f;
+				for (const FBodyInstance* BI : Mesh->Bodies) if (BI && BI->IsValidBodyInstance()) VMax = FMath::Max(VMax, (float)BI->GetUnrealWorldVelocity().Size());
+				if (VMax < 35.f) { Mesh->PutAllRigidBodiesToSleep(); GRagdollStates.RemoveAtSwap(s); continue; }
 			}
 
 			// cg_ragdollLog: error medio de las articulaciones contra la pose objetivo (si crece, la convención está al revés).
@@ -234,12 +279,15 @@ namespace
 		FRagdollWeightState St;
 		St.Mesh = Mesh;
 		St.Targets.SetNum(Mesh->Constraints.Num());
+		St.Arm.SetNumZeroed(Mesh->Constraints.Num());
 		const float Stiff = CVarRagdollMuscleStiff.GetValueOnGameThread(), Damp = CVarRagdollMuscleDamp.GetValueOnGameThread();
 		int32 Driven = 0;
 		for (int32 c = 0; c < Mesh->Constraints.Num(); ++c)
 		{
 			FConstraintInstance* CI = Mesh->Constraints[c];
 			if (!CI) continue;
+			const FString Bone = CI->ConstraintBone1.ToString();
+			St.Arm[c] = Bone.Contains(TEXT("shoulder")) || Bone.Contains(TEXT("elbow")) || Bone.Contains(TEXT("wrist"));
 			bool bOk = false;
 			St.Targets[c] = RelativeJoint(Mesh, CI, bOk);
 			if (!bOk) continue;
@@ -306,8 +354,159 @@ void FMW19RagdollTracker::Sample(const USkeletalMeshComponent* Mesh, float Delta
 	bValid = true;
 }
 
+static TAutoConsoleVariable<float> CVarDeathProneTime(TEXT("cg_deathProneTime"), 0.7f,
+	TEXT("Muerte cuerpo a tierra: segundos del clip antes del ragdoll (los clips duran 2,2-2,9 s y es el clip el que saca los brazos de abajo del pecho)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarDeathCarry(TEXT("cg_deathCarry"), 1,
+	TEXT("1 = al morir el cuerpo sigue con su velocidad (cae si estaba en el aire, patina si corría o hacía slide); 0 = se frena en seco."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarDeathFriction(TEXT("cg_deathFriction"), 750.f,
+	TEXT("Muerte en el piso: frenado (cm/s²) de la velocidad que traía el cuerpo mientras corre el clip."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarCorpseImpulse(TEXT("cg_corpseImpulse"), 190.f,
+	TEXT("Tiro a un cuerpo en ragdoll: cambio de velocidad (cm/s) del hueso impactado. 0 = no reacciona."), ECVF_Default);
+
+void FMW19DeathMotion::Begin(const AActor* Owner, const USkeletalMeshComponent* Mesh, const FMW19DeathInfo& Info, float ClipLength, const FVector& ClipVelocity, float InGravityZ)
+{
+	*this = FMW19DeathMotion();
+	GravityZ = InGravityZ;
+	const UWorld* World = Owner ? Owner->GetWorld() : nullptr;
+	if (!World || !Mesh) return;
+	const bool bCarry = CVarDeathCarry.GetValueOnGameThread() != 0;
+	const FVector V = Info.Velocity;
+	bAir = Info.bInAir && bCarry;
+	const float Full = MW19Ragdoll::GetDeathAnimTime(ClipLength);
+	if (Info.Context == EMW19DeathContext::Mantle)
+	{
+		// Colgado del borde: ningún clip sirve, se suelta casi enseguida y cae para atrás.
+		Velocity = bCarry ? -Owner->GetActorForwardVector() * 70.f : FVector::ZeroVector;
+		bAir = bCarry;
+		AnimTime = FMath::Min(Full, 0.1f);
+	}
+	else if (bAir)
+	{
+		Velocity = V;
+		// El ragdoll arranca un poco antes de tocar el piso: el golpe lo hace la física, no el clip.
+		float TGround = 0.6f;
+		FHitResult Floor;
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DeathFloor), false, Owner);
+		const FVector Hip = Mesh->GetBoneLocation(TEXT("j_mainroot"));
+		if (World->LineTraceSingleByObjectType(Floor, Hip, Hip - FVector(0, 0, 2000.f), FCollisionObjectQueryParams(ECC_WorldStatic), Q))
+		{
+			const float H = FMath::Max(float(Hip.Z - Floor.ImpactPoint.Z) - 60.f, 0.f), G = FMath::Max(-GravityZ, 1.f);
+			TGround = (V.Z + FMath::Sqrt(V.Z * V.Z + 2.f * G * H)) / G;
+		}
+		AnimTime = FMath::Min(Full, FMath::Clamp(TGround - 0.08f, 0.1f, 0.45f));
+	}
+	else
+	{
+		// En el piso el clip ya avanza (tag_origin): el actor sigue solo con lo que le falta.
+		if (bCarry)
+		{
+			const FVector H(V.X, V.Y, 0.f);
+			const FVector Dir = H.GetSafeNormal();
+			Velocity = Dir * FMath::Max(H.Size() - FMath::Max(FVector::DotProduct(ClipVelocity, Dir), 0.), 0.);
+		}
+		AnimTime = Info.Context == EMW19DeathContext::Slide ? FMath::Min(Full, 0.22f)
+			: Info.Stance == EMW19TPStance::Prone ? FMath::Min(ClipLength * 0.7f, CVarDeathProneTime.GetValueOnGameThread()) : Info.Stance == EMW19TPStance::Crouch ? FMath::Min(Full, 0.5f) : Full;
+	}
+	StartHipZ = Mesh->GetBoneLocation(TEXT("j_mainroot")).Z;
+}
+
+bool FMW19DeathMotion::Tick(AActor* Owner, const USkeletalMeshComponent* Mesh, float Dt)
+{
+	UWorld* World = Owner ? Owner->GetWorld() : nullptr;
+	if (!World || !Mesh) return true;
+	Time += Dt;
+	const FVector Hip = Mesh->GetBoneLocation(TEXT("j_mainroot"));
+	if (CVarDeathCarry.GetValueOnGameThread() != 0)
+	{
+		// Murió con una parte del otro lado de una pared (tirado con las piernas en el muro): el ragdoll quedaba trabado ahí, temblando.
+		// Mientras corre el clip el cuerpo entero sale hacia este lado, y recién después se suelta.
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DeathEmbed), false, Owner);
+		const FVector From = Mesh->GetBoneLocation(TEXT("j_spine4")) + FVector(0, 0, 8.f);
+		FVector Out = FVector::ZeroVector;
+		float Depth = 0.f;
+		for (const TCHAR* Bone : { TEXT("j_mainroot"), TEXT("j_hip_le"), TEXT("j_hip_ri"), TEXT("j_knee_le"), TEXT("j_knee_ri"), TEXT("j_ankle_le"), TEXT("j_ankle_ri"), TEXT("j_head") })
+		{
+			const FVector At = Mesh->GetBoneLocation(Bone) + FVector(0, 0, 8.f);
+			FHitResult W;
+			if (!World->LineTraceSingleByObjectType(W, From, At, FCollisionObjectQueryParams(ECC_WorldStatic), Q) || W.bStartPenetrating || FMath::Abs(W.ImpactNormal.Z) > 0.5f) continue;
+			const FVector N = FVector(W.ImpactNormal.X, W.ImpactNormal.Y, 0.f).GetSafeNormal();
+			const float D = float(FVector::DotProduct(W.ImpactPoint - At, N)) + 12.f;
+			if (D > Depth) { Depth = D; Out = N; }
+		}
+		if (Depth > 0.f && Time < AnimTime + 0.6f)
+		{
+			FHitResult Block;
+			const FVector Step = Out * FMath::Min(Depth, 260.f * Dt);
+			if (!World->LineTraceSingleByObjectType(Block, From, From + Out * 40.f, FCollisionObjectQueryParams(ECC_WorldStatic), Q))
+			{
+				Owner->AddActorWorldOffset(Step);
+				Velocity -= Out * FMath::Min(float(FVector::DotProduct(Velocity, Out)), 0.f);
+				if (bAir) Velocity.Z += GravityZ * Dt;
+				Owner->AddActorWorldOffset(Velocity * Dt);
+				bPrev = false;
+				Embed = FMath::Max(Embed, Depth);
+				return false;
+			}
+		}
+	}
+	if (Time >= AnimTime) { Reason = Embed > 0.f ? TEXT("fin del clip, sacado de una pared") : TEXT("fin del clip"); return true; }
+	if (CVarDeathCarry.GetValueOnGameThread() != 0)
+	{
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DeathMotion), false, Owner);
+		const FCollisionObjectQueryParams Static(ECC_WorldStatic); // solo el mapa: otros cuerpos o maniquíes no cuentan
+		FHitResult H;
+		// Pared: el clip (o la inercia) lleva la cadera o el pecho a través de algo.
+		if (bPrev && !PrevHip.Equals(Hip, 0.5f) && World->SweepSingleByObjectType(H, PrevHip, Hip + (Hip - PrevHip) + Velocity * Dt, FQuat::Identity, FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionShape::MakeSphere(12.f), Q) && H.ImpactNormal.Z < 0.6f)
+		{
+			Reason = TEXT("pared");
+			return true;
+		}
+		const FVector Chest = Mesh->GetBoneLocation(TEXT("j_spine4")), Head = Mesh->GetBoneLocation(TEXT("j_head"));
+		if (World->LineTraceSingleByObjectType(H, Hip, Chest, Static, Q) || World->LineTraceSingleByObjectType(H, Chest, Head, Static, Q))
+		{
+			Reason = TEXT("torso contra algo");
+			return true;
+		}
+		if (!bAir)
+		{
+			// Sin piso debajo (borde) o con el piso subiendo (escalera, pendiente): sigue la física.
+			const bool bFloor = World->LineTraceSingleByObjectType(H, Hip + FVector(0, 0, 10.f), Hip - FVector(0, 0, 400.f), Static, Q);
+			if (!bFloor || H.ImpactPoint.Z < Mesh->GetComponentLocation().Z - 35.f) { Reason = TEXT("sin piso"); return true; }
+		}
+	}
+	PrevHip = Hip;
+	bPrev = true;
+	if (bAir) Velocity.Z += GravityZ * Dt;
+	else if (!Velocity.IsNearlyZero())
+	{
+		const float S = Velocity.Size();
+		Velocity *= FMath::Max(S - CVarDeathFriction.GetValueOnGameThread() * Dt, 0.f) / S;
+	}
+	if (!Velocity.IsNearlyZero())
+	{
+		Owner->AddActorWorldOffset(Velocity * Dt);
+		PrevHip += Velocity * Dt;
+	}
+	return false;
+}
+
 namespace MW19Ragdoll
 {
+	bool HitCorpse(const FHitResult& Hit, const FVector& Dir)
+	{
+		USkeletalMeshComponent* Mesh = Cast<USkeletalMeshComponent>(Hit.GetComponent());
+		if (!Mesh || !Mesh->IsSimulatingPhysics()) return false;
+		const float Kick = CVarCorpseImpulse.GetValueOnGameThread();
+		FBodyInstance* BI = Hit.BoneName.IsNone() ? nullptr : Mesh->GetBodyInstance(Hit.BoneName);
+		if (!BI || Kick <= 0.f) return true;
+		// En el punto del impacto (gira el miembro); un poco para arriba, si no la fricción del piso se lo come.
+		const FVector D = (Dir.GetSafeNormal() + FVector(0, 0, 0.25f)).GetSafeNormal();
+		BI->AddImpulseAtPosition(D * Kick * BI->GetBodyMass(), Hit.ImpactPoint);
+		if (FBodyInstance* Core = Mesh->GetBodyInstance(TEXT("j_spine4"))) if (Core != BI) Core->AddImpulse(D * Kick * 0.2f, true);
+		UE_LOG(LogKeeper, Display, TEXT("[RAGDOLL] tiro al cuerpo de %s en %s"), *GetNameSafe(Mesh->GetOwner()), *Hit.BoneName.ToString());
+		return true;
+	}
+
 	void LogSettle(const USkeletalMeshComponent* Mesh, float Time, const TCHAR* Who)
 	{
 		UWorld* World = Mesh ? Mesh->GetWorld() : nullptr;
@@ -317,7 +516,7 @@ namespace MW19Ragdoll
 		FHitResult Floor;
 		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19RagdollFloor), false, Mesh->GetOwner());
 		Q.AddIgnoredComponent(Mesh);
-		if (!World->LineTraceSingleByChannel(Floor, Hip + FVector(0, 0, 50.f), Hip - FVector(0, 0, 500.f), ECC_Visibility, Q)) return;
+		if (!World->LineTraceSingleByObjectType(Floor, Hip + FVector(0, 0, 50.f), Hip - FVector(0, 0, 500.f), FCollisionObjectQueryParams(ECC_WorldStatic), Q)) return;
 		const float FZ = Floor.ImpactPoint.Z;
 		float MaxV = 0.f, MinGap = TNumericLimits<float>::Max();
 		FName MinGapBone;
@@ -335,7 +534,7 @@ namespace MW19Ragdoll
 				// Piso bajo la propia cápsula (un cordón o desnivel bajo la pierna no es una penetración).
 				float LocalFZ = FZ;
 				FHitResult LF;
-				if (World->LineTraceSingleByChannel(LF, ET.GetLocation() + FVector(0, 0, 60.f), ET.GetLocation() - FVector(0, 0, 300.f), ECC_Visibility, Q)) LocalFZ = LF.ImpactPoint.Z;
+				if (World->LineTraceSingleByObjectType(LF, ET.GetLocation() + FVector(0, 0, 60.f), ET.GetLocation() - FVector(0, 0, 300.f), FCollisionObjectQueryParams(ECC_WorldStatic), Q) && !LF.bStartPenetrating) LocalFZ = LF.ImpactPoint.Z;
 				const float G = float(ET.GetLocation().Z - LocalFZ - E.Radius - FMath::Abs(ET.GetRotation().GetAxisZ().Z) * E.Length * 0.5f);
 				if (G < MinGap) { MinGap = G; MinGapBone = Setup->BoneName; }
 			}
@@ -358,14 +557,15 @@ namespace MW19Ragdoll
 			FrontZ, RefBackX, MaxV);
 	}
 
-	void Start(USkeletalMeshComponent* Mesh, const FMW19RagdollTracker* Tracker, const FVector& ShotDir, const FVector& HitPoint, FName HitBone)
+	void Start(USkeletalMeshComponent* Mesh, const FMW19RagdollTracker* Tracker, const FVector& ShotDir, const FVector& HitPoint, FName HitBone, const FVector& BaseVelocity)
 	{
 		if (!Mesh) return;
 		Mesh->SetCollisionObjectType(ECC_PhysicsBody);
 		Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 		Mesh->SetCollisionResponseToChannel(ECC_WorldStatic, ECR_Block);
 		Mesh->SetCollisionResponseToChannel(ECC_WorldDynamic, ECR_Block);
-		Mesh->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Block);
+		// Los cuerpos no chocan entre sí: morir encima de otro cadáver los encimaba y el solver los despedía por el aire.
+		Mesh->SetCollisionResponseToChannel(ECC_PhysicsBody, ECR_Ignore);
 		Mesh->SetCollisionResponseToChannel(ECC_Pawn, ECR_Ignore);
 		Mesh->SetCollisionResponseToChannel(ECC_Camera, ECR_Ignore);
 		Mesh->SetAllBodiesSimulatePhysics(true);
@@ -400,7 +600,8 @@ namespace MW19Ragdoll
 				const UBodySetup* BS = BI ? BI->GetBodySetup() : nullptr;
 				const int32 I = BS ? Tracker->Bones.IndexOfByKey(BS->BoneName) : INDEX_NONE;
 				if (I == INDEX_NONE) continue;
-				const FVector V = Tracker->Velocity[I].GetClampedToMaxSize(600.f) * Inherit;
+				// El tope es sobre el movimiento del clip: la velocidad propia del cuerpo (caída, slide) pasa entera.
+				const FVector V = BaseVelocity + (Tracker->Velocity[I] - BaseVelocity).GetClampedToMaxSize(600.f) * Inherit;
 				BI->SetLinearVelocity(V, false);
 				if (V.Size() > MaxInherited) { MaxInherited = V.Size(); MaxBone = BS->BoneName; }
 				++Inherited;

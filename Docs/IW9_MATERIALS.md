@@ -1,0 +1,57 @@
+# Materiales IW9 del plugin IWToUE (2026-12-27)
+
+Referencias: 9 capturas de Ghost (maniquíes, M4, Kastov, MP5) y los videos de MW. Respaldo previo: `Saved/Backup_materials_1227`.
+
+## Formato
+- `unk_semantic_0x0`: color; alpha = metal (`_s`). En el cargador de la AR15 el alpha no es metal: `Default Spec` queda en 1 (metal apagado).
+- `unk_semantic_0x4` (IW8: `0x9`): NOG. R = gloss, G y A = normal hemi-octaédrica, B = oclusión.
+- `0xC` (IW8: `0x1B`): opacidad. `0x8`: emisivo. `0x32` / `_cm`: máscara de camuflaje. `0x3D` / `_dm`: máscara de detalle.
+
+## Errores corregidos
+1. **Normales** (`Shaders/NOGConvert.usf`). Usaba (G, A) directo: quedaban giradas 45° y exageradas √2. Lo correcto es
+   `((G+A)/2, (G−A)/2)`. Prueba: en 6 texturas es el único par casi sin rotacional (0,37–0,71 contra 0,77–0,87), y la divergencia
+   coincide con la oclusión (+0,53 a +0,78). Este era el error que más se notaba.
+2. **Gloss.** `1 − g` → `α = √(2/(1+2^(12g)))`, rugosidad = √α. El 12 es una calibración a ojo contra las capturas, no un dato de IW. La
+   k = 18 de la charla de CoD:WWII deja la AR15 y la Kastov como charol.
+3. **Ventana del cargador AR15.** Dos causas: `IW9_Glass` tenía opacidad = Fresnel con base blanca (siempre 1), y detrás del vidrio hay una
+   pared que mira hacia adentro y que el master de doble cara dibujaba del revés. `IW9_Glass` se rehízo (capa ahumada, reflejo entero,
+   remaches opacos) y el cargador es de una cara. `IW8_Glass` usa el mismo grafo.
+4. **Culata AR15**: tenía el material del mapa (`M_IW_Opaque`) con `_cm` como gloss → `IW9_Base`.
+5. **Receiver Kastov**: `Default Spec` 1 apagaba el metal → 0.
+6. **SkyLight** (`proto` y `mp_br_tut`): hemisferio inferior negro → color del piso. Sin reflejos de Lumen, el metal reflejaba negro.
+
+## Parámetros nuevos
+- `Roughness Scale` (IW9_Base / IW9_Cloth, 1). MP5: 0,8 en el acero (upper, sight, mag, suppressor), porque en MW19 es más pulida.
+- `Glass Tint`, `Glass Opacity`, `Glass Edge Opacity`, `Glass Roughness`, `Glass Specular`, `Glass Dirt` (vidrios).
+
+## Herramientas (`Scripts/materials`)
+- `studio.ps1 -Tag x [-Only AR15,white]`: fotos con luz fija en `Saved/MatStudio/x`. Tarda ~1 min.
+- `iw9_masters.py`, `iw9_instances.py`: commandlet, en ese orden. `skylight_ground.py`: necesita el editor completo.
+- `cg_matWpo <material>`: conecta World Position Offset (Python 5.5 no lo expone).
+
+## Gotchas
+- La primera corrida después de tocar un master sale con materiales a medio compilar (brazos sin normales): descartarla.
+- `delete_all_material_expressions` no borra todo de una pasada: repetir.
+- `r.ReflectionMethod=0` (cambio de Ghost, antes 1): los metales solo reflejan el cielo y el color del piso.
+- Un reimportado con IWToUE puede volver a poner `Default Spec` y texturas: correr `iw9_instances.py`.
+
+## Ronda 2: cuello de los maniquíes y balas del cargador
+Script: `Scripts/materials/iw9_polish.py` (commandlet). Respaldo previo: `Saved/Backup_mat2_1227`. Comparación: `Saved/Informe_1227/materiales.jpg`.
+
+1. **Tela y plástico oscuros lavados** (`IW9_Base`, `IW9_Cloth`). La relación blanco / tela oscura es 18× en MW y era 7,6× acá: UE le suma a
+   lo negro y rugoso un especular parejo. `Rough Specular` (0,3) dice cuánto queda con gloss bajo, y la oclusión también tapa el reflejo.
+2. **Cuello**. Comparte material con la cara brillante, por eso salía como goma lustrada. `Dark Area Roughness` (0 = apagado) vuelve mate solo
+   lo oscuro de un material mixto y `Dark Area Tint` lo oscurece. En los dos maniquíes: 0,85 y 0,5.
+3. **Balas de la AR15**. `MI_Ammo_556n`: `Default Spec` 0,18 (menos metal, el difuso rellena lo oscuro), `Roughness Scale` 1,15 y textura
+   desaturada `T_Ammo_556n_win_c`. Vidrio: `Glass Tint` 0,012 / 0,010 / 0,008, `Glass Opacity` 0,34, `Glass Edge Opacity` 0,6,
+   `Glass Roughness` 1,8.
+
+| Medido en las fotos | antes | ahora | MW |
+|---|---|---|---|
+| Brillo de la bala (RGB) | 208 187 90 | 183 175 143 | 182 173 129 |
+| Saturación del brillo | 57 % | 22 % | 29 % |
+| Claro / oscuro entre balas | ~100× | 9× | 3,2× |
+| Luminancia del cuello (lineal) | 0,10 | 0,044 | 0,008 a 0,086 (rojo), 0,025 (blanco) |
+
+El hueco entre balas sigue más oscuro que en MW: en su captura hay una mesa clara que rebota luz y en el estudio el fondo es negro.
+El velo del vidrio se ajusta con el sol del juego, no en el estudio: las luces de área no iluminan lo traslúcido.

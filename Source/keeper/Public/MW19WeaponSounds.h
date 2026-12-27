@@ -103,9 +103,9 @@ struct FMW19WeaponFireSounds
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mezcla", meta = (ClampMin = "0"))
 	float ShotVolume = 1.f;
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mezcla", meta = (ClampMin = "0"))
-	float LFEVolume = 1.6f;
+	float LFEVolume = 2.26f; // 1,6 + 3 dB (2026-12-10)
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mezcla", meta = (ClampMin = "0"))
-	float MechVolume = 0.32f;
+	float MechVolume = 0.18f; // 0,32 - 5 dB (2026-12-10)
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mezcla", meta = (ClampMin = "0"))
 	float FirstShotVolume = 0.5f;
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Mezcla", meta = (ClampMin = "0"))

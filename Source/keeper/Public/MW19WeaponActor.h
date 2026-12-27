@@ -71,6 +71,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Weapon")
 	void InitializeWeapon(UWeaponReceiverDataAsset* InReceiverData);
 
+	// Piezas de la armería: reemplazan por slot a las de fábrica. Hay que darlas antes de InitializeWeapon / InitializeWorldModel.
+	void SetPartOverrides(const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts) { PartOverrides = Parts; }
+	const TArray<TObjectPtr<UWeaponPartDataAsset>>& GetPartOverrides() const { return PartOverrides; }
+
 	// Equipa (o reemplaza) una pieza en su slot. Recalcula stats automáticamente.
 	UFUNCTION(BlueprintCallable, Category = "Weapon")
 	void EquipPart(UWeaponPartDataAsset* PartData);
@@ -136,6 +140,7 @@ public:
 	UPROPERTY(Transient)
 	TArray<TObjectPtr<class UStaticMeshComponent>> RoundComps;
 	TArray<int32> RoundSlot;          // por cartucho: posición en su cargador (1 = arriba); negativo = cargador nuevo
+	float RoundsDepthScale = 1.f; // ViewmodelDepthScale ya aplicada a los cartuchos
 	TWeakObjectPtr<USkeletalMeshComponent> RoundsMag;
 	int32 LastVisRounds1 = -1, LastVisRounds2 = -1;
 
@@ -202,6 +207,9 @@ public:
 protected:
 	UPROPERTY()
 	TObjectPtr<UWeaponReceiverDataAsset> ReceiverData;
+
+	UPROPERTY()
+	TArray<TObjectPtr<UWeaponPartDataAsset>> PartOverrides;
 
 	UPROPERTY()
 	TMap<EWeaponPartSlot, TObjectPtr<UWeaponPartDataAsset>> CurrentParts;

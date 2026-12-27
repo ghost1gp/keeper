@@ -96,6 +96,15 @@ enum class EMW19DeathZone : uint8
 	ArmRight
 };
 
+// Qué estaba haciendo el cuerpo además de la postura: cambia cuánto clip se ve y con qué inercia cae.
+UENUM()
+enum class EMW19DeathContext : uint8
+{
+	Normal,
+	Slide,
+	Mantle
+};
+
 // Lo que hace falta para la muerte de un cuerpo (se replica con el multicast de la muerte del personaje).
 USTRUCT()
 struct FMW19DeathInfo
@@ -104,6 +113,7 @@ struct FMW19DeathInfo
 
 	UPROPERTY() EMW19TPStance Stance = EMW19TPStance::Stand;
 	UPROPERTY() bool bInAir = false;
+	UPROPERTY() EMW19DeathContext Context = EMW19DeathContext::Normal;
 	UPROPERTY() EMW19DeathZone Zone = EMW19DeathZone::Torso;
 	// Dirección en la que viajaba la bala (mundo) y punto / hueso del impacto.
 	UPROPERTY() FVector_NetQuantizeNormal ShotDir = FVector::BackwardVector;
@@ -165,6 +175,8 @@ public:
 	FString PlayDeath(const FMW19DeathInfo& Info);
 	void StopDeath();
 	bool IsPlayingDeath() const { return Death.Clip != nullptr; }
+	// Velocidad (mundo) con la que el clip de muerte arranca avanzando en tag_origin (promedio de los primeros 0,2 s).
+	FVector GetDeathClipVelocity() const;
 	float GetDeathClipLength() const { return Death.Clip ? Death.Clip->GetLength() : 0.f; }
 
 	// Para el dummy: sin personaje, solo idle.
@@ -228,7 +240,7 @@ private:
 	void ApplyFPArch();
 	FTransform GetComponentTransformCS(int32 Bone) const;
 	void AimBone(int32 Bone, int32 Child, const FVector& DirCS);
-	const FMW19BakedClip* PickDeathClip(const FMW19DeathInfo& Info, int32 HitNumpad, int32 RunNumpad);
+	const FMW19BakedClip* PickDeathClip(const FMW19DeathInfo& Info, int32 HitNumpad, int32 RunNumpad, int32 Side);
 
 	// Juego de locomoción de una postura: idle + hasta 3 andares x 8 direcciones (numpad de IW).
 	struct FStanceSet

@@ -1,13 +1,24 @@
 // MW19Tracer.cpp
 #include "MW19Tracer.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "HAL/IConsoleManager.h"
+#include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInterface.h"
 #include "UObject/ConstructorHelpers.h"
+
+// Medido en MW19 (video 2026-12-26 22-41-39, M4 contra el cielo, 52,5-54 s): el punto de cada bala mide ~8 px al nacer,
+// ~6 px a los 0,25 s, ~4 px a los 0,5 s y ~2 px desde 1 s (1080p), y se apaga hacia 1,4 s.
+static TAutoConsoleVariable<float> CVarTracerPx(TEXT("cg_tracerPx"), 8.f, TEXT("Diámetro en pantalla de la trazadora al nacer (px de una pantalla de 1080 de alto)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerPxMin(TEXT("cg_tracerPxMin"), 1.8f, TEXT("Diámetro mínimo en pantalla de la trazadora lejos (px a 1080p)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerPxTau(TEXT("cg_tracerPxTau"), 0.7f, TEXT("Constante de tiempo (s) con que se achica la trazadora."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerLife(TEXT("cg_tracerLife"), 1.4f, TEXT("Segundos que se ve la trazadora si no choca antes."), ECVF_Default);
 
 AMW19Tracer::AMW19Tracer()
 {
 	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.TickGroup = TG_PostUpdateWork; // con la cámara de este cuadro ya puesta: el tamaño depende de ella
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
 	RootComponent = Mesh;
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -19,7 +30,7 @@ AMW19Tracer::AMW19Tracer()
 	static ConstructorHelpers::FObjectFinder<UMaterialInterface> Mat(TEXT("/Game/_main/fx/M_Tracer.M_Tracer"));
 	if (Cyl.Succeeded()) Mesh->SetStaticMesh(Cyl.Object);
 	if (Mat.Succeeded()) Mesh->SetMaterial(0, Mat.Object);
-	InitialLifeSpan = 2.f;
+	InitialLifeSpan = 3.f;
 }
 
 void AMW19Tracer::Launch(const FVector& Start, const FVector& End, float Speed, float LengthCm)
@@ -31,15 +42,16 @@ void AMW19Tracer::Launch(const FVector& Start, const FVector& End, float Speed, 
 	SpeedCm = FMath::Max(Speed, 1000.f);
 	Length = FMath::Max(LengthCm, 1.f);
 	Traveled = 0.f;
+	Age = 0.f;
 	UpdateSegment();
-	UE_LOG(LogTemp, Verbose, TEXT("[TRACERDBG] mesh=%s mat=%s visible=%d hidden=%d loc=%s scale=%s"), Mesh->GetStaticMesh() ? *Mesh->GetStaticMesh()->GetName() : TEXT("NULL"), Mesh->GetMaterial(0) ? *Mesh->GetMaterial(0)->GetName() : TEXT("NULL"), (int32)Mesh->IsVisible(), (int32)IsHidden(), *GetActorLocation().ToCompactString(), *GetActorScale3D().ToCompactString());
 }
 
 void AMW19Tracer::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	Traveled += SpeedCm * DeltaSeconds;
-	if (Traveled - Length >= Total)
+	Age += DeltaSeconds;
+	if (Traveled >= Total || Age >= CVarTracerLife.GetValueOnGameThread())
 	{
 		Destroy();
 		return;
@@ -54,6 +66,15 @@ void AMW19Tracer::UpdateSegment()
 	const float Tail = FMath::Clamp(Traveled, 0.f, Head);
 	const float Len = FMath::Max(Head - Tail, 0.5f);
 	const FVector Mid = From + Dir * ((Head + Tail) * 0.5f);
+	// Grosor en píxeles de pantalla, no en cm: se mide en la cola (el extremo más cercano al ojo).
+	float Diameter = 6.f;
+	if (const APlayerCameraManager* Cam = UGameplayStatics::GetPlayerCameraManager(this, 0))
+	{
+		const float Dist = FMath::Max(FVector::Dist(Cam->GetCameraLocation(), From + Dir * Tail), 10.f);
+		const float Px = FMath::Max(CVarTracerPx.GetValueOnGameThread() * FMath::Exp(-Age / FMath::Max(CVarTracerPxTau.GetValueOnGameThread(), 0.01f)), CVarTracerPxMin.GetValueOnGameThread());
+		// FOV horizontal de 16:9: 1920 px de ancho a 1080p.
+		Diameter = Px * 2.f * Dist * FMath::Tan(FMath::DegreesToRadians(Cam->GetFOVAngle() * 0.5f)) / 1920.f;
+	}
 	SetActorLocationAndRotation(Mid, FRotationMatrix::MakeFromZ(Dir).ToQuat());
-	SetActorScale3D(FVector(Thickness, Thickness, Len / 100.f)); // cilindro de 100 cm de diámetro base
+	SetActorScale3D(FVector(Diameter / 100.f, Diameter / 100.f, Len / 100.f)); // cilindro de 100 cm de diámetro base
 }

@@ -1,6 +1,8 @@
 param([string]$Weapon = "m4", [string]$Tag = "a", [string]$Extra = "")
 # Sway caminando en ADS en las 8 direcciones con [POSELOG] por cuadro (cg_testCamLog 1): poste (corrimiento medio y
 # oscilación p10-p90), desfase alza-poste (rear2 - poste) y período dominante del paso en x e y. Se compara con
+# OJO (2026-12-27): en la AR15/MP5 `rear2` es un punto sintetico a ~7 cm del ojo (el aro real esta a 14,6): exagera el desfase x2.
+# Para esas armas medir sobre la imagen: Scripts/video/shot_match/swp.ps1 + swr.py.
 # sway8_video.txt (M4-Kastov-ADS-Sway-8dir.mp4, medido con [Sway]::Run y sway8.awk). px a 1080p.
 $Root = (Resolve-Path "$PSScriptRoot\..\..").Path
 $dirs = [ordered]@{ adelante = "walk_forward"; atras = "walk_back"; derecha = "walk_right"; izquierda = "walk_left"; adel_der = "walk_forward+walk_right";

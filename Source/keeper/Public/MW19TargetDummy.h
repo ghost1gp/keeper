@@ -41,6 +41,27 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Dummy")
 	float ResetDelay = 3.f;
 
+	// Pose fija de este maniquí (campo de tiro y pruebas). -1 en la postura = la manda la consola (cg_dummyStance / Move / Air).
+	// 0 de pie, 1 agachado, 2 cuerpo a tierra.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Dummy")
+	int32 PoseStance = -1;
+	// Velocidad (cm/s) y dirección (grados respecto de donde mira) con que anima el andar; al morir cae con esa inercia.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Dummy")
+	float PoseSpeed = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Dummy")
+	float PoseYaw = 0.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Dummy")
+	bool bPoseAir = false;
+	// 0 normal, 1 slide, 2 mantle (solo cambia cómo cae).
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Dummy")
+	int32 PoseContext = 0;
+	// Textos de daño en pantalla y en el mundo.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Dummy")
+	bool bShowDamageText = true;
+
+	// Lo mata como si le pegaran en ese hueso desde ese ángulo (0 = de frente, 90 = de su derecha).
+	void KillFrom(FName Bone, float FromYawDeg);
+
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
 	// Ragdoll al morir (0 = se oculta entero). También por consola: cg_dummyRagdoll.
@@ -66,6 +87,9 @@ private:
 	// Muerte animada antes del ragdoll.
 	FMW19DeathInfo PendingDeath;
 	FMW19RagdollTracker Tracker;
+	FMW19DeathMotion Motion;
+	FTransform HomeTransform;
+	void GetPose(int32& Stance, FVector& LocalVelocity, bool& bAir) const;
 	float DeathTimer = 0.f;
 	float DeathAnimTime = 0.f;
 	bool bDeathAnim = false;

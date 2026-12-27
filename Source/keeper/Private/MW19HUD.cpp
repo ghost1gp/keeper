@@ -1,6 +1,10 @@
 // MW19HUD.cpp
 #include "MW19HUD.h"
+#include "MW19UIPaint.h"
+#include "MW19Minimap.h"
+#include "Camera/PlayerCameraManager.h"
 #include "MW19Character.h"
+#include "MW19Frontend.h"
 #include "MW19CameraComponent.h"
 #include "MW19WeaponComponent.h"
 #include "MW19WeaponAnimInstance.h"
@@ -9,6 +13,13 @@
 #include "CanvasItem.h"
 #include "Engine/Engine.h"
 #include "Engine/Font.h"
+#include "Fonts/SlateFontInfo.h"
+#include "Fonts/FontMeasure.h"
+#include "Framework/Application/SlateApplication.h"
+#include "Misc/Paths.h"
+#include "UObject/StrongObjectPtr.h"
+#include "UObject/Package.h"
+#include "HAL/FileManager.h"
 #include "Engine/Texture2D.h"
 #include "MW19WeaponPickup.h"
 #include "WeaponReceiverDataAsset.h"
@@ -22,6 +33,8 @@ static TAutoConsoleVariable<int32> CVarDebugSpread(
 	ECVF_Default);
 
 // ---- Hitmarker (estilo MW19) ----
+static TAutoConsoleVariable<int32> CVarScoreFeed(TEXT("cg_scoreFeed"), 1, TEXT("1 = aviso de puntaje de MW19 al costado de la mira al dar de baja; 0 = no."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarScoreKill(TEXT("cg_scoreKill"), 125.f, TEXT("Puntos por baja del aviso (en el video, todos contra todos: +125)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarHitMarkers(TEXT("cg_hitmarkers"), 1, TEXT("1 = dibuja el hitmarker al pegarle a un jugador o al dummy; 0 = no."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerSize(TEXT("cg_hitmarkerSize"), 1.f, TEXT("Escala global del hitmarker (1 = medidas de 1080p)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerTime(TEXT("cg_hitmarkerTime"), 0.42f, TEXT("Hitmarker normal: vida total (s): golpe, contracción y cola tenue (medido: ~0,42 s)."), ECVF_Default);
@@ -40,6 +53,17 @@ static TAutoConsoleVariable<float> CVarHitMarkerDimAlpha(TEXT("cg_hitmarkerDimAl
 static TAutoConsoleVariable<float> CVarHitMarkerKillPulse(TEXT("cg_hitmarkerKillPulse"), 1.25f, TEXT("Hitmarker de baja: escala inicial del trazo (vuelve a 1)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerKillPulseMs(TEXT("cg_hitmarkerKillPulseMs"), 60.f, TEXT("Hitmarker de baja: ms del pulso de escala."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerHeadCore(TEXT("cg_hitmarkerHeadCore"), 0.4f, TEXT("Hitmarker de cabeza: ancho del núcleo claro sobre el eje del trazo ámbar, fracción del grosor (0 = cruz ámbar lisa)."), ECVF_Default);
+
+// Estilo MW19 (2026-12-27), medido cuadro a cuadro en Videos/2026-12-26 21-04-33.mp4 (1080p, 60 fps; cuadros 2999-3031 y 4451-4502):
+//  - trazo romo por dentro y en punta por fuera, 13,3 px de largo; en el cuadro 0 es más grande (baja 22 px y el doble de grueso);
+//  - el hueco no es fijo: 11,8 px en ADS + 0,18 x el hueco de la cruz, más un "pop" que decae (baja 17 px en 58 ms, normal 14,5 en 95);
+//  - en cadera, una cola de 1 px sale de la punta entre los ~20 y los ~150 ms;
+//  - la baja cae a 0,6 de opacidad en 2 cuadros, se sostiene hasta 0,22 s y se apaga a los 0,35 s; el normal 0,2 / 0,3 s.
+static TAutoConsoleVariable<int32> CVarHitMarkerStyle(TEXT("cg_hitmarkerStyle"), 0, TEXT("Hitmarker: 0 = MW19 (sigue la dispersión de la cruz), 1 = MWII (el de 2026-12-09)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHM19Rest(TEXT("cg_hm19Rest"), 11.8f, TEXT("Hitmarker MW19: radio del hueco en ADS (px a 1080p)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHM19Spread(TEXT("cg_hm19Spread"), 0.18f, TEXT("Hitmarker MW19: cuánto del hueco de la cruz se suma al del hitmarker."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHM19Len(TEXT("cg_hm19Len"), 13.3f, TEXT("Hitmarker MW19: largo del trazo ya asentado (px a 1080p)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarHM19Tail(TEXT("cg_hm19Tail"), 0.2f, TEXT("Hitmarker MW19: largo de la cola fina en cadera, fracción del hueco de la cruz (0 = sin cola)."), ECVF_Default);
 
 void AMW19HUD::BeginPlay()
 {
@@ -62,11 +86,22 @@ void AMW19HUD::DrawHUD()
 		return;
 	}
 
+	// En el menú del nivel frontend solo va el menú.
+	if (const AMW19Frontend* Frontend = AMW19Frontend::Get(GetWorld()))
+	{
+		if (Frontend->IsInMenu())
+		{
+			Frontend->DrawMenu(*this, *Canvas);
+			return;
+		}
+	}
+
 	const float CenterX = Canvas->ClipX * 0.5f;
 	const float CenterY = Canvas->ClipY * 0.5f;
 	const float UIScale = Canvas->ClipY / 1080.f;
 
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
+	if (Character && Character->IsDead()) return;		// en la cámara de muerte MW19 no muestra nada
 	const UMW19WeaponComponent* Weapon = Character ? Character->WeaponComponent.Get() : nullptr;
 	const UMW19CameraComponent* Camera = Character ? Character->FirstPersonCamera.Get() : nullptr;
 	const float ADSAlpha = Camera ? Camera->GetADSAlpha() : 0.f;
@@ -107,12 +142,18 @@ void AMW19HUD::DrawHUD()
 	{
 		DrawAmmo(UIScale);
 	}
+	DrawCompass(CenterX, UIScale);
+	if (!Minimap.IsValid()) Minimap = MakeShared<FMW19Minimap>();
+	if (Character && GetOwningPlayerController() && GetOwningPlayerController()->PlayerCameraManager) Minimap->Draw(*Canvas, Character, GetOwningPlayerController()->PlayerCameraManager->GetCameraRotation().Yaw, UIScale);
+	DrawEnemyName(CenterX, CenterY, UIScale);
 
 	DrawWeaponPickupPrompt(CenterX, CenterY, UIScale);
 
 	if (CVarHitMarkers.GetValueOnGameThread() != 0)
 	{
-		DrawHitMarker(CenterX, CenterY, UIScale);
+		if (CVarHitMarkerStyle.GetValueOnGameThread() == 0) DrawHitMarkerMW19(CenterX, CenterY, UIScale, GapPx * DotAlpha);
+		else DrawHitMarker(CenterX, CenterY, UIScale);
+		if (CVarScoreFeed.GetValueOnGameThread() != 0) DrawScoreFeed(CenterX, CenterY, UIScale);
 	}
 
 	if ((bDebugSpread || CVarDebugSpread.GetValueOnGameThread() != 0) && Weapon)
@@ -155,7 +196,7 @@ void AMW19HUD::DrawCrosshair(float CenterX, float CenterY, float UIScale, float 
 	if (CrossHalfHorizontal && CrossHalfVertical)
 	{
 		const float SegLong = 11.f * TextureSegmentScale * UIScale;
-		const float SegShort = 4.f * TextureSegmentScale * UIScale;
+		const float SegShort = 4.f * UIScale;		// sin escalar: en MW19 la raya es de 2 px (más su borde oscuro)
 		const float U0 = 8.f / 64.f, ULen = 11.f / 64.f;  // largo del segmento
 		const float V0 = 30.f / 64.f, VLen = 4.f / 64.f;  // grosor del segmento
 		FLinearColor Tint = FLinearColor(1.f, 1.f, 1.f, Color.A);
@@ -185,52 +226,6 @@ void AMW19HUD::DrawCrosshair(float CenterX, float CenterY, float UIScale, float 
 	Line(CenterX + GapPx, CenterY - Thick * 0.5f, Len, Thick);       // derecha
 }
 
-void AMW19HUD::DrawAmmo(float UIScale)
-{
-	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
-	const UMW19WeaponComponent* Weapon = Character ? Character->WeaponComponent.Get() : nullptr;
-	if (!Weapon || !GEngine)
-	{
-		return;
-	}
-
-	UFont* BigFont = GEngine->GetLargeFont();
-	UFont* SmallFont = GEngine->GetMediumFont();
-
-	const FString MagText = FString::FromInt(Weapon->GetAmmoInMagazine());
-	const FString ReserveText = FString::FromInt(Weapon->GetReserveAmmo());
-
-	const float Margin = 60.f * UIScale;
-	const float BigScale = 2.2f * UIScale;
-	const float SmallScale = 1.4f * UIScale;
-
-	float MagW, MagH, ResW, ResH;
-	GetTextSize(MagText, MagW, MagH, BigFont, BigScale);
-	GetTextSize(ReserveText, ResW, ResH, SmallFont, SmallScale);
-
-	const float BaseY = Canvas->ClipY - Margin;
-	const float ResX = Canvas->ClipX - Margin - ResW;
-	const float MagX = ResX - 12.f * UIScale - MagW;
-
-	// Cargador bajo (<= 30%) en rojo, como aviso.
-	const int32 Cap = FMath::Max(Weapon->GetMagazineCapacity(), 1);
-	const bool bLow = Weapon->GetAmmoInMagazine() <= FMath::CeilToInt(Cap * 0.3f);
-	const FLinearColor MagColor = bLow ? FLinearColor(1.f, 0.3f, 0.25f, 1.f) : FLinearColor::White;
-
-	DrawText(MagText, FLinearColor(0.f, 0.f, 0.f, 0.5f), MagX + 2.f, BaseY - MagH + 2.f, BigFont, BigScale);
-	DrawText(MagText, MagColor, MagX, BaseY - MagH, BigFont, BigScale);
-	DrawText(ReserveText, FLinearColor(0.f, 0.f, 0.f, 0.5f), ResX + 2.f, BaseY - ResH + 2.f, SmallFont, SmallScale);
-	DrawText(ReserveText, FLinearColor(1.f, 1.f, 1.f, 0.7f), ResX, BaseY - ResH, SmallFont, SmallScale);
-
-	if (Weapon->IsReloading())
-	{
-		const FString R = TEXT("RECARGANDO");
-		float RW, RH;
-		GetTextSize(R, RW, RH, SmallFont, 1.2f * UIScale);
-		DrawText(R, FLinearColor(1.f, 1.f, 1.f, 0.85f), Canvas->ClipX * 0.5f - RW * 0.5f, Canvas->ClipY * 0.5f + 60.f * UIScale, SmallFont, 1.2f * UIScale);
-	}
-}
-
 void AMW19HUD::DrawWeaponPickupPrompt(float CenterX, float CenterY, float UIScale)
 {
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
@@ -251,43 +246,20 @@ void AMW19HUD::DrawWeaponPickupPrompt(float CenterX, float CenterY, float UIScal
 		Y += H + 4.f * UIScale;
 	}
 
-	// "Mantén [F] para cambiar por M4" (o "para recoger" si hay un slot libre). La tecla va en un recuadro.
-	UFont* Font = GEngine->GetMediumFont();
-	const float Scale = 1.5f * UIScale;
-	const FString Before = TEXT("Mantén");
-	const FString Key = TEXT("F");
-	const FString After = FString::Printf(TEXT("%s %s"), Character->HasEmptyWeaponSlot() ? TEXT("para recoger") : TEXT("para cambiar por"),
-		*Data->WeaponName.ToString());
-	float BW, BH, KW, KH, AW, AH;
-	GetTextSize(Before, BW, BH, Font, Scale);
-	GetTextSize(Key, KW, KH, Font, Scale);
-	GetTextSize(After, AW, AH, Font, Scale);
-	const float Space = 9.f * UIScale;
-	const float BoxPad = 7.f * UIScale;
-	const float BoxW = KW + BoxPad * 2.f;
-	const float BoxH = KH + 2.f * UIScale;
-	const float Total = BW + Space + BoxW + Space + AW;
-	float X = CenterX - Total * 0.5f;
-	const FLinearColor TextColor(1.f, 1.f, 1.f, 0.95f);
-	const FLinearColor Shadow(0.f, 0.f, 0.f, 0.6f);
-
-	DrawText(Before, Shadow, X + 1.5f, Y + 1.5f, Font, Scale);
-	DrawText(Before, TextColor, X, Y, Font, Scale);
-	X += BW + Space;
-
-	// Recuadro de la tecla: fondo oscuro y borde claro.
-	const float BoxY = Y - 1.f * UIScale;
-	const float B = FMath::Max(1.5f * UIScale, 1.f);
-	DrawRect(FLinearColor(0.f, 0.f, 0.f, 0.45f), X, BoxY, BoxW, BoxH);
-	DrawRect(TextColor, X, BoxY, BoxW, B);
-	DrawRect(TextColor, X, BoxY + BoxH - B, BoxW, B);
-	DrawRect(TextColor, X, BoxY, B, BoxH);
-	DrawRect(TextColor, X + BoxW - B, BoxY, B, BoxH);
-	DrawText(Key, TextColor, X + BoxPad, Y, Font, Scale);
-	X += BoxW + Space;
-
-	DrawText(After, Shadow, X + 1.5f, Y + 1.5f, Font, Scale);
-	DrawText(After, TextColor, X, Y, Font, Scale);
+	// "Mantén [F] para cambiar por M4" (o "para recoger" si hay un slot libre), con la misma tecla blanca del resto del HUD.
+	const FString Before = TEXT("Mantén"), After = FString::Printf(TEXT("%s %s"), Character->HasEmptyWeaponSlot() ? TEXT("para recoger") : TEXT("para cambiar por"), *Data->WeaponName.ToString());
+	constexpr float Cap = 14.f;
+	const float Gap = 9.f * UIScale, KeyW = 27.f * UIScale, KeyH = 24.f * UIScale, BW = MeasureUIText(Before, Cap, UIScale), AW = MeasureUIText(After, Cap, UIScale);
+	float X = CenterX - (BW + AW + KeyW + 2.f * Gap) * 0.5f;
+	Y += 12.f * UIScale;
+	const FLinearColor White = MW19UI::Col(238, 238, 236);
+	DrawUIText(Before, X, Y, Cap, White, UIScale);
+	X += BW + Gap;
+	FCanvasTileItem Key(FVector2D(X, Y - KeyH * 0.5f), MW19UI::KeyCap()->GetResource(), FVector2D(KeyW, KeyH), FLinearColor::White);
+	Key.BlendMode = SE_BLEND_Translucent;
+	Canvas->DrawItem(Key);
+	DrawUIText(TEXT("F"), X + KeyW * 0.5f, Y, 12.f, MW19UI::Col(18, 18, 20), UIScale, TEXT("Medium"), 0.5f, 0.f);
+	DrawUIText(After, X + KeyW + Gap, Y, Cap, White, UIScale);
 }
 
 void AMW19HUD::DrawHitMarker(float CenterX, float CenterY, float UIScale)
@@ -392,4 +364,245 @@ void AMW19HUD::DrawHitMarker(float CenterX, float CenterY, float UIScale)
 			Spindle(C + N * (Gap + Len * 0.12f), C + N * (Gap + Len * 0.88f), CoreW * 0.5f, Col);
 		}
 	}
+}
+
+// Polígono convexo con borde suavizado (~1 px): el canvas no tiene antialiasing y un trazo de 2 px a 45° salía dentado.
+static void AddSmoothPoly(TArray<FCanvasUVTri>& Out, TConstArrayView<FVector2D> P, const FLinearColor& Col)
+{
+	const int32 N = P.Num();
+	double Area = 0.;
+	for (int32 i = 0; i < N; ++i) Area += FVector2D::CrossProduct(P[i], P[(i + 1) % N]);
+	const double Sign = Area >= 0. ? 1. : -1.;
+	TArray<FVector2D, TInlineAllocator<12>> In, Ex;
+	for (int32 i = 0; i < N; ++i)
+	{
+		const FVector2D D0 = (P[i] - P[(i + N - 1) % N]).GetSafeNormal(), D1 = (P[(i + 1) % N] - P[i]).GetSafeNormal();
+		const FVector2D N0 = FVector2D(D0.Y, -D0.X) * Sign, N1 = FVector2D(D1.Y, -D1.X) * Sign;
+		const FVector2D M = (N0 + N1) / FMath::Max(1. + (N0 | N1), 0.35); // inglete con tope en las puntas
+		In.Add(P[i] - M * 0.5);
+		Ex.Add(P[i] + M * 0.5);
+	}
+	FLinearColor Zero = Col;
+	Zero.A = 0.f;
+	auto Tri = [&Out](const FVector2D& A, const FVector2D& B, const FVector2D& C, const FLinearColor& CA, const FLinearColor& CB, const FLinearColor& CC)
+	{
+		FCanvasUVTri T;
+		T.V0_Pos = A; T.V1_Pos = B; T.V2_Pos = C;
+		T.V0_UV = T.V1_UV = T.V2_UV = FVector2D::ZeroVector;
+		T.V0_Color = CA; T.V1_Color = CB; T.V2_Color = CC;
+		Out.Add(T);
+	};
+	for (int32 i = 1; i + 1 < N; ++i) Tri(In[0], In[i], In[i + 1], Col, Col, Col);
+	for (int32 i = 0; i < N; ++i)
+	{
+		const int32 j = (i + 1) % N;
+		Tri(In[i], Ex[i], Ex[j], Col, Zero, Zero);
+		Tri(In[i], Ex[j], In[j], Col, Zero, Col);
+	}
+}
+
+// ---------------- Aviso de puntaje (MW19, medido en 2026-12-26 21-04-33, cuadros 3011-3120 y 4480-4570) ----------------
+// Número: a +65 px de la mira y 58 px arriba; entra a x3,2 y en 6 cuadros baja a 17 px de alto; al asentarse le pasa un destello amarillo
+// de ~130 px que se apaga en 0,25 s. Líneas: a +198 px, 14 px de alto, golpe de x1,45 en 7 cuadros; la segunda entra 0,5 s después, 24 px
+// más abajo. Todo dura 1,25 s y se va en 0,15 s; cuando se va la primera línea, la de abajo sube a su lugar.
+static UFont* FeedFont()
+{
+	static TStrongObjectPtr<UFont> Font;
+	if (!Font.IsValid())
+	{
+		// DIN del sistema (Bahnschrift), la más parecida a la de MW19 sin incluir ninguna tipografía ajena en el proyecto.
+		const FString Win = TEXT("C:/Windows/Fonts/bahnschrift.ttf"), Fallback = FPaths::EngineContentDir() / TEXT("Slate/Fonts/Roboto-Bold.ttf");
+		UFont* F = NewObject<UFont>(GetTransientPackage(), TEXT("MW19FeedFont"));
+		F->FontCacheType = EFontCacheType::Runtime;
+		const bool bWin = FPaths::FileExists(Win);
+		F->CompositeFont.DefaultTypeface.AppendFont(TEXT("Default"), bWin ? Win : Fallback, EFontHinting::Default, EFontLoadingPolicy::LazyLoad);
+		// Bahnschrift es una fuente variable: FreeType elige la instancia con nombre en los 16 bits altos del índice (1 = Light, 5 = Bold).
+		// Las del menú van sin ajuste a píxeles: con él, la letra chica queda desparramada.
+		auto Named = [F, bWin, &Win](const TCHAR* Name, int32 Instance, const TCHAR* Roboto)
+		{
+			FTypefaceEntry& E = F->CompositeFont.DefaultTypeface.Fonts.AddDefaulted_GetRef();
+			E.Name = Name;
+			E.Font = FFontData(bWin ? Win : FPaths::EngineContentDir() / Roboto, EFontHinting::None, EFontLoadingPolicy::LazyLoad, bWin ? Instance << 16 : 0);
+		};
+		Named(TEXT("Light"), 1, TEXT("Slate/Fonts/Roboto-Light.ttf"));
+		Named(TEXT("Regular"), 3, TEXT("Slate/Fonts/Roboto-Regular.ttf"));
+		Named(TEXT("Medium"), 4, TEXT("Slate/Fonts/Roboto-Medium.ttf"));
+		Named(TEXT("Bold"), 5, TEXT("Slate/Fonts/Roboto-Bold.ttf"));
+		F->LegacyFontSize = 14;
+		F->LegacyFontName = TEXT("Default");
+		Font.Reset(F);
+	}
+	return Font.Get();
+}
+
+static FSlateFontInfo UIFontInfo(float CapPx, float UIScale, FName Face)
+{
+	FSlateFontInfo Font(FeedFont(), FMath::Max(CapPx * UIScale / 0.7f * 0.75f, 4.f), Face == TEXT("Default") ? FName(TEXT("Regular")) : Face);
+	Font.LetterSpacing = CapPx > 18.f ? 40 : 14;
+	return Font;
+}
+
+float AMW19HUD::MeasureUIText(const FString& Text, float CapPx, float UIScale, FName Face)
+{
+	return FSlateApplication::IsInitialized() ? FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Text, UIFontInfo(CapPx, UIScale, Face)).X : CapPx * UIScale * 0.86f * Text.Len();
+}
+
+float AMW19HUD::DrawUIText(const FString& Text, float X, float CenterY, float CapPx, const FLinearColor& Color, float UIScale, FName Face, float Align, float Shadow, float Wide) const
+{
+	if (!Canvas || Text.IsEmpty()) return 0.f;
+	const float Em = CapPx * UIScale / 0.7f, Width = MeasureUIText(Text, CapPx, UIScale, Face) * Wide;
+	const FSlateFontInfo Font = UIFontInfo(CapPx, UIScale, Face);
+	X -= Width * Align;
+	for (int32 Pass = Shadow > 0.f ? 0 : 1; Pass < 2; ++Pass)
+	{
+		const float O = Pass == 0 ? FMath::Max(1.f, CapPx * 0.06f) * UIScale : 0.f;
+		FCanvasTextItem Item(FVector2D(X + O, CenterY - Em * 0.6f + O), FText::FromString(Text), FeedFont(), Pass == 0 ? FLinearColor(0.f, 0.f, 0.f, Shadow * Color.A) : Color);
+		Item.SlateFontInfo = Font;
+		Item.Scale = FVector2D(Wide, 1.f);
+		Item.BlendMode = SE_BLEND_Translucent;
+		Canvas->DrawItem(Item);
+	}
+	return Width;
+}
+
+void AMW19HUD::DrawFeedText(const FString& Text, float X, float CenterY, float CapPx, float Alpha, float UIScale) const
+{
+	if (Alpha <= 0.01f || !Canvas) return;
+	const float Em = CapPx * UIScale / 0.7f;   // alto de mayúscula de Bahnschrift = 0,7 em
+	FSlateFontInfo Font(FeedFont(), FMath::Max(Em * 0.75f, 4.f), TEXT("Default")); // px -> puntos (96 ppp)
+	Font.LetterSpacing = 35;
+	const bool bNumber = Text.StartsWith(TEXT("+"));
+	const FLinearColor Gold(bNumber ? FColor(232, 191, 52) : FColor(211, 176, 42));	// medianas del video: el número es más claro que las líneas
+	const FVector2D Pos(X, CenterY - Em * 0.6f);
+	for (int32 Pass = 0; Pass < 3; ++Pass)
+	{
+		// sombra + dos pasadas corridas 0,5 px: engrosa el trazo (la de MW19 es seminegra)
+		const FLinearColor Col = Pass == 0 ? FLinearColor(0.f, 0.f, 0.f, 0.55f * Alpha) : Gold.CopyWithNewOpacity(Alpha);
+		const FVector2D Off = Pass == 0 ? FVector2D(1.2f, 1.2f) * UIScale : FVector2D(Pass == 1 ? 0.f : 0.6f * UIScale, 0.f);
+		FCanvasTextItem Item(Pos + Off, FText::FromString(Text), FeedFont(), Col);
+		Item.SlateFontInfo = Font;
+		Item.Scale = FVector2D(bNumber ? 1.24f : 1.13f, 1.f); // la de MW19 es más ancha
+		Item.BlendMode = SE_BLEND_Translucent;
+		Canvas->DrawItem(Item);
+	}
+}
+
+void AMW19HUD::DrawScoreFeed(float CenterX, float CenterY, float UIScale)
+{
+	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
+	if (!Character || !GetWorld() || !Canvas) return;
+	const float Now = GetWorld()->GetTimeSeconds();
+	const bool bHead = Character->HitMarkerType == EMW19HitMarker::KillHeadshot;
+	constexpr float LineLife = 1.25f, Fade = 0.15f, SecondDelay = 0.5f;
+	if ((bHead || Character->HitMarkerType == EMW19HitMarker::Kill) && Character->HitMarkerTime > 0.f && Character->HitMarkerTime != FeedSeenKill)
+	{
+		FeedSeenKill = Character->HitMarkerTime;
+		if (Now - FeedScoreTime > LineLife) { FeedScore = 0; FeedLines.Reset(); }
+		FeedScore += FMath::RoundToInt(CVarScoreKill.GetValueOnGameThread());
+		FeedScoreTime = Now;
+		// Las que siguen esperan medio segundo detrás de la última.
+		float At = Now;
+		for (const FFeedLine& L : FeedLines) At = FMath::Max(At, L.Start + SecondDelay);
+		if (bHead) { FeedLines.Add({ TEXT("DISPARO A LA CABEZA"), At }); At += SecondDelay; }
+		FeedLines.Add({ TEXT("ELIMINACIÓN"), At });
+	}
+	const float X0 = CenterX + 65.f * UIScale, Y0 = CenterY - 57.5f * UIScale;
+	const float T = Now - FeedScoreTime;
+	if (FeedScore > 0 && T >= 0.f && T < LineLife + Fade)
+	{
+		const float A = FMath::Clamp(T / 0.1f, 0.f, 1.f);
+		const float Scale = FMath::Lerp(3.2f, 1.f, FMath::Pow(A, 1.6f));
+		const float Alpha = FMath::Lerp(0.5f, 1.f, FMath::Clamp(T / 0.067f, 0.f, 1.f)) * (1.f - FMath::Clamp((T - LineLife) / Fade, 0.f, 1.f));
+		// Óvalo de luz detrás del número (medido cuadro a cuadro): 250 x 24 px con caída cos² en los dos ejes, aparece en 2 cuadros cuando
+		// el número se asienta, aguanta 2 y se va en 12 (1 - t²). Está hecho de los mismos cuadraditos de 3 px que las fichas del menú.
+		const float Up = FMath::Clamp((T - 0.083f) / 0.033f, 0.f, 1.f), Down = FMath::Clamp((T - 0.15f) / 0.2f, 0.f, 1.f), G = Up * (1.f - Down * Down);
+		if (G > 0.01f)
+		{
+			const int32 GW = FMath::RoundToInt(250.f * UIScale), GH = FMath::RoundToInt(25.f * UIScale);
+			UTexture2D* Tex = MW19UI::Glow(GW, GH, MW19UI::CellPx(UIScale), 0.38f, false, 1.f, 1.f, false);
+			FCanvasTileItem Glow(FVector2D(FMath::RoundToInt(X0 + 38.f * UIScale - GW * 0.5f), FMath::RoundToInt(Y0 - GH * 0.5f)), Tex->GetResource(), FVector2D(GW, GH), MW19UI::Col(255, 220, 0, G));
+			Glow.BlendMode = SE_BLEND_Translucent;
+			Canvas->DrawItem(Glow);
+		}
+		DrawFeedText(FString::Printf(TEXT("+%d"), FeedScore), X0 - 11.f * (Scale - 1.f) * UIScale, Y0, 17.f * Scale, Alpha, UIScale);
+	}
+	float Row = 0.f;
+	for (int32 i = 0; i < FeedLines.Num(); ++i)
+	{
+		const float L = Now - FeedLines[i].Start;
+		if (L < 0.f) continue;
+		const float Gone = FMath::Clamp((L - LineLife) / Fade, 0.f, 1.f);
+		if (Gone < 1.f)
+		{
+			const float P = L < 0.05f ? L / 0.05f : 1.f - FMath::Clamp((L - 0.067f) / 0.05f, 0.f, 1.f);
+			DrawFeedText(FeedLines[i].Text, CenterX + 198.f * UIScale, Y0 - 1.5f * UIScale + Row * 24.f * UIScale, 14.f * (1.f + 0.45f * P), FMath::Clamp(L / 0.033f, 0.35f, 1.f) * (1.f - Gone), UIScale);
+		}
+		Row += 1.f - FMath::SmoothStep(LineLife + Fade, LineLife + Fade + 0.2f, L);
+	}
+	FeedLines.RemoveAll([Now](const FFeedLine& L) { return Now - L.Start > LineLife + Fade + 0.25f; });
+}
+
+void AMW19HUD::DrawHitMarkerMW19(float CenterX, float CenterY, float UIScale, float CrossGapPx)
+{
+	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
+	if (!Character || Character->HitMarkerType == EMW19HitMarker::None || !GetWorld() || !Canvas) return;
+	const EMW19HitMarker Type = Character->HitMarkerType;
+	const bool bKill = Type == EMW19HitMarker::Kill || Type == EMW19HitMarker::KillHeadshot;
+	const bool bHead = Type == EMW19HitMarker::Headshot || Type == EMW19HitMarker::KillHeadshot;
+	const float Age = GetWorld()->GetTimeSeconds() - Character->HitMarkerTime;
+	const float Life = bKill ? 0.35f : 0.30f, FadeAt = bKill ? 0.22f : 0.20f;
+	if (Age < 0.f || Age >= Life) return;
+	const float Ms = Age * 1000.f;
+	const float Size = UIScale * FMath::Max(CVarHitMarkerSize.GetValueOnGameThread(), 0.1f);
+	const float CrossGap = FMath::Min(CrossGapPx / FMath::Max(UIScale, 0.01f), 60.f); // px a 1080p; 0 en ADS
+
+	const float Pop = bKill ? 17.f * FMath::Exp(-Ms / 58.f) : 14.5f * FMath::Exp(-Ms / 95.f);
+	const float Grow = FMath::Exp(-Ms / 21.f); // tamaño extra del golpe: se va en 3 cuadros
+	const float Gap = (CVarHM19Rest.GetValueOnGameThread() + CVarHM19Spread.GetValueOnGameThread() * CrossGap + Pop) * Size;
+	const float Len = (CVarHM19Len.GetValueOnGameThread() + (bKill ? 8.7f : 4.f) * Grow) * Size;
+	const float Wide = FMath::Max((bKill ? 3.2f + 1.5f * Grow : bHead ? 2.7f + 1.2f * Grow : 2.2f + 1.2f * Grow) * Size, 1.2f);
+	const float Hold = bKill ? 0.62f : 0.8f;
+	const float Alpha = FMath::Lerp(Hold, 1.f, Grow) * (1.f - FMath::Clamp((Age - FadeAt) / (Life - FadeAt), 0.f, 1.f));
+	const float TailW = FMath::Clamp((Ms - 15.f) / 35.f, 0.f, 1.f) * (1.f - FMath::Clamp((Ms - 100.f) / 50.f, 0.f, 1.f));
+	const float Tail = FMath::Max(CVarHM19Tail.GetValueOnGameThread(), 0.f) * CrossGap * TailW * Size;
+
+	const FLinearColor Red(FColor(0xE8, 0x40, 0x28)), Amber(FColor(0xFF, 0xB3, 0x30));
+	FLinearColor Main = bKill ? Red : bHead ? Amber : FLinearColor(FColor(0xF2, 0xF0, 0xEE));
+	Main.A = Alpha;
+	TArray<FCanvasUVTri> Tris;
+	const FVector2D C(CenterX, CenterY);
+	// Trazo a lo largo de N: romo adentro (esquinas apenas matadas) y en punta afuera.
+	auto Arm = [&](const FVector2D& N, float R0, float R1, float HalfW, const FLinearColor& Col)
+	{
+		const FVector2D P(-N.Y, N.X);
+		const float L = R1 - R0;
+		const FVector2D Pts[] = { C + N * R0 - P * HalfW * 0.7f, C + N * (R0 + L * 0.06f) - P * HalfW, C + N * (R0 + L * 0.72f) - P * HalfW, C + N * R1,
+			C + N * (R0 + L * 0.72f) + P * HalfW, C + N * (R0 + L * 0.06f) + P * HalfW, C + N * R0 + P * HalfW * 0.7f };
+		AddSmoothPoly(Tris, Pts, Col);
+	};
+	const FLinearColor Edge(0.f, 0.f, 0.f, 0.32f * Alpha);
+	for (int32 i = 0; i < 4; ++i)
+	{
+		const FVector2D N = FVector2D(i % 2 == 0 ? 1.f : -1.f, i < 2 ? 1.f : -1.f) * UE_INV_SQRT_2;
+		const FVector2D P(-N.Y, N.X);
+		if (Tail > 1.f)
+		{
+			FLinearColor T = Main;
+			T.A *= 0.75f;
+			const float H = FMath::Max(0.5f * Size, 0.5f), A = Gap + Len * 0.8f, B = Gap + Len + Tail;
+			const FVector2D Pts[] = { C + N * A - P * H, C + N * B - P * H, C + N * B + P * H, C + N * A + P * H };
+			AddSmoothPoly(Tris, Pts, T);
+		}
+		Arm(N, Gap - 0.8f * Size, Gap + Len + 1.2f * Size, Wide * 0.5f + 0.8f * Size, Edge);
+		Arm(N, Gap, Gap + Len, Wide * 0.5f, Main);
+		if (bHead && CVarHitMarkerHeadCore.GetValueOnGameThread() > 0.f)
+		{
+			FLinearColor Core = bKill ? Amber : FLinearColor(FColor(0xFF, 0xF2, 0xD0));
+			Core.A = Alpha;
+			Arm(N, Gap + Len * 0.12f, Gap + Len * 0.8f, Wide * 0.5f * FMath::Clamp(CVarHitMarkerHeadCore.GetValueOnGameThread(), 0.f, 1.f), Core);
+		}
+	}
+	FCanvasTriangleItem Item(Tris, GWhiteTexture);
+	Item.BlendMode = SE_BLEND_Translucent;
+	Canvas->DrawItem(Item);
 }

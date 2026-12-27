@@ -11,6 +11,7 @@
 #include "Engine/DamageEvents.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
+#include "TimerManager.h"
 #include "DrawDebugHelpers.h"
 #include "Kismet/GameplayStatics.h"
 #include "HAL/IConsoleManager.h"
@@ -18,6 +19,11 @@
 #include "Engine/StaticMeshActor.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Camera/CameraActor.h"
+#include "Camera/CameraComponent.h"
+#include "EngineUtils.h"
+#include "UnrealClient.h"
+#include "Misc/Paths.h"
 
 AMW19TargetDummy::AMW19TargetDummy()
 {
@@ -60,6 +66,7 @@ void AMW19TargetDummy::BeginPlay()
 	Super::BeginPlay();
 	Health = MaxHealth;
 	BodyRelative = Body->GetRelativeTransform();
+	HomeTransform = GetActorTransform();
 	if (Head && Body)
 	{
 		Head->SetLeaderPoseComponent(Body);
@@ -96,22 +103,45 @@ static TAutoConsoleVariable<int32> CVarDummyAir(TEXT("cg_dummyAir"), 0,
 static TAutoConsoleVariable<int32> CVarRagdollLog(TEXT("cg_ragdollLog"), 0,
 	TEXT("1 = el dummy escribe [RAGDOLL] la altura de cadera y cabeza cada 0,1 s mientras cae."), ECVF_Default);
 
+void AMW19TargetDummy::GetPose(int32& Stance, FVector& LocalVelocity, bool& bAir) const
+{
+	const bool bOwn = PoseStance >= 0;
+	Stance = FMath::Clamp(bOwn ? PoseStance : CVarDummyStance.GetValueOnGameThread(), 0, 2);
+	const float Yaw = FMath::DegreesToRadians(bOwn ? PoseYaw : CVarDummyMoveYaw.GetValueOnGameThread());
+	LocalVelocity = FVector(FMath::Cos(Yaw), FMath::Sin(Yaw), 0.f) * (bOwn ? PoseSpeed : CVarDummyMove.GetValueOnGameThread());
+	bAir = bOwn ? bPoseAir : CVarDummyAir.GetValueOnGameThread() != 0;
+}
+
+void AMW19TargetDummy::KillFrom(FName Bone, float FromYawDeg)
+{
+	if (bDown || !Body) return;
+	const FVector Dir = -FRotator(0.f, GetActorRotation().Yaw + FromYawDeg, 0.f).Vector();
+	Health = 0.f;
+	bDown = true;
+	TimeSinceHit = 0.f;
+	const EMW19DeathZone Zone = Bone == TEXT("j_head") ? EMW19DeathZone::Head : Bone == TEXT("j_knee_le") ? EMW19DeathZone::LegLeft : Bone == TEXT("j_knee_ri") ? EMW19DeathZone::LegRight : EMW19DeathZone::Torso;
+	GoDown(Dir, Body->GetBoneLocation(Bone), Bone, Zone);
+}
+
 void AMW19TargetDummy::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 	if (UMW19BodyAnimInstance* A = Body && !bRagdolling ? Cast<UMW19BodyAnimInstance>(Body->GetAnimInstance()) : nullptr)
 	{
 		FMW19TPAnimState S;
-		S.Stance = (EMW19TPStance)FMath::Clamp(CVarDummyStance.GetValueOnGameThread(), 0, 2);
-		const float Yaw = FMath::DegreesToRadians(CVarDummyMoveYaw.GetValueOnGameThread());
-		A->SetDebugInputs(S, FVector(FMath::Cos(Yaw), FMath::Sin(Yaw), 0.f) * CVarDummyMove.GetValueOnGameThread(), CVarDummyAir.GetValueOnGameThread() != 0);
+		int32 St = 0;
+		FVector LocalV;
+		bool bAirPose = false;
+		GetPose(St, LocalV, bAirPose);
+		S.Stance = (EMW19TPStance)St;
+		A->SetDebugInputs(S, LocalV, bAirPose);
 	}
 	// Muerte animada: mide las velocidades de los huesos y suelta el ragdoll al rato.
 	if (bDeathAnim)
 	{
 		DeathTimer += DeltaSeconds;
 		Tracker.Sample(Body, DeltaSeconds);
-		if (DeathTimer >= DeathAnimTime)
+		if (Motion.Tick(this, Body, DeltaSeconds))
 		{
 			StartRagdoll();
 		}
@@ -147,20 +177,25 @@ void AMW19TargetDummy::GoDown(const FVector& HitDir, const FVector& HitPoint, FN
 	}
 	// Primero el clip de muerte de su postura (la del maniquí), después el ragdoll.
 	PendingDeath = FMW19DeathInfo();
-	PendingDeath.Stance = (EMW19TPStance)FMath::Clamp(CVarDummyStance.GetValueOnGameThread(), 0, 2);
-	PendingDeath.bInAir = CVarDummyAir.GetValueOnGameThread() != 0;
+	int32 St = 0;
+	FVector LocalV;
+	bool bAirPose = false;
+	GetPose(St, LocalV, bAirPose);
+	PendingDeath.Stance = (EMW19TPStance)St;
+	PendingDeath.bInAir = bAirPose;
+	PendingDeath.Context = (EMW19DeathContext)FMath::Clamp(PoseContext, 0, 2);
 	PendingDeath.Zone = Zone;
 	PendingDeath.ShotDir = HitDir.GetSafeNormal();
 	PendingDeath.HitPoint = HitPoint;
 	PendingDeath.HitBone = HitBone;
-	const float Yaw = FMath::DegreesToRadians(CVarDummyMoveYaw.GetValueOnGameThread());
-	PendingDeath.Velocity = GetActorTransform().TransformVectorNoScale(FVector(FMath::Cos(Yaw), FMath::Sin(Yaw), 0.f) * CVarDummyMove.GetValueOnGameThread());
+	PendingDeath.Velocity = GetActorTransform().TransformVectorNoScale(LocalV);
 	PendingDeath.Variant = (uint8)FMath::RandRange(0, 255);
 	UMW19BodyAnimInstance* A = Cast<UMW19BodyAnimInstance>(Body->GetAnimInstance());
 	const FString Clip = A ? A->PlayDeath(PendingDeath) : FString();
 	Tracker.Reset();
 	DeathTimer = 0.f;
-	DeathAnimTime = MW19Ragdoll::GetDeathAnimTime(A ? A->GetDeathClipLength() : 0.f);
+	Motion.Begin(this, Body, PendingDeath, A ? A->GetDeathClipLength() : 0.f, A ? A->GetDeathClipVelocity() : FVector::ZeroVector, GetWorld()->GetGravityZ());
+	DeathAnimTime = Motion.AnimTime;
 	bDeathAnim = true;
 	UE_LOG(LogKeeper, Display, TEXT("[DUMMY] %s: abatido -> clip %s, ragdoll a los %.2f s (cabeza pegada a %s)"), *GetName(), Clip.IsEmpty() ? TEXT("(ninguno)") : *Clip,
 		DeathAnimTime, Head && Head->GetAttachParent() ? *Head->GetAttachParent()->GetName() : TEXT("-"));
@@ -173,7 +208,8 @@ void AMW19TargetDummy::GoDown(const FVector& HitDir, const FVector& HitPoint, FN
 void AMW19TargetDummy::StartRagdoll()
 {
 	bDeathAnim = false;
-	MW19Ragdoll::Start(Body, &Tracker, PendingDeath.ShotDir, PendingDeath.HitPoint, PendingDeath.HitBone);
+	UE_LOG(LogKeeper, Display, TEXT("[DUMMY] %s: ragdoll a los %.2f s (%s), inercia %.0f cm/s"), *GetName(), Motion.Time, Motion.Reason, Motion.Velocity.Size());
+	MW19Ragdoll::Start(Body, &Tracker, PendingDeath.ShotDir, PendingDeath.HitPoint, PendingDeath.HitBone, Motion.Velocity);
 	bRagdolling = true;
 	RagdollLogTimer = 0.f;
 	RagdollLogCount = 0;
@@ -199,6 +235,7 @@ void AMW19TargetDummy::ResetDummy()
 		Body->RefreshBoneTransforms();
 		bRagdolling = false;
 	}
+	SetActorTransform(HomeTransform);
 	SetActorHiddenInGame(false);
 	Body->SetHiddenInGame(false, true);
 	Health = MaxHealth;
@@ -244,8 +281,8 @@ float AMW19TargetDummy::TakeDamage(float DamageAmount, FDamageEvent const& Damag
 		Bone.IsNone() ? TEXT("(sin hueso)") : *Bone.ToString(), *ZoneName, Mult > 0.f ? DamageAmount / Mult : DamageAmount, Mult, DamageAmount,
 		FMath::Max(Health, 0.f), MaxHealth);
 	UE_LOG(LogKeeper, Display, TEXT("%s"), *Msg);
-	if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 4.f, Color, Msg);
-	if (GetWorld()) DrawDebugString(GetWorld(), Where, FString::Printf(TEXT("%s %.0f"), *ZoneName, DamageAmount), nullptr, Color, 1.5f, true, 1.2f);
+	if (GEngine && bShowDamageText) GEngine->AddOnScreenDebugMessage(-1, 4.f, Color, Msg);
+	if (GetWorld() && bShowDamageText) DrawDebugString(GetWorld(), Where, FString::Printf(TEXT("%s %.0f"), *ZoneName, DamageAmount), nullptr, Color, 1.5f, true, 1.2f);
 
 	// Con 0,01 de margen: 50/34 x 34 da 49,99999 y dos tiros de 50 tienen que matar.
 	if (Health <= 0.01f)
@@ -253,7 +290,7 @@ float AMW19TargetDummy::TakeDamage(float DamageAmount, FDamageEvent const& Damag
 		bDown = true;
 		const FString Down = FString::Printf(TEXT("[DUMMY] abatido en %d tiros (%.1f de dano total)"), Shots, DamageTotal);
 		UE_LOG(LogKeeper, Display, TEXT("%s"), *Down);
-		if (GEngine) GEngine->AddOnScreenDebugMessage(-1, 4.f, FColor::Green, Down);
+		if (GEngine && bShowDamageText) GEngine->AddOnScreenDebugMessage(-1, 4.f, FColor::Green, Down);
 		GoDown(Dir, Where, Bone, FMW19DeathInfo::ZoneFromHit((uint8)Zone, Bone));
 	}
 	return DamageAmount;
@@ -313,3 +350,127 @@ static FAutoConsoleCommandWithWorldAndArgs GSpawnWallCommand(TEXT("cg_spawnWall"
 static FAutoConsoleCommandWithWorldAndArgs GSpawnDummyCommand(TEXT("cg_spawnDummy"),
 	TEXT("Pone un muñeco de prueba de daño por zona (red_dummy) delante del jugador: cg_spawnDummy [distancia_cm=600]"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&SpawnDummyCommand));
+
+// cg_deathMatrix [distancia=900]: fila de maniquíes en cada postura x dirección del tiro y los mata a los 2 s. Con cg_ragdollLog 1 el log
+// trae el asentamiento de cada uno. Nombre = postura_dirección.
+static void DeathMatrixCommand(const TArray<FString>& Args, UWorld* World)
+{
+	APawn* Pawn = World ? UGameplayStatics::GetPlayerPawn(World, 0) : nullptr;
+	if (!Pawn) return;
+	struct FCase { const TCHAR* Name; int32 Stance; float Speed; float Yaw; bool bAir; int32 Ctx; float Height; };
+	static const FCase Cases[] = {
+		{ TEXT("depie"), 0, 0.f, 0.f, false, 0, 0.f }, { TEXT("corriendo"), 0, 480.f, 0.f, false, 0, 0.f }, { TEXT("agachado"), 1, 0.f, 0.f, false, 0, 0.f },
+		{ TEXT("agachadoandando"), 1, 210.f, 90.f, false, 0, 0.f }, { TEXT("tirado"), 2, 0.f, 0.f, false, 0, 0.f }, { TEXT("arrastrandose"), 2, 80.f, 0.f, false, 0, 0.f },
+		{ TEXT("slide"), 1, 700.f, 0.f, false, 1, 0.f }, { TEXT("saltando"), 0, 450.f, 0.f, true, 0, 90.f }, { TEXT("cayendo"), 0, 100.f, 0.f, true, 0, 450.f }, { TEXT("mantle"), 0, 0.f, 0.f, true, 2, 120.f } };
+	static const struct { const TCHAR* Name; float Yaw; const TCHAR* Bone; } Hits[] = {
+		{ TEXT("frente"), 0.f, TEXT("j_spine4") }, { TEXT("espalda"), 180.f, TEXT("j_spine4") }, { TEXT("cabeza"), 20.f, TEXT("j_head") }, { TEXT("pierna"), 90.f, TEXT("j_knee_ri") } };
+	const float Dist = Args.Num() > 0 ? FCString::Atof(*Args[0]) : 900.f;
+	const FString Mode = Args.Num() > 1 ? Args[1].ToLower() : FString(); // pared = muro 55 cm atrás; borde = parado en el borde de un cajón de 1,5 m
+	const FVector Fwd = Pawn->GetActorForwardVector().GetSafeNormal2D(), Right = FVector::CrossProduct(FVector::UpVector, Fwd);
+	for (int32 c = 0; c < UE_ARRAY_COUNT(Cases); ++c)
+	{
+		for (int32 h = 0; h < UE_ARRAY_COUNT(Hits); ++h)
+		{
+			FVector Loc = Pawn->GetActorLocation() + Fwd * (Dist + h * 620.f) + Right * (c - 4.5f) * 520.f;
+			FHitResult Floor;
+			FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DummyFloor), false, Pawn);
+			if (World->LineTraceSingleByChannel(Floor, Loc + FVector(0, 0, 200.f), Loc - FVector(0, 0, 1000.f), ECC_Visibility, Q)) Loc = Floor.ImpactPoint;
+			if (!Mode.IsEmpty())
+			{
+				const bool bWall = Mode == TEXT("pared");
+				// El maniquí mira a -Right: "atrás" es +Right.
+				const FVector Size = bWall ? FVector(20.f, 300.f, 260.f) : FVector(200.f, 200.f, 150.f);
+				const FVector At = Loc + Right * (bWall ? 65.f : -75.f) + FVector(0, 0, Size.Z * 0.5f);
+				FActorSpawnParameters WP;
+				WP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+				if (AStaticMeshActor* W = World->SpawnActor<AStaticMeshActor>(AStaticMeshActor::StaticClass(), At, Right.Rotation(), WP))
+				{
+					W->GetStaticMeshComponent()->SetMobility(EComponentMobility::Movable);
+					W->GetStaticMeshComponent()->SetStaticMesh(LoadObject<UStaticMesh>(nullptr, TEXT("/Engine/BasicShapes/Cube.Cube")));
+					W->GetStaticMeshComponent()->SetCollisionProfileName(TEXT("BlockAll"));
+					W->SetActorScale3D(Size / 100.f);
+				}
+				if (!bWall) Loc.Z += Size.Z;
+			}
+			FActorSpawnParameters SP;
+			SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			SP.Name = FName(*FString::Printf(TEXT("D_%s_%s"), Cases[c].Name, Hits[h].Name));
+			SP.NameMode = FActorSpawnParameters::ESpawnActorNameMode::Requested;
+			AMW19TargetDummy* D = World->SpawnActor<AMW19TargetDummy>(AMW19TargetDummy::StaticClass(), Loc + FVector(0, 0, Cases[c].Height), (-Right).Rotation(), SP);
+			if (!D) continue;
+			D->PoseStance = Cases[c].Stance;
+			D->PoseSpeed = Cases[c].Speed;
+			D->PoseYaw = Cases[c].Yaw;
+			D->bPoseAir = Cases[c].bAir;
+			D->PoseContext = Cases[c].Ctx;
+			D->DownTime = 60.f;
+			FTimerHandle T;
+			const FName Bone(Hits[h].Bone);
+			const float Yaw = Hits[h].Yaw;
+			World->GetTimerManager().SetTimer(T, FTimerDelegate::CreateWeakLambda(D, [D, Bone, Yaw]() { D->KillFrom(Bone, Yaw); }), 2.f, false);
+		}
+	}
+}
+// cg_viewFrom <x> <y> <z> <pitch> <yaw> [fov=70]: cámara fija de revisión. cg_viewFrom sin argumentos: vuelve al jugador.
+static TWeakObjectPtr<ACameraActor> GViewCam;
+static ACameraActor* PlaceViewCam(UWorld* World, const FVector& Loc, const FRotator& Rot, float Fov)
+{
+	APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+	if (!PC) return nullptr;
+	if (!GViewCam.IsValid())
+	{
+		FActorSpawnParameters SP;
+		SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+		GViewCam = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Loc, Rot, SP);
+		if (!GViewCam.IsValid()) return nullptr;
+		GViewCam->GetCameraComponent()->SetMobility(EComponentMobility::Movable);
+		GViewCam->GetCameraComponent()->bConstrainAspectRatio = false;
+	}
+	GViewCam->SetActorLocationAndRotation(Loc, Rot);
+	GViewCam->GetCameraComponent()->SetFieldOfView(Fov);
+	PC->SetViewTarget(GViewCam.Get());
+	return GViewCam.Get();
+}
+static FAutoConsoleCommandWithWorldAndArgs GViewFromCommand(TEXT("cg_viewFrom"), TEXT("cg_viewFrom <x> <y> <z> <pitch> <yaw> [fov=70]: cámara fija de revisión (sin argumentos: vuelve al jugador)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* World)
+	{
+		if (A.Num() < 5)
+		{
+			if (APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr) PC->SetViewTarget(PC->GetPawn());
+			return;
+		}
+		PlaceViewCam(World, FVector(FCString::Atof(*A[0]), FCString::Atof(*A[1]), FCString::Atof(*A[2])), FRotator(FCString::Atof(*A[3]), FCString::Atof(*A[4]), 0.f), A.Num() > 5 ? FCString::Atof(*A[5]) : 70.f);
+	}));
+
+// cg_shotDummies <prefijo> [dist=260] [altura=130] [etiqueta]: una foto de cada maniquí cuyo nombre empieza así (Saved/DeathShots/<etiqueta>).
+static void ShotNextDummy(TWeakObjectPtr<UWorld> W, TArray<TWeakObjectPtr<AMW19TargetDummy>> List, int32 i, float Dist, float Height, FString Tag)
+{
+	if (!W.IsValid() || i >= List.Num()) return;
+	FTimerHandle T;
+	if (AMW19TargetDummy* D = List[i].Get())
+	{
+		const FVector Hip = D->Body->GetSocketLocation(TEXT("j_mainroot"));
+		const FVector Eye = Hip + FVector(Dist * 0.8f, Dist * 0.6f, Height);
+		PlaceViewCam(W.Get(), Eye, (Hip - Eye).Rotation(), 55.f);
+		const FString File = FPaths::ProjectSavedDir() / TEXT("DeathShots") / Tag / D->GetName() + TEXT(".png");
+		W->GetTimerManager().SetTimer(T, FTimerDelegate::CreateLambda([W, List, i, Dist, Height, Tag, File]()
+		{
+			FScreenshotRequest::RequestScreenshot(File, false, false);
+			FTimerHandle T2;
+			if (W.IsValid()) W->GetTimerManager().SetTimer(T2, FTimerDelegate::CreateLambda([=]() { ShotNextDummy(W, List, i + 1, Dist, Height, Tag); }), 0.05f, false);
+		}), 0.2f, false);
+	}
+	else W->GetTimerManager().SetTimer(T, FTimerDelegate::CreateLambda([=]() { ShotNextDummy(W, List, i + 1, Dist, Height, Tag); }), 0.02f, false);
+}
+static FAutoConsoleCommandWithWorldAndArgs GShotDummiesCommand(TEXT("cg_shotDummies"), TEXT("cg_shotDummies <prefijo> [dist=260] [altura=130] [etiqueta]: foto de cada maniquí en Saved/DeathShots."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* World)
+	{
+		if (!World) return;
+		TArray<TWeakObjectPtr<AMW19TargetDummy>> List;
+		for (TActorIterator<AMW19TargetDummy> It(World); It; ++It) if (A.Num() == 0 || It->GetName().StartsWith(A[0])) List.Add(*It);
+		ShotNextDummy(World, List, 0, A.Num() > 1 ? FCString::Atof(*A[1]) : 260.f, A.Num() > 2 ? FCString::Atof(*A[2]) : 130.f, A.Num() > 3 ? A[3] : FString(TEXT("x")));
+	}));
+
+static FAutoConsoleCommandWithWorldAndArgs GDeathMatrixCommand(TEXT("cg_deathMatrix"),
+	TEXT("Prueba de muertes: maniquíes en 10 situaciones (de pie, corriendo, agachado, tirado, slide, saltando, cayendo, mantle...) x 4 tiros. cg_deathMatrix [distancia=900] [pared|borde]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateStatic(&DeathMatrixCommand));

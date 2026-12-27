@@ -42,10 +42,37 @@
 #include "UnrealClient.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "Containers/Ticker.h"
 #include "Engine/DirectionalLight.h"
 #include "GameFramework/InputSettings.h"
 
 static TArray<TArray<FString>> GPendingAutoTest;
+// Vigilante (2026-12-27): si una prueba que termina en "quit" deja de avanzar (el personaje murió y se llevó la cola, por ejemplo), el
+// juego quedaba abierto sin hacer nada hasta que alguien lo cerraba.
+static bool GAutoTestWantsQuit = false;
+static double GAutoTestLastTick = 0.0;
+static FTSTicker::FDelegateHandle GAutoTestWatchdog;
+static bool AutoTestWatchdog(float)
+{
+	if (!GAutoTestWantsQuit || GAutoTestLastTick <= 0.0 || FPlatformTime::Seconds() - GAutoTestLastTick < 15.0) return true;
+	UE_LOG(LogKeeper, Warning, TEXT("[AUTOTEST] 15 s sin avanzar: se cierra el juego."));
+	GAutoTestWantsQuit = false;
+	FGenericPlatformMisc::RequestExit(false);
+	return false;
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GGoToCommand(
+	TEXT("cg_goTo"),
+	TEXT("Lleva al jugador a un punto del mapa: cg_goTo <x> <y> <z> <yaw> [pitch]. Para comparar siempre la misma vista."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W)
+	{
+		APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+		APawn* P = PC ? PC->GetPawn() : nullptr;
+		if (!P || A.Num() < 4) return;
+		const FRotator R(A.Num() > 4 ? FCString::Atof(*A[4]) : 0.f, FCString::Atof(*A[3]), 0.f);
+		P->TeleportTo(FVector(FCString::Atof(*A[0]), FCString::Atof(*A[1]), FCString::Atof(*A[2])), FRotator(0.f, R.Yaw, 0.f), false, true);
+		PC->SetControlRotation(R);
+	}));
 
 static FAutoConsoleCommandWithWorldAndArgs GAutoTestCommand(
 	TEXT("cg_autoTest"),
@@ -80,6 +107,11 @@ void AMW19Character::QueueAutoTest(const TArray<FString>& Args)
 		UE_LOG(LogKeeper, Display, TEXT("[AUTOTEST] Cola vaciada."));
 		return;
 	}
+	if (Step.Actions.Contains(TEXT("quit")))
+	{
+		GAutoTestWantsQuit = true;
+		if (!GAutoTestWatchdog.IsValid()) GAutoTestWatchdog = FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateStatic(&AutoTestWatchdog), 1.f);
+	}
 	if (Args.Num() > 1) Step.Duration = FMath::Max(FCString::Atof(*Args[1]), 0.f);
 	if (Args.Num() > 2) Step.Rate = FCString::Atof(*Args[2]);
 	AutoTestQueue.Add(Step);
@@ -93,6 +125,7 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		GPendingAutoTest.Reset();
 	}
 	if (AutoTestQueue.Num() == 0) return;
+	GAutoTestLastTick = FPlatformTime::Seconds();
 
 	const FMW19AutoTestStep& Step = AutoTestQueue[0];
 	auto Has = [&Step](const TCHAR* A) { return Step.Actions.Contains(A); };
@@ -195,6 +228,13 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		// "arec": empieza a grabar la salida de audio; "arecstop=<nombre>": la guarda en Saved/AudioRec/<nombre>.wav.
 		if (Has(TEXT("arec")))
 		{
+			// El submix principal se "auto-desactiva" en silencio y en ese estado no agrega nada a la grabación
+			// (AudioMixerSubmix.cpp: el Append está después del early-out): los silencios entre disparos desaparecían y la
+			// línea de tiempo quedaba comprimida. Mientras se graba, el submix principal no se desactiva.
+			if (FAudioDeviceHandle Dev = GetWorld()->GetAudioDevice())
+			{
+				Dev->SetSubmixAutoDisable(&Dev->GetMainSubmixObject(), false);
+			}
 			UAudioMixerBlueprintLibrary::StartRecordingOutput(this, 0.f);
 		}
 		for (const FString& A : Step.Actions)
@@ -204,6 +244,10 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 				const FString Name = A.RightChop(9);
 				const FString Dir = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("AudioRec"));
 				UAudioMixerBlueprintLibrary::StopRecordingOutput(this, EAudioRecordingExportType::WavFile, Name, Dir);
+				if (FAudioDeviceHandle Dev = GetWorld()->GetAudioDevice())
+				{
+					Dev->SetSubmixAutoDisable(&Dev->GetMainSubmixObject(), true);
+				}
 				UE_LOG(LogKeeper, Display, TEXT("[AUTOTEST] audio grabado en %s/%s.wav"), *Dir, *Name);
 			}
 		}
@@ -237,7 +281,7 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		if (Has(TEXT("reload"))) Input_Reload();
 		if (Has(TEXT("inspect"))) Input_Inspect();
 		// Inventario: "interact" mantiene F todo el paso; "switch" / "slot1" / "slot2" cambian de arma;
-		// "spawn=<M4|Kastov762>[:dist]" pone esa arma en el piso delante; "inv" loguea el inventario.
+		// "spawn=<AR15|Kastov762>[:dist]" pone esa arma en el piso delante; "inv" loguea el inventario.
 		if (Has(TEXT("interact"))) SetInteractHeld(true);
 		if (Has(TEXT("switch"))) RequestSwitchWeapon(-1);
 		if (Has(TEXT("slot1"))) RequestSwitchWeapon(0);

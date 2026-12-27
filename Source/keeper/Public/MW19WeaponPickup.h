@@ -38,6 +38,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Replicated, Category = "Pickup")
 	int32 ReserveAmmo = -1;
 
+	// Piezas de la armería con las que cayó (vacío = de fábrica).
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, ReplicatedUsing = OnRep_WeaponData, Category = "Pickup")
+	TArray<TObjectPtr<class UWeaponPartDataAsset>> Parts;
+
 	// Cae y rebota con física (solo en el servidor; los clientes reciben la posición).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Pickup")
 	bool bSimulatePhysics = true;

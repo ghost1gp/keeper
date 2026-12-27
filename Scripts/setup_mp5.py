@@ -235,15 +235,21 @@ weapon.set_editor_property("ads_up_sounds", import_layer([SND + "/wpn/reloads/iw
 weapon.set_editor_property("ads_down_sounds", import_layer([SND + "/wpn/reloads/iw8_mpapa5/wfoly_sm_mpapa5_ads_down.wav"], A + "/foley", kads))
 
 # ---------------- Casquillo 9 mm ----------------
-# No hay vaina de 9 mm con textura: se usa la de 5,56 (latón con fulminante) acortada al largo de la 9x19 (1,9 cm contra 4,5)
-# con CasingScale del Data Asset (el rebuild de la malla no corre en el commandlet sin RHI).
-src = "/Game/_main/fx/rounds/SM_AmmoSpent_556n"
-cas = unreal.load_asset(src)
-ext = cas.get_bounds().box_extent
-axis = max(range(3), key=lambda i: [ext.x, ext.y, ext.z][i])
-casing_scale = [1.04, 1.04, 1.04]
-casing_scale[axis] = 1.9 / (2.0 * [ext.x, ext.y, ext.z][axis])
-log("casquillo 9 mm: 556n con escala %s" % casing_scale)
+# La vaina real de 9 mm (SM_AmmoSpent_9p, ammo_spent_9p de MWII) y sus rebotes blt_case_bounce_9 los importa
+# Scripts/audio/iw_weapon_bank.py. Si todavía no existe, se usa la de 5,56 acortada al largo de la 9x19 (1,9 cm contra
+# 4,5) con CasingScale del Data Asset (el rebuild de la malla no corre en el commandlet sin RHI).
+if EAL.does_asset_exist("/Game/_main/fx/rounds/SM_AmmoSpent_9p"):
+    cas = unreal.load_asset("/Game/_main/fx/rounds/SM_AmmoSpent_9p")
+    casing_scale = [1.0, 1.0, 1.0]
+    casing_prefix = "blt_case_bounce_9"
+else:
+    cas = unreal.load_asset("/Game/_main/fx/rounds/SM_AmmoSpent_556n")
+    ext = cas.get_bounds().box_extent
+    axis = max(range(3), key=lambda i: [ext.x, ext.y, ext.z][i])
+    casing_scale = [1.04, 1.04, 1.04]
+    casing_scale[axis] = 1.9 / (2.0 * [ext.x, ext.y, ext.z][axis])
+    casing_prefix = "blt_case_bounce_556"
+log("casquillo: %s escala %s, rebotes %s" % (cas.get_name(), casing_scale, casing_prefix))
 
 # ---------------- Curvas de patrón de recoil ----------------
 # 30 balas: sube en diagonal a la derecha los primeros ~16 tiros y después vira suave hacia arriba a la izquierda.
@@ -294,7 +300,7 @@ weapon.set_editor_property("base_rounds_per_minute", 800.0)
 weapon.set_editor_property("base_magazine_capacity", 30)
 weapon.set_editor_property("casing_mesh", cas)
 weapon.set_editor_property("casing_scale", unreal.Vector(*casing_scale))
-weapon.set_editor_property("casing_sound_prefix", "blt_case_bounce_556")
+weapon.set_editor_property("casing_sound_prefix", casing_prefix)
 weapon.set_editor_property("mag_round_mesh", None)  # el cargador de la MP5 usa j_bullet_01/02, no j_ammo_NN
 # Mira de anillo (tambor del alza, tag_align_gun) alineada con el guion encapuchado del cañón (tag_weapon_focus).
 weapon.set_editor_property("ads_rear_sight_bone", "tag_align_gun")

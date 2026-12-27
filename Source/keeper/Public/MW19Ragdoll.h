@@ -9,6 +9,9 @@
 #include "CoreMinimal.h"
 
 class USkeletalMeshComponent;
+class AActor;
+struct FMW19DeathInfo;
+struct FHitResult;
 
 struct FMW19RagdollTracker
 {
@@ -22,11 +25,39 @@ struct FMW19RagdollTracker
 	void Sample(const USkeletalMeshComponent* Mesh, float DeltaSeconds);
 };
 
+// Trayectoria del cuerpo entre el tiro y el ragdoll (2026-12-27), igual para el personaje y el dummy.
+// Antes el actor se frenaba en seco al morir: en el aire quedaba colgado hasta 0,6 s con el clip, y en slide o corriendo perdía la
+// inercia. Ahora sigue con su velocidad (balística en el aire, fricción en el piso) y suelta el ragdoll antes de tiempo si el clip
+// lo mete en una pared o en el piso, o si se queda sin piso.
+struct FMW19DeathMotion
+{
+	FVector Velocity = FVector::ZeroVector;
+	float GravityZ = -980.f;
+	float AnimTime = 0.f;
+	float Time = 0.f;
+	bool bAir = false;
+	const TCHAR* Reason = TEXT("");   // por qué se soltó
+
+	// ClipSpeed: velocidad que ya trae el clip en tag_origin (se descuenta de la que sigue el actor).
+	void Begin(const AActor* Owner, const USkeletalMeshComponent* Mesh, const FMW19DeathInfo& Info, float ClipLength, const FVector& ClipVelocity, float InGravityZ);
+	// Una vez por cuadro: mueve al actor. true = soltar el ragdoll ahora.
+	bool Tick(AActor* Owner, const USkeletalMeshComponent* Mesh, float DeltaSeconds);
+
+private:
+	FVector PrevHip = FVector::ZeroVector;
+	float StartHipZ = 0.f;
+	float Embed = 0.f;                // cm que estaba metido en una pared
+	bool bPrev = false;
+};
+
 namespace MW19Ragdoll
 {
+	// Tiro a un cuerpo que ya está en ragdoll: empuja el hueso impactado. true = era un ragdoll.
+	bool HitCorpse(const FHitResult& Hit, const FVector& Dir);
 	// Suelta el ragdoll: colisión de cuerpo físico (sigue bloqueando el canal Bullet), velocidades heredadas del tracker
 	// (puede ser null) e impulso de la bala (cm/s de cambio de velocidad en el cuerpo impactado, más un empujón general).
-	void Start(USkeletalMeshComponent* Mesh, const FMW19RagdollTracker* Tracker, const FVector& ShotDir, const FVector& HitPoint, FName HitBone);
+	void Start(USkeletalMeshComponent* Mesh, const FMW19RagdollTracker* Tracker, const FVector& ShotDir, const FVector& HitPoint, FName HitBone,
+		const FVector& BaseVelocity = FVector::ZeroVector);
 	// Cuánto del clip de muerte se reproduce antes de soltar el ragdoll (cg_deathAnimTime, sin pasar del 70 % del clip).
 	float GetDeathAnimTime(float ClipLength);
 	// Vuelve a animado (el dummy al levantarse).

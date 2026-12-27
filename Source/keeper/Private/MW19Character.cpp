@@ -9,11 +9,14 @@
 #include "keeper.h"
 #include "MW19MovementComponent.h"
 #include "MW19AudioComponent.h"
+#include "IWWeaponAudioComponent.h"
+#include "IWWeaponSoundBank.h"
 #include "MW19CameraComponent.h"
 #include "MW19WeaponComponent.h"
 #include "MW19WeaponActor.h"
 #include "MW19WeaponAnimInstance.h"
 #include "MW19ArmsMeshComponent.h"
+#include "WeaponPartDataAsset.h"
 #include "WeaponReceiverDataAsset.h"
 #include "WeaponAnimSet.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -60,10 +63,16 @@
 #include "Engine/DamageEvents.h"
 #include "Sound/SoundSubmix.h"
 #include "SubmixEffects/AudioMixerSubmixEffectDynamicsProcessor.h"
+#include "SubmixEffects/AudioMixerSubmixEffectReverb.h"
+#include "SubmixEffects/SubmixEffectFilter.h"
+#include "AudioMixerBlueprintLibrary.h"
+#include "AudioDevice.h"
 #include "AudioDevice.h"
 
 // Variable de consola con prioridad sobre el stat del arma: -1 (por defecto) = usar FWeaponFeelStats del arma equipada.
 static TAutoConsoleVariable<float> CVarElbowCompressionChar(TEXT("cg_elbowCompression"), -1.f, TEXT("Cuánto se corre el objetivo del codo izquierdo por cada cm que el retroceso empuja el arma hacia el cuerpo. -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarIWFire(TEXT("snd_iwFire"), 1,
+	TEXT("1 = las armas con IWSoundBank en su Data Asset suenan con el sistema de alias de IW; 0 = todas con el sistema anterior (A/B)."), ECVF_Default);
 static float FeelOv(const TAutoConsoleVariable<float>& C, float StatValue)
 {
 	const float V = C.GetValueOnGameThread();
@@ -186,7 +195,7 @@ static TAutoConsoleVariable<float> CVarTracerLength(TEXT("cg_tracerLength"), 300
 static TAutoConsoleVariable<float> CVarTracerSpeedScale(TEXT("cg_tracerSpeedScale"), 1.f, TEXT("Velocidad de la trazadora respecto de la bala (más lenta = se ve más)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTracerMinTime(TEXT("cg_tracerMinTime"), 0.07f, TEXT("Tiempo mínimo (s) que tarda la trazadora en llegar (a pocos metros la bala real llega en menos de un cuadro y no se vería)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTracerStartDepth(TEXT("cg_tracerStartDepth"), 100.f, TEXT("Distancia al ojo (cm) donde nace la trazadora, sobre la línea de la boca del cañón tal como se ve."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarTracerSkip(TEXT("cg_tracerSkip"), 0.f, TEXT("cm desde el cañón donde empieza a verse la trazadora."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerSkip(TEXT("cg_tracerSkip"), 700.f, TEXT("cm desde el cañón donde empieza a verse la trazadora."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarBulletGravityScale(TEXT("bg_bulletGravityScale"), 1.f, TEXT("Gravedad de las balas respecto de la del mundo (1 = caída real)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarBulletDrag(TEXT("bg_bulletDrag"), 0.f, TEXT("Arrastre de las balas (1/s; 0 = sin resistencia del aire)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarBulletLifetime(TEXT("bg_bulletLifetime"), 3.f, TEXT("Segundos máximos de vuelo de una bala."), ECVF_Default);
@@ -195,17 +204,31 @@ static TAutoConsoleVariable<int32> CVarCasings(TEXT("cg_casings"), 1, TEXT("Casq
 static TAutoConsoleVariable<float> CVarPenetrationScale(TEXT("cg_penetrationScale"), 1.f,
 	TEXT("Escala del poder de penetración de todas las armas (0 = sin wallbang)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarPenetrationLog(TEXT("cg_penetrationLog"), 1, TEXT("1 = log [WALLBANG] de cada capa atravesada o que frena la bala."), ECVF_Default);
-static TAutoConsoleVariable<FString> CVarTracerRounds(TEXT("cg_tracerRounds"), TEXT("10,20,30"), TEXT("Balas del cargador (contando desde lleno) que son trazadoras, separadas por coma."), ECVF_Default);
+static TAutoConsoleVariable<FString> CVarTracerRounds(TEXT("cg_tracerRounds"), TEXT("all"), TEXT("Balas trazadoras: all = todas (MW19); o las del cargador contando desde lleno, separadas por coma (10,20,30)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarAtmoScale(TEXT("snd_atmoScale"), 1.f, TEXT("Escala de la capa de aire del ambiente por tiro (FireSounds.AtmoExterior / AtmoInterior)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTailCutFade(TEXT("snd_tailCutFade"), 0.25f, TEXT("Fundido (s) con el que se apaga una cola abierta vieja cuando hay más de snd_tailVoices."), ECVF_Default);
-// Bus del arma del jugador con compresor (video 2026-11-30 00-38-53.mp4: el tiro de MW19 es un bloque plano de -1 a -3 dB
-// durante ~100 ms). Se aplica a las capas cercanas (estampido, LFE, mecánica, primer/último tiro, foley).
-static TAutoConsoleVariable<int32> CVarWeaponComp(TEXT("snd_weaponComp"), 0, TEXT("1 = capas cercanas del arma por un compresor, 0 = directo. Medido: en 100 ms el tiro de MW19 no es más plano que el de keeper, así que va apagado."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarWeaponCompThreshold(TEXT("snd_weaponCompThreshold"), -18.f, TEXT("Compresor del arma: umbral (dB)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarWeaponCompRatio(TEXT("snd_weaponCompRatio"), 6.f, TEXT("Compresor del arma: relación."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarWeaponCompAttack(TEXT("snd_weaponCompAttack"), 0.5f, TEXT("Compresor del arma: ataque (ms)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarWeaponCompRelease(TEXT("snd_weaponCompRelease"), 80.f, TEXT("Compresor del arma: liberación (ms)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarWeaponCompGain(TEXT("snd_weaponCompGain"), 8.f, TEXT("Compresor del arma: ganancia de salida (dB)."), ECVF_Default);
+// Bus del arma del jugador (2026-12-10): SMX_WeaponFire (asset) con una cadena DSP nativa armada en tiempo de ejecución
+// (UAudioMixerBlueprintLibrary::AddSubmixEffect): compresor rápido que junta las capas (estampido + LFE + mecánica) en un
+// solo golpe y limitador suave que evita la saturación en ráfaga. Los wavs de IW vienen todos normalizados a 0 dB y sin la
+// cadena dinámica del motor IW: sumados pegaban picos de +4..+8 dBFS y sonaban secos. Valores leídos en cada tiro (en vivo).
+static TAutoConsoleVariable<int32> CVarWeaponComp(TEXT("snd_weaponComp"), 1, TEXT("1 = capas cercanas del arma por compresor + limitador (SMX_WeaponFire); 0 = efectos en bypass."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompThreshold(TEXT("snd_weaponCompThreshold"), -14.f, TEXT("Compresor del arma: umbral (dB)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompRatio(TEXT("snd_weaponCompRatio"), 4.f, TEXT("Compresor del arma: relación."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompKnee(TEXT("snd_weaponCompKnee"), 6.f, TEXT("Compresor del arma: ancho de la rodilla (dB)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompAttack(TEXT("snd_weaponCompAttack"), 4.f, TEXT("Compresor del arma: ataque (ms). 4 ms deja pasar el transitorio del estampido."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompRelease(TEXT("snd_weaponCompRelease"), 70.f, TEXT("Compresor del arma: liberación (ms). ~70 ms: suelta entre tiros a 800-900 RPM."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponCompGain(TEXT("snd_weaponCompGain"), 3.f, TEXT("Compresor del arma: ganancia de compensación (dB)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponLimitThreshold(TEXT("snd_weaponLimitThreshold"), -6.f, TEXT("Limitador del arma: techo (dBFS). Medido: el limitador nativo deja pasar ~5 dB en el transitorio del tiro (con lookahead 5 ms), así que -6 da picos reales de ~-1 dBFS."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponLimitKnee(TEXT("snd_weaponLimitKnee"), 3.f, TEXT("Limitador del arma: rodilla (dB; > 0 = limitador suave)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarWeaponLimitRelease(TEXT("snd_weaponLimitRelease"), 50.f, TEXT("Limitador del arma: liberación (ms)."), ECVF_Default);
+// Envío a reverb (SMX_WeaponReverb: pasa-altos + SubmixEffectReverb) con nivel y sala según QueryAcousticEnvironment.
+static TAutoConsoleVariable<int32> CVarWeaponReverb(TEXT("snd_weaponReverb"), 1, TEXT("1 = envío del estampido a la reverb de sala (SMX_WeaponReverb) según interior/exterior."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarReverbSendIndoor(TEXT("snd_reverbSendIndoor"), 0.3f, TEXT("Nivel de envío a reverb en interior (lineal, escala con el encierro)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarReverbSendOutdoor(TEXT("snd_reverbSendOutdoor"), 0.12f, TEXT("Nivel de envío a reverb en exterior (lineal, sube en cañón urbano)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarReverbHPF(TEXT("snd_reverbHPF"), 250.f, TEXT("Pasa-altos (Hz) antes de la reverb: el sub no se embarra en la sala."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarReverbLog(TEXT("snd_reverbLog"), 0, TEXT("1 = log [WPNREVERB] cuando cambia la sala de la reverb del arma."), ECVF_Default);
+// Micro-variación de pitch por disparo (misma para todas las capas del tiro): rompe el efecto metralleta en ráfaga.
+static TAutoConsoleVariable<float> CVarFirePitchVar(TEXT("snd_firePitchVar"), 0.025f, TEXT("Variación aleatoria de pitch por disparo (fracción; 0,025 = ±2,5 %)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarAdsAfterRaiseLead(TEXT("cg_adsAfterRaiseLead"), 0.5f, TEXT("Con el ADS apretado al cambiar de arma, el ADS entra cuando a la subida del arma le quedan estos segundos (0,5: entra a los ~1,1 s, cuando la subida visible terminó; con 0,1 esperaba al asentamiento, 1,55 s)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarSwayPlayerTurnOnly(TEXT("cg_swayPlayerTurnOnly"), 1, TEXT("1 = el sway (idle, arrastre al girar) solo reacciona al giro del jugador, no al retroceso. 0 = como antes."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarSndDebugLayers(TEXT("snd_debugLayers"), 0, TEXT("1 = escribe [SNDLAYER] con cada capa de sonido del arma que suena (tiempo de juego y real)."), ECVF_Default);
@@ -221,6 +244,23 @@ static TAutoConsoleVariable<float> CVarFlinchMin(TEXT("bg_viewKickMin"), 5.f, TE
 static TAutoConsoleVariable<float> CVarFlinchMax(TEXT("bg_viewKickMax"), 90.f, TEXT("Flinch: kick base máximo (grados, motor IW: 90)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarFlinchVm(TEXT("cg_flinchViewmodel"), -1.f, TEXT("Flinch: escala de la sacudida del arma (torso) al recibir daño. 0 = solo el giro de la mira."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarFlinchWeaponScale(TEXT("cg_flinchWeaponScale"), -1.f, TEXT("Flinch: escala del tipo de arma (MW19 GSC: rifles/default 0,05, pistola 0,25, DMR 0,2, k98 0,08, sniper 0,85). -1 = FlinchWeaponScale del arma."), ECVF_Default);
+
+// snd_setSubmixParent <hijo> <padre>: cambia el padre de una submezcla (asset). Lo usa Scripts/audio/weapon_fire_mix_1210.py
+// porque ParentSubmix es de solo lectura desde Python; el script guarda el asset después.
+static FAutoConsoleCommand GSetSubmixParentCommand(
+	TEXT("snd_setSubmixParent"),
+	TEXT("snd_setSubmixParent <ruta submezcla hija> <ruta submezcla padre>: cambia el padre (marca el asset para guardar)."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		if (Args.Num() < 2) return;
+		USoundSubmix* Child = LoadObject<USoundSubmix>(nullptr, *Args[0]);
+		USoundSubmixBase* Parent = LoadObject<USoundSubmixBase>(nullptr, *Args[1]);
+		if (Child && Parent)
+		{
+			Child->SetParentSubmix(Parent, true);
+			UE_LOG(LogKeeper, Display, TEXT("[WPNMIX] %s -> padre %s"), *Child->GetName(), *Parent->GetName());
+		}
+	}));
 
 // cg_testFlinch <daño>: aplica el flinch al personaje local como si recibiera ese daño (para medir sin que nadie dispare).
 static FAutoConsoleCommandWithWorldAndArgs GTestFlinchCommand(
@@ -377,7 +417,7 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	WeaponComponent = CreateDefaultSubobject<UMW19WeaponComponent>(TEXT("WeaponComponent"));
 
 	// Loadout de prueba: la primaria la da el Blueprint (EquipWeapon); la secundaria, esta (se puede cambiar en el BP).
-	DefaultSecondaryWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_M4.DA_Weapon_M4")));
+	DefaultSecondaryWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_AR15.DA_Weapon_AR15")));
 	bReplicates = true;
 
 	bUseControllerRotationYaw = true;
@@ -444,6 +484,12 @@ static TAutoConsoleVariable<int32> CVarOwnerBodyShadow(TEXT("cg_ownerBodyShadow"
 void AMW19Character::BeginPlay()
 {
 	Super::BeginPlay();
+	// Sistema de alias de IW: el componente (y su bus) se crea al empezar, no en el primer disparo.
+	if (!IWWeaponAudio)
+	{
+		IWWeaponAudio = NewObject<UIWWeaponAudioComponent>(this, TEXT("IWWeaponAudio"));
+		IWWeaponAudio->RegisterComponent();
+	}
 	if (MantleComponent) MantleComponent->OnMantleEnded.AddUniqueDynamic(this, &AMW19Character::HandleMantleEnded);
 	if (MantleComponent) MantleComponent->OnMantleStarted.AddUniqueDynamic(this, &AMW19Character::HandleMantleStartedAudio);
 	if (HasAuthority())
@@ -992,6 +1038,8 @@ void AMW19Character::Tick(float DeltaTime)
 static TAutoConsoleVariable<float> CVarAdsFireLockScale(TEXT("cg_adsFireLockScale"), -1.f,
 	TEXT("Fracción del bloqueo de la mira durante el disparo en ADS (1 = fija, 0 = libre como la animación)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarReloadADSDepth(TEXT("cg_reloadADSDepth"), -1.f, TEXT("Recargando en ADS: 1 = el arma queda a la distancia normal del ADS, 0 = la del clip. -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarReloadADSLife(TEXT("cg_reloadADSLife"), -1.f, TEXT("Recargando en ADS: cuánto del vaivén del clip queda en la mira (0 = clavada en el centro). -1 = stats del arma."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarReloadADSLifeLog(TEXT("cg_reloadADSLifeLog"), 0, TEXT("1 = [RELLIFE] por cuadro: posición del foco del clip recargando en ADS."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarAdsFireDepthLock(TEXT("cg_adsFireDepthLock"), -1.f,
 	TEXT("Fracción del movimiento en profundidad (hacia el ojo) de la animación de disparo en ADS que se cancela. -1 = stats del arma."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarAdsAlignMode(
@@ -1086,6 +1134,37 @@ void AMW19Character::UpdateArmsADSAlignment(float DeltaTime)
 				? -BoneInCamera
 				: FVector(0.f, -BoneInCamera.Y, -BoneInCamera.Z);
 			Offset = Correction * ADSAlpha;
+
+			// Recargando apuntando queda el vaivén del clip: la mira se corre un poco con cada golpe del cargador y vuelve sola al
+			// centro (se resta la posición lenta, así un clip que no termina centrado no la deja corrida).
+			// En la mezcla de salida la pose vuelve sola del encuadre del clip al del ADS (6°): ahí no se sigue, el resto se apaga.
+			const float Life = FMath::Max(FeelOv(CVarReloadADSLife, CurrentFeel.ReloadADSLife), 0.f);
+			const UMW19WeaponAnimInstance* LifeAnim = GetArmsAnimInstance();
+			const bool bClipLive = Life > 0.f && BoneInCamera.X > 1.f && LifeAnim && LifeAnim->IsActionPlaying()
+				&& (LifeAnim->CurrentAction == EMW19WeaponAction::Reload || LifeAnim->CurrentAction == EMW19WeaponAction::ReloadEmpty);
+			const FVector2D Raw(BoneInCamera.Y / FMath::Max(BoneInCamera.X, 1.f), BoneInCamera.Z / FMath::Max(BoneInCamera.X, 1.f));
+			if (ReloadFocusWeight <= 0.f)
+			{
+				ReloadFocusSlow = Raw;
+				ReloadFocusKeep = FVector2D::ZeroVector;
+			}
+			ReloadFocusWeight = FMath::FInterpConstantTo(ReloadFocusWeight, bClipLive ? 1.f : 0.f, DeltaTime, bClipLive ? 1.f / 0.3f : 1.f / 0.2f);
+			const float LifeW = FMath::SmoothStep(0.f, 1.f, ReloadFocusWeight) * FMath::SmoothStep(0.5f, 1.f, ADSAlpha);
+			if (bClipLive)
+			{
+				ReloadFocusSlow += (Raw - ReloadFocusSlow) * (1.f - FMath::Exp(-DeltaTime / 0.35f));
+				FVector2D Keep = (Raw - ReloadFocusSlow) * Life;
+				const float KeepLen = Keep.Size();
+				constexpr float KeepMax = 0.035f; // ~35 px a 1080p con el FOV del viewmodel en ADS
+				if (KeepLen > KINDA_SMALL_NUMBER) Keep *= KeepMax * FMath::Tanh(KeepLen / KeepMax) / KeepLen;
+				ReloadFocusKeep = Keep;
+				if (CVarReloadADSLifeLog.GetValueOnGameThread() != 0)
+				{
+					UE_LOG(LogKeeper, Display, TEXT("[RELLIFE] t=%.3f crudo %.4f %.4f lento %.4f %.4f queda %.4f %.4f"), GetWorld()->GetTimeSeconds(), Raw.X, Raw.Y, ReloadFocusSlow.X, ReloadFocusSlow.Y, Keep.X, Keep.Y);
+				}
+			}
+			Offset.Y += ReloadFocusKeep.X * BoneInCamera.X * LifeW;
+			Offset.Z += ReloadFocusKeep.Y * BoneInCamera.X * LifeW;
 
 			if (bDebug && GEngine)
 			{
@@ -1191,6 +1270,7 @@ void AMW19Character::UpdateArmsADSAlignment(float DeltaTime)
 				const FVector Reference = bADSFireLockRefInPose ? ADSFireLockReference
 					: (bADSFocusRefValid ? ADSFocusRef + FVector(DepthCm, 0.f, 0.f) : Current);
 				FVector Delta = Current - Reference;
+				if (IsShotMotionActive()) { Delta = FVector::ZeroVector; } // el clip original va entero
 				const float LockYZ = FMath::Clamp(FeelOv(CVarAdsFireLockScale, CurrentFeel.FireAnimADSLock), 0.f, 1.f);
 				const float LockX = FMath::Max(bADSFireLockDepth ? LockYZ : 0.f, FMath::Clamp(FeelOv(CVarAdsFireDepthLock, CurrentFeel.FireAnimADSDepthLock), 0.f, 1.f));
 				Offset -= FVector(Delta.X * LockX, Delta.Y * LockYZ, Delta.Z * LockYZ) * (ADSFireLockWeight * ADSAlpha);
@@ -1244,6 +1324,9 @@ static TAutoConsoleVariable<float> CVarAdsTurnGap(TEXT("cg_adsTurnGap"), -1.f,
 static TAutoConsoleVariable<float> CVarAdsTurnGapMax(TEXT("cg_adsTurnGapMax"), -1.f,
 	TEXT("Girando en ADS: tope (grados) del atraso alrededor del poste. -1 = stats del arma."), ECVF_Default);
 
+static TAutoConsoleVariable<float> CVarAdsRearRiseMove(TEXT("cg_adsRearRiseMove"), -1.f,
+	TEXT("Caminando en ADS: px (1080p) que el alza sube respecto del poste (miras alineadas). -1 = stats del arma."), ECVF_Default);
+
 void AMW19Character::ApplyADSSightLock(FTransform& InOutArmsRel, float ADSAlpha, float DeltaTime)
 {
 	float Strength = FMath::Clamp(CVarAdsSightLock.GetValueOnGameThread(), 0.f, 1.f) * FMath::SmoothStep(0.5f, 1.f, ADSAlpha);
@@ -1259,6 +1342,11 @@ void AMW19Character::ApplyADSSightLock(FTransform& InOutArmsRel, float ADSAlpha,
 	{
 		Strength *= FMath::Lerp(1.f, FMath::Clamp(FeelOv(CVarReloadADSSightLock, CurrentFeel.ReloadADSSightLock), 0.f, 1.f), FMath::SmoothStep(0.f, 1.f, ReloadADSTiltWeight));
 	}
+	else
+	{
+		// Miras de hierro alineadas: el alza se suelta un poco del poste mientras se recarga (MW19: el poste se corre dentro del aro).
+		Strength *= 1.f - 0.5f * FMath::Clamp(FeelOv(CVarReloadADSLife, CurrentFeel.ReloadADSLife), 0.f, 1.f) * FMath::SmoothStep(0.f, 1.f, ReloadADSTiltWeight);
+	}
 	const UMW19WeaponAnimInstance* GapAnim = GetArmsAnimInstance();
 	const bool bGapFiring = GapAnim && GapAnim->IsFireAnimationActive();
 	// Caminando: el alza se balancea con el paso alrededor del poste (el bloqueo se afloja). Disparando o recargando vuelve
@@ -1266,7 +1354,7 @@ void AMW19Character::ApplyADSSightLock(FTransform& InOutArmsRel, float ADSAlpha,
 	{
 		const float MoveTarget = (bGapFiring || ReloadADSDepthWeight > 0.f) ? 0.f : FMath::SmoothStep(20.f, 120.f, MoveGateSpeed);
 		ADSMoveGapWeight = FMath::FInterpConstantTo(ADSMoveGapWeight, MoveTarget, DeltaTime, 1.f / 0.25f);
-		Strength *= FMath::Lerp(1.f, FMath::Clamp(FeelOv(CVarAdsSightLockMove, CurrentFeel.ADSSightLockMoving), 0.f, 1.f), FMath::SmoothStep(0.f, 1.f, ADSMoveGapWeight));
+		Strength *= FMath::Lerp(1.f, FMath::Clamp(FeelOv(CVarAdsSightLockMove, CurrentFeel.ADSSightLockMoving), -1.f, 1.f), FMath::SmoothStep(0.f, 1.f, ADSMoveGapWeight));
 	}
 	// Girando: el arma se atrasa alrededor del poste (resorte del sway: se queda atrás y al frenar se pasa un poco y vuelve).
 	{
@@ -1401,10 +1489,14 @@ void AMW19Character::ApplyADSSightLock(FTransform& InOutArmsRel, float ADSAlpha,
 	}
 	if (bAlignRearToFront)
 	{
-		ADSSightRefDir = FVector2D::ZeroVector;
+		// En reposo alza y poste alineados. Caminando, en MW el aro queda ~11 px más arriba que el poste.
+		const float VFov = !FirstPersonCamera ? 60.f : (FirstPersonCamera->bEnableFirstPersonFieldOfView && FirstPersonCamera->FirstPersonFieldOfView > 0.f)
+			? FirstPersonCamera->FirstPersonFieldOfView : FirstPersonCamera->FieldOfView;
+		const float RisePx = FeelOv(CVarAdsRearRiseMove, CurrentFeel.ADSRearRiseMovePx) * FMath::SmoothStep(0.f, 1.f, ADSMoveGapWeight);
+		ADSSightRefDir = FVector2D(0.f, -RisePx * FMath::Tan(FMath::DegreesToRadians(VFov * 0.5f)) / 960.f);
 		bADSSightRefValid = true;
 	}
-	if (Strength <= 0.f || !bADSSightRefValid)
+	if (FMath::IsNearlyZero(Strength, 1e-4f) || !bADSSightRefValid)
 	{
 		ApplyReloadRoll(FrontCam);
 		ApplyTurnGap(FrontCam);
@@ -1416,7 +1508,8 @@ void AMW19Character::ApplyADSSightLock(FTransform& InOutArmsRel, float ADSAlpha,
 	const FVector2D Err = Dir - ADSSightRefDir;
 	const FVector RearTarget = RearCam + FVector(0.f, Err.X * RearCam.X, Err.Y * RearCam.X);
 	const FQuat Full = FQuat::FindBetweenNormals((RearCam - FrontCam).GetSafeNormal(), (RearTarget - FrontCam).GetSafeNormal());
-	const FQuat Q = FQuat::Slerp(FQuat::Identity, Full, Strength);
+	// Strength negativa = agranda el desfase que ya trae el paso (Kastov: -0,5 = x1,5).
+	const FQuat Q(Full.GetRotationAxis(), Full.GetAngle() * Strength);
 	// Giro alrededor del guión: la mira delantera queda donde estaba y la trasera vuelve a alinearse.
 	InOutArmsRel.SetLocation(FrontCam + Q.RotateVector(InOutArmsRel.GetLocation() - FrontCam));
 	InOutArmsRel.SetRotation(Q * InOutArmsRel.GetRotation());
@@ -1576,7 +1669,7 @@ void AMW19Character::EquipWeapon(UWeaponReceiverDataAsset* ReceiverData)
 	GiveWeapon(ReceiverData, -1, -1, -1);
 }
 
-void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData, bool bPlayRaise)
+void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, bool bPlayRaise)
 {
 	if (!ReceiverData)
 	{
@@ -1600,7 +1693,13 @@ void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData
 		return;
 	}
 
+	CurrentWeapon->SetPartOverrides(Parts);
 	CurrentWeapon->InitializeWeapon(ReceiverData);
+	// Banco de alias de IW: precarga sus wav al equipar (el primer uso de cada uno llegaba tarde a su tick agendado).
+	if (IWWeaponAudio && ReceiverData->IWSoundBank && IsLocallyControlled())
+	{
+		IWWeaponAudio->PrimeBank(ReceiverData->IWSoundBank);
+	}
 	// Viewmodel: solo lo ve el dueño (en red los demás ven el arma en las manos del cuerpo).
 	CurrentWeapon->SetOwnerVisibility(true, false);
 
@@ -2314,7 +2413,7 @@ void AMW19Character::Input_Fire()
 		bPendingEmptyReload = false;
 		if (ShotsThisTriggerPull == 0)
 		{
-			PlayDryFireSound(); // gatillo apretado de nuevo con el cargador vacío (el último tiro ya sonó con LastShot)
+			if (!PlayIWDryFireSound()) PlayDryFireSound(); // gatillo apretado de nuevo con el cargador vacío (el último tiro ya sonó con LastShot)
 		}
 		if (bAutoReloadOnEmptyTrigger && WeaponComponent->CanReload())
 		{
@@ -2344,7 +2443,10 @@ void AMW19Character::Input_Fire()
 	if (SlidePhase != 0) bSlideFired = true; // disparar saca el arma del gesto de slide a la pose de cadera
 	const bool bLastRoundInMag = WeaponComponent->IsMagazineEmpty();
 	bPendingEmptyReload = bLastRoundInMag;
-	PlayFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine());
+	if (!PlayIWFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine()))
+	{
+		PlayFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine());
+	}
 	++ShotsThisTriggerPull;
 	++TPAnimState.FireCount; // disparo del cuerpo de tercera persona (se replica en UpdateTPAnimState)
 
@@ -2762,13 +2864,15 @@ void AMW19Character::PerformFireTrace()
 				Muzzle = CamT.GetLocation() + Ray * CVarTracerStartDepth.GetValueOnGameThread();
 			}
 		}
-		const FVector ToHit = (HitLocation - Muzzle).GetSafeNormal();
+		// Sin impacto, HitLocation es solo el alcance del trazo (~0,35 s de vuelo): la trazadora sigue de largo hasta cg_tracerLife, como en MW19.
 		const float SpeedMs = CurrentWeapon->GetAggregatedStats().Full.BulletVelocity;
+		const FVector TracerEnd = Hit.bBlockingHit ? HitLocation : HitLocation + (HitLocation - TraceStart).GetSafeNormal() * 300000.f;
+		const FVector ToHit = (TracerEnd - Muzzle).GetSafeNormal();
 		FActorSpawnParameters SP; SP.Owner = this; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 		if (AMW19Tracer* T = GetWorld()->SpawnActor<AMW19Tracer>(AMW19Tracer::StaticClass(), Muzzle, ToHit.Rotation(), SP))
 		{
 			// Arranca un poco adelante del cañón: el arma se dibuja con otro FOV y la punta real no coincide al cm.
-			T->Launch(Muzzle + ToHit * CVarTracerSkip.GetValueOnGameThread(), HitLocation, FMath::Min((SpeedMs > 0.f ? SpeedMs : 600.f) * 100.f * CVarTracerSpeedScale.GetValueOnGameThread(), FVector::Dist(Muzzle, HitLocation) / FMath::Max(CVarTracerMinTime.GetValueOnGameThread(), 0.001f)), CVarTracerLength.GetValueOnGameThread());
+			T->Launch(Muzzle + ToHit * FMath::Min(CVarTracerSkip.GetValueOnGameThread(), FVector::Dist(Muzzle, TracerEnd) * 0.5f), TracerEnd, FMath::Min((SpeedMs > 0.f ? SpeedMs : 600.f) * 100.f * CVarTracerSpeedScale.GetValueOnGameThread(), FVector::Dist(Muzzle, TracerEnd) / FMath::Max(CVarTracerMinTime.GetValueOnGameThread(), 0.001f)), CVarTracerLength.GetValueOnGameThread());
 			if (CVarFireLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[TRACER] de %s a %s (%.0f m/s)"), *Muzzle.ToCompactString(), *HitLocation.ToCompactString(), SpeedMs);
 		}
 	}
@@ -2779,9 +2883,10 @@ void AMW19Character::PerformFireTrace()
 // ---------------- Balística ----------------
 bool AMW19Character::IsTracerRound() const
 {
-	// Trazadoras en balas fijas del cargador (Ghost: la 10, la 20 y la 30), contando desde el cargador lleno:
+	// MW19 (video 2026-12-26): todas las balas son trazadoras. Con cg_tracerRounds "10,20,30" vuelven a ser fijas del cargador, contando desde lleno:
 	// bala N = capacidad - balas que quedan después del tiro. cg_tracers 0 las apaga; cg_tracerRounds las cambia.
 	if (!WeaponComponent) return false;
+	if (CVarTracerRounds.GetValueOnGameThread().TrimStartAndEnd().Equals(TEXT("all"), ESearchCase::IgnoreCase)) return true;
 	const int32 ShotNumber = WeaponComponent->GetMagazineCapacity() - WeaponComponent->GetAmmoInMagazine();
 	TArray<FString> Parts;
 	CVarTracerRounds.GetValueOnGameThread().ParseIntoArray(Parts, TEXT(","), true);
@@ -3040,7 +3145,11 @@ bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 		}
 		B.Traveled += FVector::Dist(B.Pos, NewPos);
 		// Crack supersónico / whiz-by si la bala pasa cerca del oyente (no suena en los primeros metros del propio disparo).
-		if (AudioComponent && B.Vel.SizeSquared() > FMath::Square(30000.f))
+		// Con el sistema de alias de IW el tirador no oye el chasquido de su propia bala (como en MW19). En el sistema anterior
+		// sigue sonando: el filtro de CheckAndPlayBulletWhizBy solo descarta el primer tramo (1,5 m) de la trayectoria.
+		const UWeaponReceiverDataAsset* IWData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+		const bool bOwnBulletIW = IsLocallyControlled() && IWData && IWData->IWSoundBank && CVarIWFire.GetValueOnGameThread() != 0;
+		if (AudioComponent && !bOwnBulletIW && B.Vel.SizeSquared() > FMath::Square(30000.f))
 		{
 			AudioComponent->CheckAndPlayBulletWhizBy(B.Pos, NewPos);
 		}
@@ -3098,6 +3207,7 @@ void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir,
 		UE_LOG(LogKeeper, Display, TEXT("[BULLET] impacto en %s a %.1f m (%s)"), *Hit.ImpactPoint.ToCompactString(), DistanceCm / 100.f,
 			Hit.GetActor() ? *Hit.GetActor()->GetActorLabel() : TEXT("?"));
 	}
+	MW19Ragdoll::HitCorpse(Hit, Dir);
 	if (Hit.GetActor())
 	{
 		const float Damage = ComputeShotDamage(DistanceCm, Hit.BoneName) * DamageScale;
@@ -3315,7 +3425,8 @@ USoundConcurrency* AMW19Character::GetWeaponConcurrency(TObjectPtr<USoundConcurr
 	return Slot;
 }
 
-void AMW19Character::PlayWeaponSoundLayer(const TArray<TObjectPtr<USoundBase>>& Variations, float Volume, USoundConcurrency* Concurrency, float FadeAfterSec)
+void AMW19Character::PlayWeaponSoundLayer(const TArray<TObjectPtr<USoundBase>>& Variations, float Volume, USoundConcurrency* Concurrency, float FadeAfterSec,
+	float Pitch, float ReverbSend)
 {
 	if (Volume <= 0.f)
 	{
@@ -3325,60 +3436,179 @@ void AMW19Character::PlayWeaponSoundLayer(const TArray<TObjectPtr<USoundBase>>& 
 	{
 		if (CVarSndDebugLayers.GetValueOnGameThread() != 0)
 		{
-			UE_LOG(LogKeeper, Display, TEXT("[SNDLAYER] t=%.4f real=%.4f %s vol %.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
-				FPlatformTime::Seconds(), *Sound->GetName(), Volume);
+			UE_LOG(LogKeeper, Display, TEXT("[SNDLAYER] t=%.4f real=%.4f %s vol %.2f pitch %.3f rvb %.2f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f,
+				FPlatformTime::Seconds(), *Sound->GetName(), Volume, Pitch, ReverbSend);
 		}
-		// Capas cercanas del arma del jugador por el bus con compresor (o directo al master si snd_weaponComp 0).
-		// Apagado no se toca nada: los sonidos pueden traer su propia submezcla en el asset (pisarla con "ninguna" bajaba
-		// el golpe ~7 dB).
-		if (CVarWeaponComp.GetValueOnGameThread() != 0)
+		// Capas cercanas del arma del jugador siempre por el bus del arma (SMX_WeaponFire, asset: la referencia se puede
+		// guardar sin problema). snd_weaponComp 0 pone los efectos en bypass sin cambiar el ruteo.
+		if (USoundSubmix* Bus = GetWeaponFireSubmix())
 		{
 			Sound->bEnableBaseSubmix = true;
-			Sound->SoundSubmixObject = GetWeaponFireSubmix();
+			Sound->SoundSubmixObject = Bus;
 		}
-		if (FadeAfterSec > KINDA_SMALL_NUMBER && GetWorld())
+		UWorld* World = GetWorld();
+		const bool bSend = ReverbSend > KINDA_SMALL_NUMBER && WeaponReverbSubmix != nullptr;
+		if ((FadeAfterSec > KINDA_SMALL_NUMBER || bSend) && World)
 		{
-			// Con corte de cola: se guarda el componente y se desvanece a los FadeAfterSec.
-			if (UAudioComponent* AC = UGameplayStatics::SpawnSound2D(this, Sound, Volume, 1.f, 0.f, Concurrency, false, true))
+			// Con componente: envío a la reverb (antes de Play) y/o corte de cola a los FadeAfterSec.
+			if (UAudioComponent* AC = UGameplayStatics::CreateSound2D(this, Sound, Volume, Pitch, 0.f, Concurrency, false, true))
 			{
-				TWeakObjectPtr<UAudioComponent> WeakAC(AC);
-				FTimerHandle H;
-				GetWorld()->GetTimerManager().SetTimer(H, FTimerDelegate::CreateLambda([WeakAC]() { if (WeakAC.IsValid()) WeakAC->FadeOut(0.1f, 0.f); }), FadeAfterSec, false);
+				if (bSend)
+				{
+					AC->SetSubmixSend(WeaponReverbSubmix, ReverbSend);
+				}
+				AC->Play();
+				if (FadeAfterSec > KINDA_SMALL_NUMBER)
+				{
+					TWeakObjectPtr<UAudioComponent> WeakAC(AC);
+					FTimerHandle H;
+					World->GetTimerManager().SetTimer(H, FTimerDelegate::CreateLambda([WeakAC]() { if (WeakAC.IsValid()) WeakAC->FadeOut(0.1f, 0.f); }), FadeAfterSec, false);
+				}
 			}
 			return;
 		}
-		UGameplayStatics::PlaySound2D(this, Sound, Volume, 1.f, 0.f, Concurrency, this);
+		UGameplayStatics::PlaySound2D(this, Sound, Volume, Pitch, 0.f, Concurrency, this);
 	}
 }
 
 USoundSubmix* AMW19Character::GetWeaponFireSubmix()
 {
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
 	if (!WeaponFireSubmix)
 	{
-		WeaponFireSubmix = NewObject<USoundSubmix>(this, TEXT("WeaponFireSubmix"));
-		WeaponFireCompressor = NewObject<USubmixEffectDynamicsProcessorPreset>(this, TEXT("WeaponFireCompressor"));
-		WeaponFireSubmix->SubmixEffectChain.Add(WeaponFireCompressor);
-		if (UWorld* World = GetWorld())
+		WeaponFireSubmix = LoadObject<USoundSubmix>(nullptr, TEXT("/Game/_main/audio/mix/SMX_WeaponFire.SMX_WeaponFire"));
+		WeaponReverbSubmix = LoadObject<USoundSubmix>(nullptr, TEXT("/Game/_main/audio/mix/SMX_WeaponReverb.SMX_WeaponReverb"));
+		if (!WeaponFireSubmix)
 		{
-			if (FAudioDeviceHandle Device = World->GetAudioDevice())
-			{
-				Device->RegisterSoundSubmix(WeaponFireSubmix, true);
-			}
+			UE_LOG(LogKeeper, Warning, TEXT("[WPNMIX] falta /Game/_main/audio/mix/SMX_WeaponFire (Scripts/audio/weapon_fire_mix_1210.py): el arma suena sin bus."));
+			return nullptr;
 		}
+		WeaponFireCompressor = NewObject<USubmixEffectDynamicsProcessorPreset>(this, TEXT("WeaponFireCompressor"));
+		WeaponFireLimiter = NewObject<USubmixEffectDynamicsProcessorPreset>(this, TEXT("WeaponFireLimiter"));
+		WeaponReverbFilter = NewObject<USubmixEffectFilterPreset>(this, TEXT("WeaponReverbFilter"));
+		WeaponReverbPreset = NewObject<USubmixEffectReverbPreset>(this, TEXT("WeaponReverbPreset"));
+	}
+	// Cadena en el dispositivo de audio de este mundo (una vez por dispositivo; se limpia antes por si otro personaje local
+	// la había armado con sus presets).
+	const FAudioDeviceHandle Device = World->GetAudioDevice();
+	const int32 DeviceId = Device.IsValid() ? (int32)Device.GetDeviceID() : INDEX_NONE;
+	if (DeviceId != INDEX_NONE && DeviceId != WeaponMixDeviceId)
+	{
+		WeaponMixDeviceId = DeviceId;
+		UAudioMixerBlueprintLibrary::ClearSubmixEffects(this, WeaponFireSubmix);
+		UAudioMixerBlueprintLibrary::AddSubmixEffect(this, WeaponFireSubmix, WeaponFireCompressor);
+		UAudioMixerBlueprintLibrary::AddSubmixEffect(this, WeaponFireSubmix, WeaponFireLimiter);
+		if (WeaponReverbSubmix)
+		{
+			UAudioMixerBlueprintLibrary::ClearSubmixEffects(this, WeaponReverbSubmix);
+			UAudioMixerBlueprintLibrary::AddSubmixEffect(this, WeaponReverbSubmix, WeaponReverbFilter);
+			UAudioMixerBlueprintLibrary::AddSubmixEffect(this, WeaponReverbSubmix, WeaponReverbPreset);
+		}
+		WeaponReverbDecayApplied = -1.f;
+		UE_LOG(LogKeeper, Display, TEXT("[WPNMIX] cadena armada en el dispositivo %d: compresor + limitador%s"), DeviceId,
+			WeaponReverbSubmix ? TEXT(", pasa-altos + reverb de envío") : TEXT(" (sin SMX_WeaponReverb)"));
 	}
 	// Los valores se leen en cada tiro: así se calibran en vivo por consola.
-	FSubmixEffectDynamicsProcessorSettings S = WeaponFireCompressor->GetSettings();
-	S.DynamicsProcessorType = ESubmixEffectDynamicsProcessorType::Compressor;
-	S.PeakMode = ESubmixEffectDynamicsPeakMode::Peak;
-	S.ThresholdDb = CVarWeaponCompThreshold.GetValueOnGameThread();
-	S.Ratio = CVarWeaponCompRatio.GetValueOnGameThread();
-	S.KneeBandwidthDb = 4.f;
-	S.LookAheadMsec = 2.f;
-	S.AttackTimeMsec = CVarWeaponCompAttack.GetValueOnGameThread();
-	S.ReleaseTimeMsec = CVarWeaponCompRelease.GetValueOnGameThread();
-	S.OutputGainDb = CVarWeaponCompGain.GetValueOnGameThread();
-	WeaponFireCompressor->SetSettings(S);
+	const bool bBypass = CVarWeaponComp.GetValueOnGameThread() == 0;
+	{
+		FSubmixEffectDynamicsProcessorSettings S = WeaponFireCompressor->GetSettings();
+		S.DynamicsProcessorType = ESubmixEffectDynamicsProcessorType::Compressor;
+		S.PeakMode = ESubmixEffectDynamicsPeakMode::Peak;
+		S.LinkMode = ESubmixEffectDynamicsChannelLinkMode::Average;
+		S.ThresholdDb = CVarWeaponCompThreshold.GetValueOnGameThread();
+		S.Ratio = FMath::Max(CVarWeaponCompRatio.GetValueOnGameThread(), 1.f);
+		S.KneeBandwidthDb = FMath::Max(CVarWeaponCompKnee.GetValueOnGameThread(), 0.f);
+		S.LookAheadMsec = 2.f;
+		S.AttackTimeMsec = CVarWeaponCompAttack.GetValueOnGameThread();
+		S.ReleaseTimeMsec = CVarWeaponCompRelease.GetValueOnGameThread();
+		S.OutputGainDb = CVarWeaponCompGain.GetValueOnGameThread();
+		S.bBypass = bBypass;
+		WeaponFireCompressor->SetSettings(S);
+	}
+	{
+		FSubmixEffectDynamicsProcessorSettings L = WeaponFireLimiter->GetSettings();
+		L.DynamicsProcessorType = ESubmixEffectDynamicsProcessorType::Limiter;
+		L.PeakMode = ESubmixEffectDynamicsPeakMode::Peak;
+		L.LinkMode = ESubmixEffectDynamicsChannelLinkMode::Peak;
+		L.ThresholdDb = CVarWeaponLimitThreshold.GetValueOnGameThread();
+		L.KneeBandwidthDb = FMath::Max(CVarWeaponLimitKnee.GetValueOnGameThread(), 0.f);
+		L.LookAheadMsec = 5.f;
+		L.bAnalogMode = false; // envolvente digital: agarra el pico sin el retardo "analógico" (con analógico pasaba ~4 dB por encima del techo)
+		L.AttackTimeMsec = 1.f;
+		L.ReleaseTimeMsec = CVarWeaponLimitRelease.GetValueOnGameThread();
+		L.OutputGainDb = 0.f;
+		L.bBypass = bBypass;
+		WeaponFireLimiter->SetSettings(L);
+	}
 	return WeaponFireSubmix;
+}
+
+void AMW19Character::RouteToWeaponBus(USoundBase* Sound)
+{
+	if (Sound)
+	{
+		if (USoundSubmix* Bus = GetWeaponFireSubmix())
+		{
+			Sound->bEnableBaseSubmix = true;
+			Sound->SoundSubmixObject = Bus;
+		}
+	}
+}
+
+float AMW19Character::UpdateWeaponReverb(const FMW19AcousticEnv* Env)
+{
+	if (!WeaponReverbSubmix || !WeaponReverbPreset || CVarWeaponReverb.GetValueOnGameThread() == 0)
+	{
+		return 0.f;
+	}
+	const bool bIndoor = Env && Env->bIndoor;
+	const float Openness = Env ? FMath::Clamp(Env->Openness, 0.f, 1.f) : 1.f;
+	// Sala: en interior la cola crece con el tamaño (pared media) y las primeras reflexiones llegan con el eco de la sala;
+	// afuera, cola larga y difusa sin reflexiones tempranas fuertes (las ponen las reflexiones de IW según las paredes).
+	const float MeanWallM = Env ? FMath::Min(Env->MeanWallCm, 5000.f) / 100.f : 50.f;
+	const float Decay = bIndoor ? FMath::Clamp(0.35f + MeanWallM * 0.08f, 0.45f, 1.4f) : FMath::Lerp(1.9f, 1.4f, 1.f - Openness);
+	if (bIndoor != bWeaponReverbIndoorApplied || FMath::Abs(Decay - WeaponReverbDecayApplied) > 0.05f)
+	{
+		bWeaponReverbIndoorApplied = bIndoor;
+		WeaponReverbDecayApplied = Decay;
+		FSubmixEffectReverbSettings R = WeaponReverbPreset->GetSettings();
+		R.bBypassEarlyReflections = false;
+		R.bBypassLateReflections = false;
+		R.ReflectionsDelay = bIndoor ? FMath::Clamp((Env ? Env->EchoDelaySec : 0.02f) * 0.5f, 0.004f, 0.05f) : 0.03f;
+		R.ReflectionsGain = bIndoor ? 0.9f : 0.15f;
+		R.LateDelay = bIndoor ? 0.015f : 0.04f;
+		R.LateGain = bIndoor ? 1.f : 0.7f;
+		R.DecayTime = Decay;
+		R.DecayHFRatio = bIndoor ? 0.7f : 0.45f;
+		R.Density = bIndoor ? 0.9f : 0.5f;
+		R.Diffusion = bIndoor ? 0.9f : 0.6f;
+		R.GainHF = bIndoor ? 0.8f : 0.6f;
+		R.AirAbsorptionGainHF = 0.99f;
+		R.Gain = 1.f;
+		R.WetLevel = 1.f;
+		R.DryLevel = 0.f; // bus de envío: solo la cola
+		R.bBypass = false;
+		WeaponReverbPreset->SetSettings(R);
+		FSubmixEffectFilterSettings F;
+		F.FilterType = ESubmixFilterType::HighPass;
+		F.FilterAlgorithm = ESubmixFilterAlgorithm::StateVariable;
+		F.FilterFrequency = FMath::Max(CVarReverbHPF.GetValueOnGameThread(), 20.f);
+		F.FilterQ = 0.7f;
+		WeaponReverbFilter->SetSettings(F);
+		if (CVarReverbLog.GetValueOnGameThread() != 0)
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[WPNREVERB] %s decay %.2f s, pared media %.1f m, apertura %.2f"), bIndoor ? TEXT("interior") : TEXT("exterior"),
+				Decay, MeanWallM, Openness);
+		}
+	}
+	// Envío: interior sube con el encierro (EchoGain); afuera, poco en campo abierto y más en cañón urbano.
+	return bIndoor
+		? CVarReverbSendIndoor.GetValueOnGameThread() * FMath::Lerp(0.6f, 1.f, Env ? FMath::Clamp(Env->EchoGain, 0.f, 1.f) : 0.5f)
+		: CVarReverbSendOutdoor.GetValueOnGameThread() * FMath::Lerp(1.f, 0.5f, Openness);
 }
 
 void AMW19Character::PlayReflectionAt(USoundBase* Sound, const FVector& Location, float Volume, float DelaySec, float HighPassHz)
@@ -3401,6 +3631,7 @@ void AMW19Character::PlayReflectionAt(USoundBase* Sound, const FVector& Location
 	auto Play = [WeakThis, WeakSound, Location, Volume, HighPassHz]()
 	{
 		if (!WeakThis.IsValid() || !WeakSound.IsValid()) return;
+		WeakThis->RouteToWeaponBus(WeakSound.Get());
 		if (UAudioComponent* AC = UGameplayStatics::SpawnSoundAtLocation(WeakThis.Get(), WeakSound.Get(), Location, FRotator::ZeroRotator,
 			Volume, 1.f, 0.f, WeakThis->ReflectionAttenuation, WeakThis->GetWeaponConcurrency(WeakThis->ReflConcurrency, CVarReflVoices.GetValueOnGameThread(), 0.1f)))
 		{
@@ -3434,7 +3665,8 @@ void AMW19Character::GetFireOriginAndDirection(FVector& OutOrigin, FVector& OutD
 	// quedaba 0,17° arriba del centro con el arma quieta: la mira trasera real no coincide con tag_align_gun.)
 	const FTransform Sight = CurrentWeapon->GetAimFocusTransform();
 	const FTransform Cam = FirstPersonCamera->GetComponentTransform();
-	const FVector AxisCam = Cam.InverseTransformPositionNoScale(Sight.GetLocation());
+	// Sin el movimiento por tiro (solo visual): en rafaga la mira baja ~1 grado y en MW19 la bala sigue yendo al centro.
+	const FVector AxisCam = ShotMotionCam.InverseTransformPosition(Cam.InverseTransformPositionNoScale(Sight.GetLocation()));
 	if (AxisCam.X <= 1.f)
 	{
 		return;
@@ -3538,6 +3770,52 @@ void AMW19Character::ApplyFlinch(float Damage)
 	UE_LOG(LogKeeper, Verbose, TEXT("[FLINCH] daño %.1f -> %.3f° (tipo %.3f, resistencia %.2f)"), Damage, Deg, TypeScale, Resist);
 }
 
+// ---------------- Sistema de alias de IW (aislado; ver IWWeaponAudioComponent) ----------------
+
+bool AMW19Character::PlayIWFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterShot)
+{
+	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	if (!Data || !Data->IWSoundBank || CVarIWFire.GetValueOnGameThread() == 0)
+	{
+		return false;
+	}
+	if (!IWWeaponAudio)
+	{
+		IWWeaponAudio = NewObject<UIWWeaponAudioComponent>(this, TEXT("IWWeaponAudio"));
+		IWWeaponAudio->RegisterComponent();
+	}
+	FIWFireContext Ctx;
+	Ctx.bADS = bCommittedAimState;
+	Ctx.bFirstShotOfPull = bFirstShotOfPull;
+	Ctx.bSemiAuto = WeaponComponent && WeaponComponent->IsSemiAuto();
+	Ctx.AmmoLeftAfterShot = AmmoLeftAfterShot;
+	Ctx.ListenerLocation = FirstPersonCamera ? FirstPersonCamera->GetComponentLocation() : GetActorLocation();
+	Ctx.ShotIntervalSec = WeaponComponent ? 60.f / FMath::Max(WeaponComponent->RoundsPerMinute, 1.f) : 0.f;
+	const FIWFireResult R = IWWeaponAudio->PlayFire(Data->IWSoundBank, Ctx);
+	++TestSndShots;
+	TestSndFirst += R.bFirst ? 1 : 0;
+	TestSndLastClick += R.bLast ? 1 : 0;
+	TestSndAtmo += R.bAtmo ? 1 : 0;
+	return true;
+}
+
+bool AMW19Character::PlayIWDryFireSound()
+{
+	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	if (!Data || !Data->IWSoundBank || CVarIWFire.GetValueOnGameThread() == 0)
+	{
+		return false;
+	}
+	if (!IWWeaponAudio)
+	{
+		IWWeaponAudio = NewObject<UIWWeaponAudioComponent>(this, TEXT("IWWeaponAudio"));
+		IWWeaponAudio->RegisterComponent();
+	}
+	++TestSndDry;
+	IWWeaponAudio->PlayDryFire(Data->IWSoundBank, bCommittedAimState);
+	return true;
+}
+
 void AMW19Character::PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterShot)
 {
 	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
@@ -3560,10 +3838,24 @@ void AMW19Character::PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterSh
 	const TArray<TObjectPtr<USoundBase>>& ShotLayer = (bLast && S.LastShotFire.Num() > 0) ? S.LastShotFire : S.Shot;
 	++TestSndShots;
 	if (&ShotLayer == &S.LastShotFire) ++TestSndLastFire;
+	// Lectura acústica de sala (techo + 8 rayos, cacheada): la misma para la reverb de envío, atmo, cola distante y ecos.
+	FMW19AcousticEnv Env;
+	const bool bUseEnv = AudioComponent && FirstPersonCamera && CVarFireAcousticEnv.GetValueOnGameThread() != 0;
+	if (bUseEnv)
+	{
+		Env = AudioComponent->QueryAcousticEnvironment(FirstPersonCamera->GetComponentLocation());
+	}
+	// Bus del arma (compresor + limitador) armado antes de la primera capa; envío a la reverb de sala según el entorno.
+	GetWeaponFireSubmix();
+	const float RvbSend = UpdateWeaponReverb(bUseEnv ? &Env : nullptr);
+	// Micro-variación de tono por disparo, la misma para todas las capas del tiro (estampido, sub, mecánica, clics): rompe
+	// la repetición en ráfaga sin desfasar las capas entre sí.
+	const float PitchVar = FMath::Clamp(CVarFirePitchVar.GetValueOnGameThread(), 0.f, 0.2f);
+	const float ShotPitch = 1.f + FMath::FRandRange(-PitchVar, PitchVar);
 	PlayWeaponSoundLayer(ShotLayer, S.Volume * S.ShotVolume * ShotGain, GetWeaponConcurrency(ShotConcurrency, CVarShotVoices.GetValueOnGameThread(), 0.08f),
-		CVarShotFade.GetValueOnGameThread() >= 0.f ? CVarShotFade.GetValueOnGameThread() : S.ShotFadeSec);
-	// El sub no baja en ráfaga: es el "retumbe" (en full auto sonaba sin potencia).
-	PlayWeaponSoundLayer(S.ShotLFE, S.Volume * S.LFEVolume, GetWeaponConcurrency(LFEConcurrency, CVarShotVoices.GetValueOnGameThread(), 0.08f));
+		CVarShotFade.GetValueOnGameThread() >= 0.f ? CVarShotFade.GetValueOnGameThread() : S.ShotFadeSec, ShotPitch, RvbSend);
+	// El sub no baja en ráfaga: es el "retumbe" (en full auto sonaba sin potencia). Sin envío a la reverb (embarra).
+	PlayWeaponSoundLayer(S.ShotLFE, S.Volume * S.LFEVolume, GetWeaponConcurrency(LFEConcurrency, CVarShotVoices.GetValueOnGameThread(), 0.08f), 0.f, ShotPitch);
 	// Ecos: con retardo (timer) para que se separen del estampido.
 	auto Delayed = [this](const TArray<TObjectPtr<USoundBase>>& Layer, float Delay, float Vol)
 	{
@@ -3578,13 +3870,6 @@ void AMW19Character::PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterSh
 			if (WeakThis.IsValid() && WeakData.IsValid()) WeakThis->PlayWeaponSoundLayer(*LayerPtr, Vol);
 		}), Delay, false);
 	};
-	// Lectura acústica de sala (techo + 8 rayos, cacheada): la misma para atmo, cola distante y ecos.
-	FMW19AcousticEnv Env;
-	const bool bUseEnv = AudioComponent && FirstPersonCamera && CVarFireAcousticEnv.GetValueOnGameThread() != 0;
-	if (bUseEnv)
-	{
-		Env = AudioComponent->QueryAcousticEnvironment(FirstPersonCamera->GetComponentLocation());
-	}
 	// Con reflexiones reales del jugador (según las paredes), los ecos simples no se usan.
 	const FMW19WeaponReflections& Refl = Data->Reflections;
 	if (Refl.CloseFront.Num() + Refl.MedFront.Num() + Refl.FarFront.Num() + Refl.Distant.Num() > 0)
@@ -3621,25 +3906,26 @@ void AMW19Character::PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterSh
 		if (USoundBase* Atmo = AV > 0.f ? PickSoundVariation(bIndoor ? S.AtmoInterior : S.AtmoExterior) : nullptr)
 		{
 			++TestSndAtmo;
+			RouteToWeaponBus(Atmo);
 			UGameplayStatics::SpawnSound2D(this, Atmo, AV, 1.f, 0.f, GetWeaponConcurrency(AtmoConcurrency, CVarTailVoices.GetValueOnGameThread(), CVarTailCutFade.GetValueOnGameThread()));
 		}
 	}
 	const bool bLastMech = bLast && (S.LastShotMech.Num() > 0 || S.LastShotMechADS.Num() > 0);
-	PlayWeaponSoundLayer(bLastMech ? Pick(S.LastShotMech, S.LastShotMechADS) : Pick(S.Mech, S.MechADS), Small * S.MechVolume);
+	PlayWeaponSoundLayer(bLastMech ? Pick(S.LastShotMech, S.LastShotMechADS) : Pick(S.Mech, S.MechADS), Small * S.MechVolume, nullptr, 0.f, ShotPitch);
 	if (bFirstShotOfPull)
 	{
 		if (S.FirstShot.Num() + S.FirstShotADS.Num() > 0) ++TestSndFirst;
-		PlayWeaponSoundLayer(Pick(S.FirstShot, S.FirstShotADS), Small * S.FirstShotVolume);
+		PlayWeaponSoundLayer(Pick(S.FirstShot, S.FirstShotADS), Small * S.FirstShotVolume, nullptr, 0.f, ShotPitch, RvbSend * 0.5f);
 	}
 	// AmmoLeftAfterShot < LowAmmoRounds: con 5, suenan las últimas 5 balas (quedan 4..0 después del tiro).
 	if (AmmoLeftAfterShot < S.LowAmmoRounds)
 	{
-		PlayWeaponSoundLayer(Pick(S.LowAmmo, S.LowAmmoADS), Small * S.LowAmmoVolume);
+		PlayWeaponSoundLayer(Pick(S.LowAmmo, S.LowAmmoADS), Small * S.LowAmmoVolume, nullptr, 0.f, ShotPitch);
 	}
 	if (AmmoLeftAfterShot == 0)
 	{
 		if (S.LastShot.Num() + S.LastShotADS.Num() > 0) ++TestSndLastClick;
-		PlayWeaponSoundLayer(Pick(S.LastShot, S.LastShotADS), Small * S.LastShotVolume);
+		PlayWeaponSoundLayer(Pick(S.LastShot, S.LastShotADS), Small * S.LastShotVolume, nullptr, 0.f, ShotPitch);
 	}
 	UE_LOG(LogKeeper, Verbose, TEXT("[SOUND] disparo %s%s quedan %d"), bADS ? TEXT("ADS") : TEXT("hip"), bFirstShotOfPull ? TEXT(" (primero)") : TEXT(""), AmmoLeftAfterShot);
 }
@@ -3851,6 +4137,7 @@ void AMW19Character::PlayReflections(const FMW19WeaponReflections& R, float Volu
 		const float DV = Volume * R.DistantVolume * FMath::Max(CVarDistantScale.GetValueOnGameThread(), 0.f);
 		if (USoundBase* Tail = DV > 0.f ? PickSoundVariation(R.Distant) : nullptr)
 		{
+			RouteToWeaponBus(Tail);
 			UGameplayStatics::SpawnSound2D(this, Tail, DV, 1.f, 0.f, GetWeaponConcurrency(TailConcurrency, CVarTailVoices.GetValueOnGameThread(), CVarTailCutFade.GetValueOnGameThread()));
 		}
 	}
@@ -3987,6 +4274,11 @@ bool AMW19Character::HasEmptyWeaponSlot() const
 
 void AMW19Character::GiveWeapon(UWeaponReceiverDataAsset* Weapon, int32 SlotIndex, int32 InAmmoInMagazine, int32 InReserveAmmo)
 {
+	GiveWeaponWithParts(Weapon, {}, SlotIndex, InAmmoInMagazine, InReserveAmmo);
+}
+
+void AMW19Character::GiveWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, int32 SlotIndex, int32 InAmmoInMagazine, int32 InReserveAmmo)
+{
 	if (!HasAuthority())
 	{
 		return;
@@ -3999,6 +4291,7 @@ void AMW19Character::GiveWeapon(UWeaponReceiverDataAsset* Weapon, int32 SlotInde
 	}
 	FMW19WeaponSlot& S = WeaponSlots[Index];
 	S.Weapon = Weapon;
+	S.Parts = Parts;
 	S.AmmoInMagazine = InAmmoInMagazine;
 	S.ReserveAmmo = InReserveAmmo;
 	S.Serial = NextWeaponSerial++;
@@ -4007,6 +4300,19 @@ void AMW19Character::GiveWeapon(UWeaponReceiverDataAsset* Weapon, int32 SlotInde
 		ApplyActiveWeapon(true);
 	}
 	ForceNetUpdate();
+}
+
+void AMW19Character::SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts)
+{
+	if (!HasAuthority() || !Primary)
+	{
+		return;
+	}
+	EnsureWeaponSlots();
+	bSwitchingWeapon = false;
+	ActiveWeaponSlot = 0;
+	GiveWeaponWithParts(Secondary, SecondaryParts, 1);
+	GiveWeaponWithParts(Primary, PrimaryParts, 0);
 }
 
 void AMW19Character::OnRep_WeaponInventory()
@@ -4045,7 +4351,7 @@ void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
 	{
 		WeaponComponent->CancelReload();
 	}
-	SpawnViewmodelWeapon(S.Weapon, bPlayRaise);
+	SpawnViewmodelWeapon(S.Weapon, S.Parts, bPlayRaise);
 	// La munición del arma (la que traía del piso o la que le quedó al guardarla). -1 = llena (ya lo hizo el spawn).
 	if (OwnsAmmoState() && WeaponComponent && S.AmmoInMagazine >= 0)
 	{
@@ -4092,7 +4398,8 @@ void AMW19Character::UpdateThirdPersonWeapon()
 		}
 		return;
 	}
-	if (ThirdPersonWeapon && ThirdPersonWeapon->GetReceiverData() == Weapon)
+	const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts = WeaponSlots[ActiveWeaponSlot].Parts;
+	if (ThirdPersonWeapon && ThirdPersonWeapon->GetReceiverData() == Weapon && ThirdPersonWeapon->GetPartOverrides() == Parts)
 	{
 		return;
 	}
@@ -4106,6 +4413,7 @@ void AMW19Character::UpdateThirdPersonWeapon()
 	ThirdPersonWeapon = GetWorld()->SpawnActor<AMW19WeaponActor>(AMW19WeaponActor::StaticClass(), FTransform::Identity, Params);
 	if (ThirdPersonWeapon)
 	{
+		ThirdPersonWeapon->SetPartOverrides(Parts);
 		ThirdPersonWeapon->InitializeWorldModel(Weapon);
 		ThirdPersonWeapon->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, Socket);
 		ThirdPersonWeapon->SetOwnerVisibility(false, true);
@@ -4364,7 +4672,7 @@ void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentA
 		if (bReplacingHeld)
 		{
 			// El arma de la mano cae al piso con la munición que le quedaba.
-			SpawnDroppedWeapon(Held.Weapon, CurrentAmmoInMagazine, CurrentReserveAmmo);
+			SpawnDroppedWeaponWithParts(Held.Weapon, Held.Parts, CurrentAmmoInMagazine, CurrentReserveAmmo);
 		}
 		else
 		{
@@ -4375,6 +4683,7 @@ void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentA
 
 	FMW19WeaponSlot& New = WeaponSlots[Target];
 	New.Weapon = Pickup->WeaponData;
+	New.Parts = Pickup->Parts;
 	New.AmmoInMagazine = Pickup->AmmoInMagazine;
 	New.ReserveAmmo = Pickup->ReserveAmmo;
 	New.Serial = NextWeaponSerial++;
@@ -4391,6 +4700,11 @@ void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentA
 }
 
 AMW19WeaponPickup* AMW19Character::SpawnDroppedWeapon(UWeaponReceiverDataAsset* Weapon, int32 InAmmoInMagazine, int32 InReserveAmmo)
+{
+	return SpawnDroppedWeaponWithParts(Weapon, {}, InAmmoInMagazine, InReserveAmmo);
+}
+
+AMW19WeaponPickup* AMW19Character::SpawnDroppedWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, int32 InAmmoInMagazine, int32 InReserveAmmo)
 {
 	if (!HasAuthority() || !Weapon || !GetWorld())
 	{
@@ -4410,6 +4724,7 @@ AMW19WeaponPickup* AMW19Character::SpawnDroppedWeapon(UWeaponReceiverDataAsset* 
 		return nullptr;
 	}
 	P->InitPickup(Weapon, InAmmoInMagazine, InReserveAmmo, true);
+	P->Parts = Parts;
 	P->FinishSpawning(T);
 	if (P->CollisionBox && P->CollisionBox->IsSimulatingPhysics())
 	{
@@ -4443,7 +4758,7 @@ AMW19WeaponPickup* AMW19Character::DropWeaponOnDeath(const FVector& ShotDir)
 		Mag = WeaponComponent->GetAmmoInMagazine();
 		Reserve = WeaponComponent->GetReserveAmmo();
 	}
-	AMW19WeaponPickup* P = SpawnDroppedWeapon(Held.Weapon, Mag, Reserve); // -1 = lleno / reserva inicial (como en el slot)
+	AMW19WeaponPickup* P = SpawnDroppedWeaponWithParts(Held.Weapon, Held.Parts, Mag, Reserve); // -1 = lleno / reserva inicial (como en el slot)
 	if (P)
 	{
 		// Sale de donde estaba el arma en las manos (si hay arma TP), con la inercia del cuerpo y un empujón en la dirección del tiro.
@@ -4513,7 +4828,7 @@ static void AddInventoryMappingContext(APawn* Pawn, UInputMappingContext* Contex
 
 static FAutoConsoleCommandWithWorldAndArgs GSpawnWeaponPickupCommand(
 	TEXT("cg_spawnWeapon"),
-	TEXT("Pone un arma en el piso delante del jugador: cg_spawnWeapon <M4|Kastov762|ruta /Game/...> [distancia cm] [balas cargador] [reserva]"),
+	TEXT("Pone un arma en el piso delante del jugador: cg_spawnWeapon <AR15|Kastov762|ruta /Game/...> [distancia cm] [balas cargador] [reserva]"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (!World || Args.Num() < 1) return;
@@ -4543,7 +4858,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSpawnWeaponPickupCommand(
 
 static FAutoConsoleCommandWithWorldAndArgs GGiveWeaponCommand(
 	TEXT("cg_giveWeapon"),
-	TEXT("Equipa un arma en la mano: cg_giveWeapon <MP5|M4|Kastov762|ruta /Game/...> [slot 0|1, por defecto el activo] [all = todos los personajes] [first = con raise_first]"),
+	TEXT("Equipa un arma en la mano: cg_giveWeapon <MP5|AR15|Kastov762|ruta /Game/...> [slot 0|1, por defecto el activo] [all = todos los personajes] [first = con raise_first] [DA_wp_... = pieza de la armería, una o más]"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
 	{
 		if (!World || Args.Num() < 1) return;
@@ -4556,11 +4871,16 @@ static FAutoConsoleCommandWithWorldAndArgs GGiveWeaponCommand(
 		const int32 Slot = Args.Num() > 1 && Args[1].IsNumeric() ? FCString::Atoi(*Args[1]) : -1;
 		const bool bFirst = Args.Contains(TEXT("first"));
 		const bool bAll = Args.Contains(TEXT("all"));
+		TArray<TObjectPtr<UWeaponPartDataAsset>> Parts;
+		for (const TSoftObjectPtr<UWeaponPartDataAsset>& Ref : Data->AvailableParts)
+		{
+			if (Args.Contains(Ref.GetAssetName())) Parts.Add(Ref.LoadSynchronous());
+		}
 		for (TActorIterator<AMW19Character> It(World); It; ++It)
 		{
 			if (!bAll && *It != Pawn) continue;
 			if (bFirst) It->ResetFirstEquipForTest();
-			It->GiveWeapon(Data, Slot);
+			It->GiveWeaponWithParts(Data, Parts, Slot);
 			UE_LOG(LogKeeper, Log, TEXT("[PICKUP] %s recibe %s en slot %d"), *It->GetName(), *Data->GetName(), Slot);
 		}
 	}));
@@ -4700,6 +5020,12 @@ static float HipHeadroom(float Current, float Max, float ADSAlpha)
 
 void AMW19Character::AddGunKickImpulse()
 {
+	if (IsShotMotionActive())
+	{
+		ShotMotionFire();
+		LastSagShotTime = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
+		return;
+	}
 	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
 	const float Amp = FMath::Lerp(FeelOv(CVarGunKickHip, CurrentFeel.KickRotHip), FeelOv(CVarGunKickADS, CurrentFeel.KickRotADS), ADSAlpha);
 	const float StiffADS = FMath::Lerp(1.f, FMath::Max(CurrentFeel.ADSStiffnessMultiplier, 0.1f), FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f);
@@ -5017,7 +5343,8 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 		IdleSwayGunLP = Tau > KINDA_SMALL_NUMBER ? IdleSwayGunLP + (IdleOff - IdleSwayGunLP) * (1.f - FMath::Exp(-DeltaTime / Tau)) : IdleOff;
 		IdleSwayGunCounter = -IdleSwayGunLP * FVector2D(FeelOv(CVarIdleSwayGunLagScale, CurrentFeel.IdleSwayGunLagScale), FeelOv(CVarIdleSwayGunLagScaleY, CurrentFeel.IdleSwayGunLagScaleY));
 	}
-	if (GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
+	const bool bShotMotion = IsShotMotionActive();
+	if (!bShotMotion && GunKickAngle.IsNearlyZero(1e-4f) && FMath::Abs(ADSSightSag) < 1e-4f && VmKickPos.IsNearlyZero(1e-4f) && FMath::Abs(VmKickRoll) < 1e-4f
 		&& VmBreathPos.IsNearlyZero(1e-4f) && VmBreathRot.IsNearlyZero(1e-4f) && IdleSwayGunCounter.IsNearlyZero(1e-5f) && VmStanceOffset.Equals(FTransform::Identity, 1e-4f)
 		&& HipWristAngle.IsNearlyZero(1e-4f) && GunPlay.IsNearlyZero(1e-4f) && GunFront.IsNearlyZero(1e-4f) && FMath::Abs(ShoulderKick) < 1e-4f
 		&& FMath::Abs(GunHipYaw) < 1e-4f && StrafeLag.IsNearlyZero(1e-4f) && MoveLag.IsNearlyZero(1e-4f) && FMath::Abs(StrafeRoll) < 1e-4f && TurnStockSway.IsNearlyZero(1e-4f)
@@ -5082,6 +5409,7 @@ void AMW19Character::ApplyGunKick(float DeltaTime)
 	}
 	ApplyGunPlay(Rel);
 	ApplyGunFront(Rel);
+	ApplyShotMotion(Rel, DeltaTime);
 	FirstPersonArmsMesh->SetRelativeTransform(Rel);
 }
 
@@ -5453,7 +5781,7 @@ void AMW19Character::UpdateViewmodelBreath(float DeltaTime)
 	// Latido: un pulso chiquito ~1,2 Hz.
 	const float Beat = FMath::Pow(FMath::Max(FMath::Sin(2.f * PI * 1.2f * T), 0.f), 8.f);
 	VmBreathRot = FRotator((Breath * 0.6f + NP * 0.8f + Beat * 0.15f) * A, NY * A, NR * A * 1.5f);
-	VmBreathPos = FVector(0.f, 0.f, Breath * 0.08f * A / FMath::Max(FeelOv(CVarVmBreathDeg, CurrentFeel.BreathDeg), 0.01f));
+	VmBreathPos = FVector(0.f, 0.f, Breath * 0.32f * A); // 0,08 cm con los 0,25 grados de antes; baja junto con BreathDeg
 }
 
 bool AMW19Character::CanJumpInternal_Implementation() const
@@ -5930,6 +6258,7 @@ void AMW19Character::UpdateWeaponFeel(float DeltaTime)
 {
 	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
 	const FWeaponFeelStats Target = FeelPresetOverride.IsSet() ? FeelPresetOverride.GetValue() : (Data ? Data->Feel : FWeaponFeelStats());
+	if (ShotMotionSet != Target.ShotMotionSet) { ShotMotionSet = Target.ShotMotionSet; ShotTime = 100.f; ShotClipW = ShotSustainW = 0.f; }
 	const float Tau = CVarFeelBlendTime.GetValueOnGameThread();
 	const float A = (!bFeelInitialized || Tau <= 0.f) ? 1.f : 1.f - FMath::Exp(-FMath::Min(DeltaTime, 0.033f) / Tau);
 	bFeelInitialized = true;
@@ -6657,6 +6986,7 @@ void AMW19Character::Die(EWeaponHitZone Zone, FName HitBone, const FVector& Shot
 	FMW19DeathInfo I;
 	I.Stance = TPAnimState.Stance;
 	I.bInAir = GetCharacterMovement() && GetCharacterMovement()->IsFalling();
+	I.Context = IsMantling() ? EMW19DeathContext::Mantle : TPAnimState.bSliding && !I.bInAir ? EMW19DeathContext::Slide : EMW19DeathContext::Normal;
 	I.Zone = FMW19DeathInfo::ZoneFromHit((uint8)Zone, HitBone);
 	I.ShotDir = ShotDir.GetSafeNormal();
 	I.HitPoint = HitPoint;
@@ -6665,6 +6995,7 @@ void AMW19Character::Die(EWeaponHitZone Zone, FName HitBone, const FVector& Shot
 	I.Variant = (uint8)FMath::RandRange(0, 255);
 	Health = 0.f;
 	DropWeaponOnDeath(I.ShotDir);
+	SetReplicateMovement(false); // desde acá cada máquina mueve el cuerpo con la misma información (FMW19DeathMotion)
 	Multicast_Die(I);
 	GetWorldTimerManager().SetTimer(RespawnTimer, this, &AMW19Character::Respawn, FMath::Max(RespawnDelay, 0.5f), false);
 }
@@ -6685,8 +7016,10 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 	DeathInfo = Info;
 	DeathTimer = 0.f;
 	DeathTracker.Reset();
+	float DeathGravityZ = GetWorld()->GetGravityZ();
 	if (UCharacterMovementComponent* M = GetCharacterMovement())
 	{
+		DeathGravityZ = M->GetGravityZ();
 		M->StopMovementImmediately();
 		M->DisableMovement();
 	}
@@ -6709,7 +7042,8 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 
 	UMW19BodyAnimInstance* A = Cast<UMW19BodyAnimInstance>(GetMesh()->GetAnimInstance());
 	const FString Clip = A ? A->PlayDeath(Info) : FString();
-	DeathAnimTime = MW19Ragdoll::GetDeathAnimTime(A ? A->GetDeathClipLength() : 0.f);
+	DeathMotion.Begin(this, GetMesh(), Info, A ? A->GetDeathClipLength() : 0.f, A ? A->GetDeathClipVelocity() : FVector::ZeroVector, DeathGravityZ);
+	DeathAnimTime = DeathMotion.AnimTime;
 
 	if (IsLocallyControlled())
 	{
@@ -6789,6 +7123,38 @@ static void MaybeLogHeadAlive(AMW19Character* C, float Dt)
 	C->CheckHeadAnchor(TEXT("vivo"), false);
 }
 
+bool AMW19Character::FindDeathCameraSpot(const FVector& Hip, FVector& Out)
+{
+	const FVector Back = -GetActorForwardVector().GetSafeNormal2D();
+	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DeathCam), false, this);
+	auto Reach = [&](float Yaw, FVector& Loc)
+	{
+		const FVector Want = Hip + Back.RotateAngleAxis(Yaw, FVector::UpVector) * 230.f + FVector(0.f, 0.f, 160.f);
+		// El cuerpo puede haber quedado contra un mueble o encima: si el punto de salida cae adentro de algo, se prueba más arriba.
+		for (const float Z : { 40.f, 85.f, 130.f })
+		{
+			FHitResult H;
+			const bool bHit = GetWorld()->SweepSingleByChannel(H, Hip + FVector(0.f, 0.f, Z), Want, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(12.f), Q);
+			if (bHit && H.bStartPenetrating) continue;
+			Loc = bHit ? H.Location : Want;
+			return static_cast<float>(FVector::Dist(Loc, Hip));
+		}
+		return 0.f;
+	};
+	float Best = Reach(DeathCamYaw, Out);
+	if (Best < 170.f)
+	{
+		float Score = Best + 60.f;		// no saltar de lado por poca diferencia
+		for (const float Yaw : { 0.f, 40.f, -40.f, 80.f, -80.f, 125.f, -125.f, 180.f })
+		{
+			FVector Loc;
+			const float D = Reach(Yaw, Loc);
+			if (D - FMath::Abs(Yaw) * 0.15f > Score) { Score = D - FMath::Abs(Yaw) * 0.15f; Best = D; Out = Loc; DeathCamYaw = Yaw; }
+		}
+	}
+	return Best > 100.f;
+}
+
 void AMW19Character::TickDeath(float DeltaTime)
 {
 	DeathTimer += DeltaTime;
@@ -6800,9 +7166,11 @@ void AMW19Character::TickDeath(float DeltaTime)
 	if (!bRagdolled)
 	{
 		DeathTracker.Sample(GetMesh(), DeltaTime);
-		if (DeathTimer >= DeathAnimTime)
+		if (DeathMotion.Tick(this, GetMesh(), DeltaTime))
 		{
-			MW19Ragdoll::Start(GetMesh(), &DeathTracker, DeathInfo.ShotDir, DeathInfo.HitPoint, DeathInfo.HitBone);
+			UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s: ragdoll a los %.2f s (%s), contexto %d aire %d, inercia %.0f cm/s"), *GetName(), DeathMotion.Time, DeathMotion.Reason,
+				(int32)DeathInfo.Context, DeathMotion.bAir, DeathMotion.Velocity.Size());
+			MW19Ragdoll::Start(GetMesh(), &DeathTracker, DeathInfo.ShotDir, DeathInfo.HitPoint, DeathInfo.HitBone, DeathMotion.Velocity);
 			bRagdolled = true;
 			CheckHeadAnchor(TEXT("inicio del ragdoll"), true);
 			RagdollTime = 0.f;
@@ -6823,12 +7191,8 @@ void AMW19Character::TickDeath(float DeltaTime)
 	if (DeathCamera)
 	{
 		const FVector Hip = GetMesh()->GetBoneLocation(TEXT("j_mainroot"));
-		const FVector Back = -GetActorForwardVector().GetSafeNormal2D();
-		const FVector Want = Hip + Back * 230.f + FVector(0.f, 0.f, 160.f);
-		FHitResult H;
-		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DeathCam), false, this);
-		const FVector Pos = GetWorld()->SweepSingleByChannel(H, Hip + FVector(0, 0, 40.f), Want, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(12.f), Q)
-			? H.Location : Want;
+		FVector Pos;
+		if (!FindDeathCameraSpot(Hip, Pos)) Pos = DeathCamera->GetActorLocation();		// sin lugar: se queda donde está, nunca adentro del cuerpo
 		const float A = 1.f - FMath::Exp(-DeltaTime * 6.f);
 		const FVector Loc = DeathTimer < DeltaTime * 1.5f ? Pos : FMath::Lerp(DeathCamera->GetActorLocation(), Pos, A);
 		DeathCamera->SetActorLocationAndRotation(Loc, (Hip - Loc).Rotation());
@@ -6844,6 +7208,13 @@ void AMW19Character::Respawn()
 	{
 		C->UnPossess();
 		GM->RestartPlayer(C);
+		// Lo que falta de la prueba automática sigue en el personaje nuevo.
+		if (AMW19Character* N = Cast<AMW19Character>(C->GetPawn()); N && N != this && AutoTestQueue.Num() > 1)
+		{
+			AutoTestQueue.RemoveAt(0);
+			N->AutoTestQueue = MoveTemp(AutoTestQueue);
+			AutoTestQueue.Reset();
+		}
 	}
 	SetLifeSpan(10.f);
 }

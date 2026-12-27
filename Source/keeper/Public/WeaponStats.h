@@ -587,6 +587,16 @@ struct FWeaponAggregatedStats
 // Los valores por defecto son los calibrados con la M4 contra el video de MW19 (2026-11-28/29). Cada campo tiene una
 // variable de consola con el mismo efecto: si la variable vale -1 (por defecto) manda este valor; si no, la variable.
 // Presets de referencia (SMG / AR / tirador): Docs/GUN_FEEL.md y el comando cg_feelPreset.
+// Clips de disparo originales de MW19 que mueven el arma por tiro (Private/MW19ShotMotionData.inl).
+UENUM(BlueprintType)
+enum class EMW19ShotMotionSet : uint8
+{
+	None	UMETA(DisplayName = "Ninguno (resortes de antes)"),
+	Akilo47	UMETA(DisplayName = "AK-47 (akilo47)"),
+	Mike4	UMETA(DisplayName = "M4A1 (mike4)"),
+	Mpapa5	UMETA(DisplayName = "MP5 (mpapa5)")
+};
+
 USTRUCT(BlueprintType)
 struct FWeaponFeelStats
 {
@@ -699,6 +709,26 @@ struct FWeaponFeelStats
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float ShoulderKickFreqHz = 12.f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Impulso") float ShoulderKickDamping = 0.55f;
 
+	// --- Movimiento por tiro como MW19 (MW19ShotMotion.cpp) ---
+	// Con un juego de clips elegido, el arma la mueven los clips originales mas un golpe seco, y los resortes de arriba
+	// (KickBack*, KickRot*, Juego, ShoulderKick, HipWrist) no reciben impulsos. Medido en el video 2026-12-26 22-41-39.
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") EMW19ShotMotionSet ShotMotionSet = EMW19ShotMotionSet::None;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotPunchADSCm = 4.2f;      // cg_shotPunchADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotPunchHipCm = 2.f;       // cg_shotPunchHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotPunchOmega = 28.f;      // cg_shotPunchOmega (rad/s)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotPunchADSDropDeg = 1.f;  // cg_shotDropADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotPunchHipPitchDeg = 1.f; // cg_shotPitchHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotRollADSDeg = 1.f;       // cg_shotRollADS (con signo)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotRollHipDeg = 0.f;       // cg_shotRollHip (con signo)
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotSustainHip = 1.f;       // cg_shotSustainHip
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotSustainADS = 0.f;       // cg_shotSustainADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotSustainReleaseSec = 0.06f; // cg_shotSustainRelease
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotBurstFade = 0.f;        // cg_shotBurstFade
+	// Escala de lo que se mueve en profundidad en ADS (clip + golpe): distancia alza-ojo de keeper / la de MW19. cg_shotDepthADS
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotDepthScaleADS = 1.f;
+	// Cuanto de la caida (Z) del clip por tiro queda en cadera. cg_shotHipDrop
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Tiro MW19") float ShotHipDropScale = 1.f;
+
 	// --- Cargador vacío ---
 	// Segundos desde la última bala hasta la recarga automática (o el clic), sin esperar a que termine el clip de disparo.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Cargador vacio") float EmptyReloadDelaySec = 0.25f;
@@ -765,6 +795,9 @@ struct FWeaponFeelStats
 	// queda; RollSmooth = tiempo (s) del resorte (0 = sin filtro). cg_reloadADSRollScale / cg_reloadADSRollSmooth
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSRollScale = 0.7f;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSRollSmooth = 0.12f;
+	// Recarga apuntando: cuánto del vaivén del clip _ads queda en pantalla (0 = mira clavada en el centro). En MW19 la mira se
+	// corre 5-15 px y hasta 34 al meter el cargador (video 2026-12-26 22-41-39, M4 48,9-52 s). cg_reloadADSLife
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Animacion") float ReloadADSLife = 1.f;
 
 	// --- Caminar en ADS (stride): cuánto se corre la mira según la dirección. Medido en MW19 (video
 	// M4-Kastov-ADS-Sway-8dir.mp4, px a 1080p): de costado la mira va hacia el lado contrario (M4 ±9 px, Kastov ±3 px) y
@@ -778,9 +811,11 @@ struct FWeaponFeelStats
 	// M4-Kastov-ADS-Sway-8dir.mp4: en la M4 el poste casi no se mueve y el anillo trasero se balancea alrededor (2 px).
 	// La Kastov ya mueve el poste poco (±3 px): 10 deja su sway calibrado. cg_adsFrontPostMaxPx (-1 = este valor).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSFrontPostMaxPx = 10.f;
+	// Miras alineadas (bADSAlignRearToFront): px (1080p) que el alza queda por encima del poste caminando en ADS. MW M4: ~11. cg_adsRearRiseMove
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSRearRiseMovePx = 0.f;
 	// Desfase dinámico alza/poste (Ghost 2026-12-03). Caminando en ADS, cuánto queda del bloqueo que alinea el alza con el poste
 	// (cg_adsSightLock): 1 = las dos miras se mueven juntas (antes), 0 = el alza se balancea libre con el paso. Con 0 la Kastov
-	// da ~21 px de oscilación lateral alza-poste; MW19 (M4-Kastov-ADS-Sway-8dir.mp4) 17-20. cg_adsSightLockMove
+	// da ~21 px de oscilación lateral alza-poste; MW19 (M4-Kastov-ADS-Sway-8dir.mp4) 17-20. cg_adsSightLockMove. Negativo = agranda el desfase del paso (-0,5 = x1,5).
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Caminar ADS") float ADSSightLockMoving = 0.2f;
 	// Girando en ADS: grados que el arma se atrasa alrededor del poste por cada 100 grados/s de giro (el alza se corre hacia
 	// el lado del giro y vuelve con un rebote al frenar; el poste y la bala no se mueven). cg_adsTurnGap / cg_adsTurnGapMax

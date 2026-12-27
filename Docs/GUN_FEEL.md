@@ -979,3 +979,79 @@ armónicos con `harm.awk`. En keeper: `hipmv_keeper.ps1` + `harm.sh` / `cant.sh`
   - Después de raise_first, en jog, sprint y quieto la muñeca queda a ≤ 0,06 cm del agarre.
 - `cg_giveWeapon <arma> first` saca el arma con raise_first (prueba).
 - Todo en `Scripts/fix_mp5_1210.py`, que `setup_mp5.py` llama al final.
+
+## 2026-12-27: movimiento por tiro, reposo, trazadoras y recarga apuntando, contra el video 22-41-39
+
+Video con M4, MP5 y AK-47 de MW19. Valores en px a 1080p. Herramientas en `Scripts/video/shot_match`.
+
+**Movimiento por tiro (`MW19ShotMotion.cpp`, `cg_shotMotion 1`).**
+- Antes lo hacían resortes subamortiguados: al soltar el gatillo el arma seguía oscilando.
+- Ahora cada tiro suma el clip `fire` de IW, un clip sostenido en ráfaga y un golpe instantáneo que vuelve con un resorte
+  crítico, sin rebote. `cg_shotMotion 0` vuelve a los resortes.
+- Los valores por arma son los campos "Tiro MW19" del Data Asset, cargados con `Scripts/weapon_shot_motion_1226.py`. Las
+  curvas están en `MW19ShotMotionData.inl` (las genera `Scripts/anim/shot_motion_inl.py`).
+
+| | MW19 | keeper |
+|---|---|---|
+| Kastov en ADS, escala en el pico | 1,44-1,51 | 1,476 |
+| Kastov en ADS, cada 33 ms | 1,35 / 1,24 / 1,17 / 1,10 | 1,34 / 1,23 / 1,17 / 1,14 |
+| MP5 en cadera, pico | +78 | +70 |
+| AR-15 en cadera, pico | +58 a +81 | +75 |
+
+La Kastov en cadera (+26 px) no tiene referencia en el video.
+
+**Reposo (`Scripts/weapon_idle_1227.py`).**
+- En MW19 el arma casi no se mueve quieta en cadera. Los clips de reposo son una pose fija: tampoco se mueven los dedos.
+- `BreathDeg` 0,25 → 0,06, `PlayFrontSwayHip` 0,65-0,70 → 0,12, `cg_hipIdleSwayDeg` 0,84 → 0,15.
+- La subida de la respiración (`VmBreathPos`) estaba dividida por `BreathDeg`, así que bajarlo no la achicaba. Ahora es
+  proporcional (0,32 cm por grado: los mismos 0,08 cm con 0,25).
+- Medido: movimiento máximo en 1 s, AR-15 17 → 3,4 px, MP5 1,7 y Kastov 2,2 (MW19 3-5). En 2 s el AR-15
+  hace 5,2 px.
+
+**Trazadoras.**
+- Son todas las balas (`cg_tracerRounds all`). Con `10,20,30` vuelven a ser tres por cargador.
+- El tamaño se da en píxeles: ~8 al nacer, ~4 a 0,5 s, ~2 desde 1 s, y se apaga a 1,4 s (`cg_tracerPx`, `cg_tracerPxMin`,
+  `cg_tracerPxTau`, `cg_tracerLife`).
+- Sin impacto, el trazo termina a los 300 m de `MaxFireRange` y la trazadora se apagaba a los ~0,35 s. Ahora sigue de largo.
+  Es solo visual: la bala sigue llegando a 300 m.
+
+**Recarga apuntando.**
+- En MW19 la mira se mueve ±5-15 px con cada golpe de la mano; en keeper quedaba clavada.
+- `ReloadADSLife` (`cg_reloadADSLife`) deja pasar la parte rápida del movimiento del clip `_ads` y se apaga en 0,2 s al
+  terminar. Kastov 1,0, AR-15 1,8, MP5 1,0. Con 0 queda clavada como antes.
+
+**Cargador que parpadeaba.**
+- El re-muestreo a 60 Hz ponía cuadros intermedios donde IW teletransporta `j_mag1` o `j_mag2`, y Catmull-Rom se pasaba
+  9,7 cm en los vecinos: el cargador aparecía un cuadro delante de la mira.
+- `cg_fixAnimTeleports <carpeta> [aplicar=0] [ocultarCm=45] [prefijo=vm_]` corrige los clips.
+- **Correrlo siempre después de `cg_resampleAnims`.** Hecho en kastov762, mike4 y mpapa5.
+
+**Suites (2026-12-27: weapon, hands, hands_m4, sway_ads, hip_spread).**
+- 221 fallos contra la línea base del 2026-12-01. Con estos cambios apagados por cvar son 218: vienen de antes.
+- Propios: seis métricas `gun_pop`/`hand_pop` de la Kastov disparando apuntando (de ~1 a ~6,8 cm por cuadro; en el aire, de ~7
+  a ~8,9). Es el golpe del tiro, que en MW19 llega entero en el primer cuadro. La séptima es `k_mag.recoil_yaw_end`,
+  1,28 → 1,37°, apenas fuera de tolerancia.
+- No se actualizó la línea base.
+
+## Miras delantera y trasera al caminar apuntando (2026-12-27)
+
+En MW el poste casi no se mueve y el aro se balancea alrededor. keeper tenía lo contrario desde la calibración del 2026-12-04.
+- **Causa.** Esa calibración medía el desfase con `rear2`, un punto sintético que en la AR15 cae a ~7 cm del ojo (el aro real está a
+  14,6 cm): daba el doble del desfase real. Para "corregirlo" se subió el tope del poste a 14 px y el bloqueo a 0,94: miras soldadas.
+- **Se mide sobre la imagen**: `Scripts/video/shot_match/swp.ps1` + `swr.py`. `[POSELOG] rear` sigue siendo válido en la Kastov.
+- **Nuevo** `ADSRearRiseMovePx` (`cg_adsRearRiseMove`): caminando, cuánto más arriba que el poste queda el aro (MW ~13 px).
+- `ADSSightLockMoving` acepta negativos: agranda el desfase que trae el paso (−0,5 = ×1,5). Solo la Kastov.
+
+| Oscilación p10–p90 x/y (px a 1080p) | Poste | Aro | Desfase | Aro sobre poste |
+|---|---|---|---|---|
+| MW M4 | 4,3–5 / 4–5,7 | 22 / 12 | 20 / 14 | 13 |
+| AR15 antes | 12–14 / 7 | 20 / 10 | 7,5 / 2,5–3 | −1 |
+| AR15 ahora, de costado | 5–5,6 / 4–5 | 26 / 12,5 | 20,5 / 8,6 | 9–10 |
+| AR15 ahora, adelante | 10,7 / 5,3 | 31 / 15 | 21 / 10 | 10 |
+| MW Kastov | 5–6,5 / 3–3,8 | | 4,1–4,6 / 1,2 | |
+| Kastov antes → ahora | 5,3 / 2,8 (igual) | | 2,8 / 1,3 → 4,3 / 1,9 | |
+
+- Falta: desfase vertical de la AR15 (8,6 contra 14) y poste caminando hacia adelante.
+- MP5: no hay video de MW caminando apuntando. Va con el criterio de la M4 (`ads_front_post_max_px` 5,5, lock 0,88, subida 9). Medida
+  con 0,84 / 13: poste 16,5 → 8, desfase 9 → 23.
+- Valores: `Scripts/ads_sight_gap_1227.py`. Respaldo: `Saved/Backup_sights_1227`.

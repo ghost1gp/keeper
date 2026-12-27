@@ -360,6 +360,9 @@ public:
 	void SetHipRecovery(float DelaySec, float Omega, float Zeta) { HipPushDelay = DelaySec; HipPushOmega = Omega; HipPushZeta = Zeta; }
 	// true mientras la acción actual es de la familia del disparo (no tiene que frenar la recarga en vacío).
 	bool IsFireFamilyAction() const;
+	// Movimiento por tiro como MW19 (AMW19Character::ApplyShotMotion): la capa recoil_additive queda en 0 y el clip de cadera
+	// se reinicia en cada tiro, como en ADS.
+	void SetShotMotion(bool bOn) { bShotMotion = bOn; }
 	// Solo el clip de disparo de cadera: sigue en curso y trae su propia vuelta (no cortarlo con fire_settle).
 	bool IsHipFireReturning() const { return CurrentAction == EMW19WeaponAction::Fire && IsActionRunning(); }
 
@@ -534,6 +537,7 @@ private:
 	float FireKickDegTarget = 0.f;
 	float FireKickDegSmoothed = 0.f;
 	float HipPushDelay = 0.135f, HipPushOmega = 6.5f, HipPushZeta = 0.82f;
+	bool bShotMotion = false;
 	float HipPushAlpha = 1.f, HipPushVel = 0.f; // 1 = empuje entero del clip, 0 = ya volvió
 	bool UpdateHipPush(float DeltaSeconds); // true = el clip sigue retenido
 	double FireLastTriggerTime = -100.0;

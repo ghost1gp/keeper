@@ -57,6 +57,10 @@ struct FMW19WeaponSlot
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Inventory")
 	int32 ReserveAmmo = -1;
 
+	// Piezas de la armería que reemplazan a las de fábrica (vacío = arma de fábrica). Viajan con el arma: manos, cuerpo y piso.
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Inventory")
+	TArray<TObjectPtr<class UWeaponPartDataAsset>> Parts;
+
 	UPROPERTY()
 	int32 Serial = 0;
 
@@ -359,12 +363,17 @@ public:
 	// Servidor: pone un arma en un slot (-1 = el activo) con esa munición (-1 = llena) y la equipa si es el activo.
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "MW19|Inventory")
 	void GiveWeapon(UWeaponReceiverDataAsset* Weapon, int32 SlotIndex = -1, int32 InAmmoInMagazine = -1, int32 InReserveAmmo = -1);
+	// Igual, con piezas de la armería (reemplazan por slot a las de fábrica).
+	void GiveWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, int32 SlotIndex = -1, int32 InAmmoInMagazine = -1, int32 InReserveAmmo = -1);
+	// Servidor: equipo completo de la armería (primaria en la mano y secundaria guardada), cargadores llenos.
+	void SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts);
 	// Prueba: el próximo arma que se saque usa raise_first (primer desenfunde), como al aparecer.
 	void ResetFirstEquipForTest() { bHasEquippedWeaponBefore = false; }
 
 	// Servidor: suelta un arma al piso delante del personaje (con su munición). Para cambiar armas o al morir.
 	UFUNCTION(BlueprintCallable, BlueprintAuthorityOnly, Category = "MW19|Inventory")
 	AMW19WeaponPickup* SpawnDroppedWeapon(UWeaponReceiverDataAsset* Weapon, int32 InAmmoInMagazine, int32 InReserveAmmo);
+	AMW19WeaponPickup* SpawnDroppedWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, int32 InAmmoInMagazine, int32 InReserveAmmo);
 	// Al morir (servidor): el arma de la mano cae al piso como pickup físico, donde estaba el arma TP y con su munición.
 	AMW19WeaponPickup* DropWeaponOnDeath(const FVector& ShotDir);
 	// La cabeza tiene que ser hija directa de CharacterMesh0, sin desplazamiento y con su Leader Pose (también en la muerte y el
@@ -460,7 +469,7 @@ protected:
 
 	// Rearma el viewmodel (y el arma en tercera persona) con el slot activo si cambió.
 	void ApplyActiveWeapon(bool bPlayRaise);
-	void SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData, bool bPlayRaise);
+	void SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, bool bPlayRaise);
 	void UpdateThirdPersonWeapon();
 	void EnsureWeaponSlots();
 
@@ -859,6 +868,17 @@ private:
 	FVector2D GunFrontVel = FVector2D::ZeroVector;
 	FRandomStream GunFrontRand{104729};
 	void ApplyGunFront(FTransform& InOutArmsRel) const;
+	// Movimiento por tiro como MW19 (MW19ShotMotion.cpp).
+	bool IsShotMotionActive() const;
+	void ShotMotionFire();
+	void ApplyShotMotion(FTransform& InOutArmsRel, float DeltaTime);
+	EMW19ShotMotionSet ShotMotionSet = EMW19ShotMotionSet::None;
+	FTransform ShotMotionCam = FTransform::Identity; // lo aplicado este cuadro (espacio de camara): la bala no lo sigue
+	FTransform ShotCarry = FTransform::Identity;
+	float ShotTime = 100.f, ShotBurstTime = 0.f, ShotClipW = 0.f, ShotSustainW = 0.f, ShotBurstHeat = 0.f;
+	float ShotPunch = 0.f, ShotPunchVel = 0.f, ShotPunchPending = 0.f, ShotRoll = 0.f, ShotRollVel = 0.f;
+	int32 ShotBurstShots = 0;
+	FRandomStream ShotRand{15485863};
 	// Golpe al hombro: cm hacia atrás por el eje ojo -> boca (cadera) / ojo -> poste (ADS), con resorte propio rápido.
 	float ShoulderKick = 0.f;
 	float ShoulderKickVel = 0.f;
@@ -1156,6 +1176,10 @@ private:
 	float ReloadADSTiltWeight = 0.f; // entra en 0,3 s y sale en 0,15 s para que ReloadADSSightLock no dé un salto
 	// Filtro del roll del arma recargando en ADS (ver ReloadADSRollScale/Smooth en WeaponStats.h).
 	float ReloadADSHoldTimer = 0.f; // segundos que el peso de la recarga en ADS sigue en 1 tras el clip (mezcla de salida)
+	// Vaivén del clip que queda en pantalla recargando en ADS (ReloadADSLife): posición lenta del foco (tan del ángulo, Y/Z).
+	FVector2D ReloadFocusSlow = FVector2D::ZeroVector;
+	FVector2D ReloadFocusKeep = FVector2D::ZeroVector;
+	float ReloadFocusWeight = 0.f;
 	bool bReloadRollActive = false;
 	float ReloadRollBase = 0.f;
 	float ReloadRollFilt = 0.f;
@@ -1200,7 +1224,9 @@ private:
 	int32 ShotsThisTriggerPull = 0;
 	bool bFireHeld = false; // gatillo apretado: Input_Fire no hace nada si ya se soltó
 	TMap<const void*, int32> LastSoundVariation;
-	void PlayWeaponSoundLayer(const TArray<TObjectPtr<class USoundBase>>& Variations, float Volume, class USoundConcurrency* Concurrency = nullptr, float FadeAfterSec = 0.f);
+	// Pitch = multiplicador de tono (micro-variación por disparo). ReverbSend = nivel de envío a SMX_WeaponReverb (0 = sin envío).
+	void PlayWeaponSoundLayer(const TArray<TObjectPtr<class USoundBase>>& Variations, float Volume, class USoundConcurrency* Concurrency = nullptr, float FadeAfterSec = 0.f,
+		float Pitch = 1.f, float ReverbSend = 0.f);
 	// Límite de voces por capa (UE tiene 32 voces por defecto y en full auto se robaban las colas).
 	class USoundConcurrency* GetWeaponConcurrency(TObjectPtr<class USoundConcurrency>& Slot, int32 MaxCount, float FadeSec);
 	UPROPERTY(Transient) TObjectPtr<class USoundConcurrency> ShotConcurrency;
@@ -1213,17 +1239,40 @@ private:
 	void PlayReflectionAt(class USoundBase* Sound, const FVector& Location, float Volume, float DelaySec, float HighPassHz);
 	UPROPERTY(Transient)
 	TObjectPtr<class USoundAttenuation> ReflectionAttenuation;
-	// Bus del arma del jugador con compresor (snd_weaponComp*): en MW19 el tiro es un bloque denso y plano (-1 a -3 dB
-	// durante ~100 ms); sin comprimir, las capas sumadas suben y bajan 10 dB. Lo usan las capas de PlayWeaponSoundLayer.
+	// Bus del arma del jugador (assets /Game/_main/audio/mix/SMX_WeaponFire y SMX_WeaponReverb). La cadena DSP se arma en
+	// tiempo de ejecución sobre el dispositivo de audio (no toca los assets): compresor + limitador en el bus del arma,
+	// pasa-altos + reverb en el bus de envío. Lo usan las capas de PlayWeaponSoundLayer.
 	UPROPERTY(Transient)
 	TObjectPtr<class USoundSubmix> WeaponFireSubmix;
 	UPROPERTY(Transient)
+	TObjectPtr<class USoundSubmix> WeaponReverbSubmix;
+	UPROPERTY(Transient)
 	TObjectPtr<class USubmixEffectDynamicsProcessorPreset> WeaponFireCompressor;
+	UPROPERTY(Transient)
+	TObjectPtr<class USubmixEffectDynamicsProcessorPreset> WeaponFireLimiter;
+	UPROPERTY(Transient)
+	TObjectPtr<class USubmixEffectFilterPreset> WeaponReverbFilter;
+	UPROPERTY(Transient)
+	TObjectPtr<class USubmixEffectReverbPreset> WeaponReverbPreset;
+	// Dispositivo de audio sobre el que se armó la cadena (INDEX_NONE = sin armar).
+	int32 WeaponMixDeviceId = INDEX_NONE;
 	class USoundSubmix* GetWeaponFireSubmix();
+	// Pone un sonido del arma propia (reflexión, cola, atmo) en el bus del arma: el limitador ve el disparo entero.
+	void RouteToWeaponBus(class USoundBase* Sound);
+	// Ajusta la sala de la reverb del arma a la lectura acústica y devuelve el nivel de envío del estampido.
+	float UpdateWeaponReverb(const struct FMW19AcousticEnv* Env);
+	// Sala aplicada a la reverb (para no reconfigurarla en cada tiro si no cambió).
+	float WeaponReverbDecayApplied = -1.f;
+	bool bWeaponReverbIndoorApplied = false;
 	// Control Rotation al final del cuadro anterior (para medir cuánto giró el jugador con el mouse).
 	FRotator LastAimRotation = FRotator::ZeroRotator;
 	bool bHasLastAimRotation = false;
 	void PlayFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterShot);
+	// Sistema de alias de IW (UIWWeaponAudioComponent), aislado del anterior: true si el arma tiene IWSoundBank y sonó por ahí.
+	bool PlayIWFireSounds(bool bFirstShotOfPull, int32 AmmoLeftAfterShot);
+	bool PlayIWDryFireSound();
+	UPROPERTY(Transient)
+	TObjectPtr<class UIWWeaponAudioComponent> IWWeaponAudio;
 	// Origen y dirección del tiro: cadera = cámara al centro; ADS = mira delantera del arma (tag_weapon_focus) con el
 	// eje de la mira tal como se VE en pantalla (incluye gun kick y la animación de disparo). Mezcla por ADSAlpha.
 	void GetFireOriginAndDirection(FVector& OutOrigin, FVector& OutDirection) const;
@@ -1276,8 +1325,12 @@ private:
 	float DeathAnimTime = 0.f;
 	FMW19DeathInfo DeathInfo;
 	FMW19RagdollTracker DeathTracker;
+	FMW19DeathMotion DeathMotion;
 	UPROPERTY(Transient)
 	TObjectPtr<class ACameraActor> DeathCamera;
+	/** Lado desde el que mira la cámara de muerte (grados respecto de la espalda); cambia si ahí hay una pared. */
+	float DeathCamYaw = 0.f;
+	bool FindDeathCameraSpot(const FVector& Hip, FVector& Out);
 	FTimerHandle RespawnTimer;
 	void HandleDeath(const FMW19DeathInfo& Info);
 	void TickDeath(float DeltaTime);

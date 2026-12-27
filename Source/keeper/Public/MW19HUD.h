@@ -1,7 +1,7 @@
 // MW19HUD.h
 // HUD provisorio estilo shooter militar: retícula de cadera de 4 líneas centrada en el 0,0 de la
 // pantalla que se abre con la dispersión real del arma y se desvanece al apuntar, punto central
-// opcional, y munición abajo a la derecha. Todo dibujado con Canvas (sin assets).
+// opcional, brújula, munición y modo de disparo como en MW19. Todo dibujado con Canvas (sin assets).
 #pragma once
 
 #include "CoreMinimal.h"
@@ -18,6 +18,12 @@ class AMW19HUD : public AHUD
 public:
 	virtual void BeginPlay() override;
 	virtual void DrawHUD() override;
+
+	/** Texto con la tipografía del HUD. CapPx = alto de las mayúsculas a 1080p, CenterY = su centro. Devuelve el ancho en px.
+	 *  Face: "Default", "Light" (títulos de menú) o "Bold". Align: 0 = X es el borde izquierdo, 0,5 = el centro, 1 = el derecho.
+	 *  Wide estira a lo ancho: la letra del HUD de MW19 es más ancha que la DIN del sistema. */
+	float DrawUIText(const FString& Text, float X, float CenterY, float CapPx, const FLinearColor& Color, float UIScale, FName Face = TEXT("Default"), float Align = 0.f, float Shadow = 0.5f, float Wide = 1.f) const;
+	static float MeasureUIText(const FString& Text, float CapPx, float UIScale, FName Face = TEXT("Default"));
 
 	// Texturas de las líneas de la retícula (importadas desde pngs/ con Scripts/import_hud_pngs.py).
 	// Cada una trae dos segmentos con borde oscuro; se recorta uno por UV. Sin textura se dibujan
@@ -66,10 +72,25 @@ public:
 
 private:
 	void DrawCrosshair(float CenterX, float CenterY, float UIScale, float GapPx, float Alpha);
+	// Siempre visibles (MW19HUDStatus.cpp): silueta, munición y modo de disparo; brújula; nombre del enemigo bajo la mira.
 	void DrawAmmo(float UIScale);
+	void DrawCompass(float CenterX, float UIScale) const;
+	void DrawEnemyName(float CenterX, float CenterY, float UIScale);
+	TWeakObjectPtr<AActor> NamedEnemy;
+	float NamedTime = -100.f;
+	TSharedPtr<class FMW19Minimap> Minimap;		// MW19Minimap.cpp
 	// Aviso de arma en el piso (silueta + "Mantén [F] para cambiar por <arma>"), como en MW19.
 	void DrawWeaponPickupPrompt(float CenterX, float CenterY, float UIScale);
 	void DrawSpreadDebug(float CenterX, float CenterY, float UIScale, float GapPx);
 	// Hitmarker estilo MW19 en el centro exacto: cruz diagonal blanca (normal), con acento dorado (cabeza) o roja (baja).
 	void DrawHitMarker(float CenterX, float CenterY, float UIScale);
+	void DrawHitMarkerMW19(float CenterX, float CenterY, float UIScale, float CrossGapPx);
+	// Aviso de puntaje de MW19 al costado de la mira: "+125" y debajo las líneas (ELIMINACIÓN, DISPARO A LA CABEZA...).
+	void DrawScoreFeed(float CenterX, float CenterY, float UIScale);
+	void DrawFeedText(const FString& Text, float X, float CenterY, float CapPx, float Alpha, float UIScale) const;
+	struct FFeedLine { FString Text; float Start = 0.f; };
+	TArray<FFeedLine> FeedLines;
+	int32 FeedScore = 0;
+	float FeedScoreTime = -100.f;   // último golpe del número
+	float FeedSeenKill = -1.f;      // HitMarkerTime de la última baja ya anotada
 };

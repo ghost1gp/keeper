@@ -28,8 +28,29 @@
 #include "UObject/Package.h"
 #include "UObject/SavePackage.h"
 #include "AssetRegistry/AssetRegistryModule.h"
+#include "Materials/Material.h"
+#include "Materials/MaterialExpression.h"
 #include "Animation/AnimData/IAnimationDataController.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
+
+// cg_matWpo <ruta del material>: conecta a World Position Offset la expresión con Desc = "WPO". Python (5.5) no expone esa
+// entrada del material. La usa Scripts/materials/iw9_masters.py.
+static FAutoConsoleCommand GMatWpoCmd(TEXT("cg_matWpo"), TEXT("Conecta la expresión con Desc \"WPO\" a World Position Offset del material indicado."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& Args)
+	{
+		UMaterial* M = Args.Num() > 0 ? LoadObject<UMaterial>(nullptr, *Args[0]) : nullptr;
+		if (!M) { UE_LOG(LogTemp, Error, TEXT("[MATWPO] no se pudo cargar el material")); return; }
+		for (UMaterialExpression* E : M->GetExpressions())
+		{
+			if (E && E->Desc == TEXT("WPO"))
+			{
+				M->GetEditorOnlyData()->WorldPositionOffset.Connect(0, E);
+				UE_LOG(LogTemp, Display, TEXT("[MATWPO] %s <- %s"), *M->GetName(), *E->GetName());
+				return;
+			}
+		}
+		UE_LOG(LogTemp, Error, TEXT("[MATWPO] %s no tiene una expresión con Desc WPO"), *M->GetName());
+	}));
 
 namespace
 {
@@ -1415,5 +1436,103 @@ static void ResampleAnims(const TArray<FString>& Args)
 }
 static FAutoConsoleCommand GResampleAnimsCommand(TEXT("cg_resampleAnims"), TEXT("Re-muestrea clips a más Hz con Catmull-Rom: cg_resampleAnims <carpeta_/Game> [hz=60] [prefijo=vm_]"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&ResampleAnims));
+
+// cg_fixAnimTeleports <carpeta_/Game> [aplicar=0] [ocultarCm=45] [prefijo=vm_]: huesos que en IW saltan de un lugar a otro
+// de un cuadro al siguiente (el cargador nuevo que aparece en el arma, el viejo que se va). Entre las dos keys el motor
+// interpola y durante un cuadro el cargador cruza la pantalla por el medio de la mira. Se deja la key de salida y la
+// intermedia con escala ~0 y la intermedia ya en el destino: la pieza desaparece y aparece, nunca cruza.
+// Además, en los clips re-muestreados (cg_resampleAnims) Catmull-Rom se pasaba 1/16 del salto en las keys inventadas vecinas:
+// con un salto de 155 cm el cargador subía 10 cm durante un cuadro y tapaba la mira. Esas keys pasan a ser el punto medio
+// (en todo salto de más de 12 cm; ocultar, solo desde ocultarCm). Se puede correr dos veces: no cambia nada.
+static void FixAnimTeleports(const TArray<FString>& Args)
+{
+	if (Args.Num() < 1) { UE_LOG(LogKeeper, Display, TEXT("[TELEPORT] uso: cg_fixAnimTeleports <carpeta_/Game> [aplicar=0] [ocultarCm=45] [prefijo=vm_]")); return; }
+	const bool bApply = Args.Num() > 1 && FCString::Atoi(*Args[1]) != 0;
+	const float HideJump = Args.Num() > 2 ? FCString::Atof(*Args[2]) : 45.f;
+	constexpr float MinJump = 12.f;
+	const FString Prefix = Args.Num() > 3 ? Args[3] : FString(TEXT("vm_"));
+	constexpr float Hidden = 0.001f;
+	IAssetRegistry& AR = FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+	AR.ScanPathsSynchronous({ Args[0] }, true);
+	TArray<FAssetData> Assets;
+	AR.GetAssetsByPath(FName(*Args[0]), Assets, true);
+	int32 Clips = 0, Jumps = 0;
+	for (const FAssetData& AD : Assets)
+	{
+		if (AD.AssetClassPath != UAnimSequence::StaticClass()->GetClassPathName() || !AD.AssetName.ToString().StartsWith(Prefix)) continue;
+		UAnimSequence* Seq = Cast<UAnimSequence>(AD.GetAsset());
+		if (!Seq) continue;
+		const IAnimationDataModel* Model = Seq->GetDataModel();
+		const float Hz = Model->GetFrameRate().AsDecimal();
+		TArray<FName> Tracks;
+		Model->GetBoneTrackNames(Tracks);
+		bool bChanged = false;
+		for (const FName& Track : Tracks)
+		{
+			TArray<FTransform> K;
+			Model->GetBoneTrackTransforms(Track, K);
+			const int32 N = K.Num();
+			TArray<int32> At, Mid;
+			const bool bResampled = FMath::IsNearlyEqual(Hz, 60.f, 0.1f) && N % 2 == 1; // las keys impares son inventadas
+			// Salto en 2 keys (clips de 30 Hz re-muestreados a 60: la del medio es inventada), con el hueso casi quieto antes y después.
+			for (int32 i = 0; i + 2 < N; ++i)
+			{
+				const float J = FVector::Dist(K[i].GetTranslation(), K[i + 2].GetTranslation());
+				if (J < MinJump) continue;
+				const float Before = i >= 2 ? FVector::Dist(K[i - 2].GetTranslation(), K[i].GetTranslation()) : 0.f;
+				const float After = i + 4 < N ? FVector::Dist(K[i + 2].GetTranslation(), K[i + 4].GetTranslation()) : 0.f;
+				if (FMath::Max(Before, After) > 0.3f * J) continue;
+				for (const int32 m : { i - 1, i + 3 })
+				{
+					if (!bResampled || i % 2 != 0 || m < 1 || m + 1 >= N) continue;
+					const float Over = FVector::Dist(K[m].GetTranslation(), (K[m - 1].GetTranslation() + K[m + 1].GetTranslation()) * 0.5);
+					if (Over < 0.3f) continue;
+					Mid.Add(m);
+					UE_LOG(LogKeeper, Display, TEXT("[TELEPORT] %s %s t=%.3f s: la key se pasa %.1f cm"), *AD.AssetName.ToString(), *Track.ToString(), m / Hz, Over);
+				}
+				if (J < HideJump || K[i + 1].GetScale3D().GetMax() < 0.01) continue;
+				At.Add(i);
+				UE_LOG(LogKeeper, Display, TEXT("[TELEPORT] %s %s t=%.3f s: %.1f cm (antes %.1f, después %.1f)"), *AD.AssetName.ToString(), *Track.ToString(), i / Hz, J, Before, After);
+			}
+			Jumps += At.Num();
+			if (!bApply || (At.Num() == 0 && Mid.Num() == 0)) continue;
+			for (int32 m : Mid)
+			{
+				const FVector S = K[m].GetScale3D();
+				K[m].Blend(K[m - 1], K[m + 1], 0.5f);
+				K[m].SetScale3D(S);
+			}
+			for (int32 i : At)
+			{
+				K[i].SetScale3D(FVector(Hidden));
+				K[i + 1] = K[i + 2];
+				K[i + 1].SetScale3D(FVector(Hidden));
+			}
+			TArray<FVector3f> Pos; TArray<FQuat4f> Rot; TArray<FVector3f> Scl;
+			for (const FTransform& X : K) { Pos.Add(FVector3f(X.GetTranslation())); Rot.Add(FQuat4f(X.GetRotation())); Scl.Add(FVector3f(X.GetScale3D())); }
+			Seq->GetController().SetBoneTrackKeys(Track, Pos, Rot, Scl, false);
+			bChanged = true;
+		}
+		if (bChanged)
+		{
+			++Clips;
+			Seq->PostEditChange();
+			Seq->MarkPackageDirty();
+			UPackage* Pkg = Seq->GetOutermost();
+			const FString File = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+			FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*File, false);
+			FSavePackageArgs SaveArgs; SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+			UE_LOG(LogKeeper, Display, TEXT("[TELEPORT] %s: %s"), *AD.AssetName.ToString(), UPackage::SavePackage(Pkg, Seq, *File, SaveArgs) ? TEXT("guardado") : TEXT("ERROR al guardar"));
+		}
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[TELEPORT] %s: %d saltos, %d clips cambiados"), *Args[0], Jumps, Clips);
+}
+static FAutoConsoleCommand GFixAnimTeleportsCommand(TEXT("cg_fixAnimTeleports"), TEXT("Oculta las piezas que saltan de lugar en un clip: cg_fixAnimTeleports <carpeta_/Game> [aplicar=0] [ocultarCm=45] [prefijo=vm_]"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&FixAnimTeleports));
+
+// El importador .cast de IWToUE abre su ventana de opciones salvo que el motor diga que es una prueba automática (UFactory::IsAutomatedImport).
+// Scripts/frontend/import_parts.py lo prende mientras importa; así van las opciones por defecto (esqueleto + materiales IW9).
+static FAutoConsoleCommand GImportSilentCommand(TEXT("cg_importSilent"), TEXT("cg_importSilent <0|1>: importar .cast sin la ventana de opciones."),
+	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& A) { GIsAutomationTesting = A.Num() > 0 && FCString::Atoi(*A[0]) != 0; }));
 
 #endif

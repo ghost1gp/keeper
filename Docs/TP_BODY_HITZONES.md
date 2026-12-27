@@ -400,3 +400,11 @@ de un tramo no coincidían (medido: 44,1 m en el daño contra 44,9 m en el dummy
   bajo la pierna se leía como penetración de 17 cm).
 - Resultado (`cg_ragdollLog 1`): sin capa vmax a 1,75 s = 13-29 cm/s (sigue moviéndose); con capa 2-9 cm/s quieto
   desde ~1,25 s, hueco -0,1 a -0,5 cm, rebote 0.
+
+## Muertes en todas las posturas (2026-12-27)
+- Contextos (`EMW19DeathContext`): normal, deslizándose y trepando. Aire, agachado, cuerpo a tierra y corriendo salen de la postura.
+- Deslizándose pasa a ragdoll a los 0,22 s con la inercia del slide; trepando a los 0,10 s y se despega de la pared.
+- Medido en el jugador: parado, agachado, cuerpo a tierra (3 direcciones), en el aire, slide (inercia 570 cm/s) y mantle. Todos quedan quietos antes de los 3,3 s (0-5 cm/s) y apoyados (hueco -0,3 a -0,7 cm).
+- Los cadáveres no chocan entre sí (`ECC_PhysicsBody`): muriendo encima de otro cuerpo, el nuevo salía despedido.
+- `cg_deathMatrix` recorre las posturas con maniquíes. En el campo de tiro hay uno de cada.
+- Prueba del slide: `sprint+crouch@0.8 1.05` y después `exec=cg_killSelf~torso~180`. Mantle: `cg_spawnMantleBox~120~100`, `walk_forward+jump@0.1 0.45`, `cg_killSelf`.

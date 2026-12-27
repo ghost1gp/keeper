@@ -2,6 +2,7 @@
 #include "MW19WeaponPickup.h"
 #include "keeper.h"
 #include "MW19WeaponActor.h"
+#include "WeaponPartDataAsset.h"
 #include "WeaponReceiverDataAsset.h"
 #include "Components/BoxComponent.h"
 #include "Engine/CollisionProfile.h"
@@ -35,6 +36,7 @@ void AMW19WeaponPickup::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Ou
 {
 	Super::GetLifetimeReplicatedProps(OutLifetimeProps);
 	DOREPLIFETIME(AMW19WeaponPickup, WeaponData);
+	DOREPLIFETIME(AMW19WeaponPickup, Parts);
 	DOREPLIFETIME(AMW19WeaponPickup, AmmoInMagazine);
 	DOREPLIFETIME(AMW19WeaponPickup, ReserveAmmo);
 	DOREPLIFETIME(AMW19WeaponPickup, bDropped);
@@ -96,7 +98,7 @@ void AMW19WeaponPickup::OnRep_WeaponData()
 
 void AMW19WeaponPickup::BuildVisual()
 {
-	if (!WeaponData || VisualBuiltFor == WeaponData || !GetWorld())
+	if (!WeaponData || !GetWorld() || (Visual && VisualBuiltFor == WeaponData && Visual->GetPartOverrides() == Parts))
 	{
 		return;
 	}
@@ -113,6 +115,7 @@ void AMW19WeaponPickup::BuildVisual()
 		return;
 	}
 	VisualBuiltFor = WeaponData;
+	Visual->SetPartOverrides(Parts);
 	Visual->InitializeWorldModel(WeaponData);
 	Visual->AttachToComponent(CollisionBox, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
 

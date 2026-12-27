@@ -78,8 +78,8 @@ del archivo y dan el momento exacto de cada sonido de foley.
 - Stride: `cg_weaponStrideScale 0.2`, atrás 0.1, ADS `0.2` (en MW la mira se mueve ±1-2 px al caminar apuntando).
 - Mira alineada en ADS: la referencia alza/guión se guarda por arma en `Config/DefaultGame.ini`
   `[Keeper.ADSSightRef]` y nunca se toma durante la transición (si no, entrando a ADS en strafe queda torcida).
-- Sway idle de cadera: `cg_hipIdleSwayDeg 0.84` con ruido Perlin (deriva + respiración + temblor): 8 px de
-  vaivén en 10 s contra 7 del video.
+- Sway idle de cadera: `cg_hipIdleSwayDeg 0.15` desde el 2026-12-27 (antes 0.84). Sumado a la respiración y a la deriva de
+  la delantera daba 10-17 px en 1 s, contra 1-5 del video 2026-12-26 22-41-39.
 - Mirar arriba/abajo: `cg_viewmodelPitchUp/DownOffset/Rot`, `cg_viewmodelPitchAim` (cañón al crosshair),
   `cg_viewmodelPitchUpStart 0.35` (arriba casi no cambia hasta ~30°), `DownStart 0` (abajo ya se adelanta a
   -30°). Hombro izquierdo mirando abajo `cg_leftShoulderPitchDown 20 0 -25`.

@@ -188,7 +188,7 @@ static TAutoConsoleVariable<FString> CVarViewmodelADSRot(
 // deriva lenta de las manos, respiración (sobre todo vertical) y micro-temblor. Se apaga al moverse y en ADS.
 static TAutoConsoleVariable<float> CVarHipIdleSway(TEXT("cg_hipIdleSway"), 1.f,
 	TEXT("Intensidad del sway idle de cadera (1 = calibrado contra el video de MW, 0 = apagado)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHipIdleSwayDeg(TEXT("cg_hipIdleSwayDeg"), 0.84f,
+static TAutoConsoleVariable<float> CVarHipIdleSwayDeg(TEXT("cg_hipIdleSwayDeg"), 0.15f, // 2026-12-27: 0,84 sumado a la deriva de la delantera y la respiración daba 10-17 px/s; en MW19 el arma en cadera casi no se mueve (1-4 px en 1 s)
 	TEXT("Amplitud base del sway idle de cadera en grados."), ECVF_Default);
 // Pose del arma según hacia dónde mira la cámara (como en MW: mirando arriba el arma se centra y se
 // para; mirando abajo se ladea mostrando el costado). Se aplica en cadera, entera a ±90° de pitch.

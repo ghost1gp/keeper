@@ -433,7 +433,7 @@ float UMW19WeaponAnimInstance::GetActionLayerWeight(int32 Layer) const
 
 bool UMW19WeaponAnimInstance::UpdateHipPush(float DeltaSeconds)
 {
-	if (CurrentAction != EMW19WeaponAction::Fire || !GetWorld() || CVarFireHoldTime.GetValueOnGameThread() <= 0.f)
+	if (bShotMotion || CurrentAction != EMW19WeaponAction::Fire || !GetWorld() || CVarFireHoldTime.GetValueOnGameThread() <= 0.f)
 	{
 		HipPushAlpha = 1.f;
 		HipPushVel = 0.f;
@@ -483,6 +483,7 @@ void UMW19WeaponAnimInstance::SetFireKickDeg(float Deg)
 float UMW19WeaponAnimInstance::GetActionPoseLWeight() const
 {
 	// En el AnimSet, Fire y ADSFire llevan el clip de recoil en Pose L; el resto lleva pose_l.
+	if (bShotMotion && (CurrentAction == EMW19WeaponAction::Fire || CurrentAction == EMW19WeaponAction::ADSFire)) return 0.f;
 	return (CurrentAction == EMW19WeaponAction::Fire || CurrentAction == EMW19WeaponAction::ADSFire)
 		? GetFireClipWeight() * (CurrentAction == EMW19WeaponAction::Fire ? HipPushAlpha : 1.f) * MW19WeaponMotion::GetGunKickScale(/*bAnyThread*/ true) // bg_recoil_gunkick_scale
 		: 1.f;
@@ -571,7 +572,7 @@ void UMW19WeaponAnimInstance::TriggerAction(EMW19WeaponAction NewAction)
 		const double Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.0;
 		const bool bSameBurst = Now - FireLastTriggerTime < 0.5; // pasado eso es un tiro suelto: se reproduce el clip de nuevo
 		if (NewAction == EMW19WeaponAction::Fire) FireLastTriggerTime = Now;
-		if (NewAction == EMW19WeaponAction::Fire && bSameBurst && CVarFireHoldTime.GetValueOnGameThread() > 0.f)
+		if (!bShotMotion && NewAction == EMW19WeaponAction::Fire && bSameBurst && CVarFireHoldTime.GetValueOnGameThread() > 0.f)
 		{
 			return;
 		}

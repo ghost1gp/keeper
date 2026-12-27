@@ -85,6 +85,15 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon")
 	TMap<EWeaponPartSlot, TObjectPtr<UWeaponPartDataAsset>> DefaultParts;
 
+	// Piezas que ofrece la armería además de las de fábrica (Scripts/frontend/setup_parts.py). Referencia blanda: solo se cargan
+	// en el nivel frontend o cuando alguien las lleva puestas.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Armeria")
+	TArray<TSoftObjectPtr<UWeaponPartDataAsset>> AvailableParts;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Armeria")
+	EMW19WeaponClass WeaponClass = EMW19WeaponClass::AssaultRifle;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Armeria", meta = (MultiLine = "true"))
+	FText Description;
+
 	// Sonidos de disparo por capas (hipfire/ADS, primer tiro, últimas balas, último tiro y vacío).
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
 	FMW19WeaponFireSounds FireSounds;
@@ -92,6 +101,11 @@ public:
 	// Reflexiones del disparo según las paredes alrededor (reemplazan a los ecos simples de FireSounds si hay alguna).
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
 	FMW19WeaponReflections Reflections;
+
+	// Sistema de alias de IW (aislado): si está asignado (y snd_iwFire 1), el disparo y el gatillo en vacío suenan con este
+	// banco y NO con FireSounds/Reflections. Vacío = sistema anterior. Ver Docs/IW_WEAPON_AUDIO.md.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
+	TObjectPtr<class UIWWeaponSoundBank> IWSoundBank;
 
 	// Foley sincronizado con las animaciones (recarga, inspect, raise, drop, selector...).
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")

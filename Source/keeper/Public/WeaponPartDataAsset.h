@@ -9,6 +9,7 @@
 #include "WeaponPartDataAsset.generated.h"
 
 class USkeletalMesh;
+class UTexture2D;
 
 UCLASS(BlueprintType)
 class UWeaponPartDataAsset : public UPrimaryDataAsset
@@ -21,6 +22,10 @@ public:
 
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
 	FText DisplayName;
+
+	// Silueta de la pieza en la armería (iconos oficiales de IW).
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Part")
+	TObjectPtr<UTexture2D> Icon;
 
 	// El mesh de la pieza. Tiene que compartir Skeleton con el Receiver (o uno compatible)
 	// para que el ensamble bone-a-bone funcione con Leader Pose.

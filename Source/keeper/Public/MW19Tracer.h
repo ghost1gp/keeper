@@ -1,5 +1,6 @@
 // MW19Tracer.h
 // Trazadora de bala: un segmento brillante que viaja del cañón al impacto a la velocidad de la bala (solo visual).
+// En pantalla es un punto de tamaño medido en MW19 (cg_tracerPx), no un cilindro de grosor fijo.
 #pragma once
 
 #include "CoreMinimal.h"
@@ -31,6 +32,6 @@ private:
 	float Traveled = 0.f;
 	float SpeedCm = 0.f;
 	float Length = 150.f;
-	float Thickness = 0.06f; // escala del cilindro: 0,06 = 6 cm de diámetro (se ve de frente, casi en punta)
+	float Age = 0.f;
 	void UpdateSegment();
 };

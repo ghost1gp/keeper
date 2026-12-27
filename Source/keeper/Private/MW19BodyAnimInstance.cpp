@@ -607,7 +607,7 @@ EMW19DeathZone FMW19DeathInfo::ZoneFromHit(uint8 WeaponHitZone, FName Bone)
 //   corriendo: sdr_mp_strafe_jog_R_deathNN_{torso_med_D[_center] | lleg_med[_D] | rleg_med[_D]}  (R = dirección de la carrera)
 //   en el aire: sdr_mp_death_inair_{head | torso}_D
 // D = numpad de la dirección del tiro respecto del cuerpo. Si no hay de esa dirección se prueba la más cercana, después el torso.
-const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo& Info, int32 HitNumpad, int32 RunNumpad)
+const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo& Info, int32 HitNumpad, int32 RunNumpad, int32 Side)
 {
 	auto DirOrder = [](int32 D) -> TArray<int32>
 	{
@@ -640,7 +640,13 @@ const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo&
 		else
 		{
 			if (K == TEXT("air")) S.Add(FString::Printf(TEXT("torso_%d"), D));
-			else { S.Add(FString::Printf(TEXT("torso_med_%d_center"), D)); S.Add(FString::Printf(TEXT("torso_med_%d"), D)); }
+			else
+			{
+				// Lado del torso donde pegó (-1 izquierda, 1 derecha): si no hay clip de ese lado, el del centro.
+				if (Side != 0) S.Add(FString::Printf(TEXT("torso_med_%d_%s"), D, Side < 0 ? TEXT("left") : TEXT("right")));
+				S.Add(FString::Printf(TEXT("torso_med_%d_center"), D));
+				S.Add(FString::Printf(TEXT("torso_med_%d"), D));
+			}
 		}
 		return S;
 	};
@@ -659,6 +665,7 @@ const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo&
 						const FString Name = bVariants ? FString::Printf(TEXT("%s_death%02d_%s"), *Prefix, V, *Suf) : FString::Printf(TEXT("%s_%s"), *Prefix, *Suf);
 						if (const FMW19BakedClip* C = FindClip({ Name })) Found.AddUnique(C);
 					}
+					if (Side != 0 && Found.Num() > 0 && (Suf.EndsWith(TEXT("_left")) || Suf.EndsWith(TEXT("_right")))) break;
 				}
 				if (Found.Num() > 0) return Found[Info.Variant % Found.Num()];
 			}
@@ -688,8 +695,10 @@ FString UMW19BodyAnimInstance::PlayDeath(const FMW19DeathInfo& Info)
 	const float Speed = V.Size2D();
 	const int32 RunNumpad = Speed > 250.f && Info.Stance == EMW19TPStance::Stand
 		? Quant(FVector::DotProduct(V, Owner->GetActorForwardVector()), FVector::DotProduct(V, Owner->GetActorRightVector())) : 0;
+	const float Lateral = FVector::DotProduct(FVector(Info.HitPoint) - Owner->GetActorLocation(), Owner->GetActorRightVector());
+	const int32 Side = Info.Zone == EMW19DeathZone::ArmLeft ? -1 : Info.Zone == EMW19DeathZone::ArmRight ? 1 : FMath::Abs(Lateral) < 6.f || FMath::Abs(Lateral) > 60.f ? 0 : Lateral > 0.f ? 1 : -1;
 	Death = FLayer();
-	Death.Clip = PickDeathClip(Info, HitNumpad, RunNumpad);
+	Death.Clip = PickDeathClip(Info, HitNumpad, RunNumpad, Side);
 	Death.FadeIn = 0.1f;
 	DeathOriginTrack = Death.Clip ? Death.Clip->Bones.IndexOfByKey(FName(TEXT("tag_origin"))) : INDEX_NONE;
 	Action = FLayer();
@@ -699,6 +708,16 @@ FString UMW19BodyAnimInstance::PlayDeath(const FMW19DeathInfo& Info)
 	UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s: postura %d zona %d tiro desde %d corriendo %d aire %d -> %s (%.2f s)"), *GetNameSafe(Owner), (int32)Info.Stance,
 		(int32)Info.Zone, HitNumpad, RunNumpad, Info.bInAir, Death.Clip ? *Death.Clip->Name : TEXT("(sin clip)"), Death.Clip ? Death.Clip->GetLength() : 0.f);
 	return Death.Clip ? Death.Clip->Name : FString();
+}
+
+FVector UMW19BodyAnimInstance::GetDeathClipVelocity() const
+{
+	const USkeletalMeshComponent* Mesh = GetSkelMeshComponent();
+	if (!Mesh || !Death.Clip || DeathOriginTrack == INDEX_NONE || Death.Clip->NumFrames < 2) return FVector::ZeroVector;
+	const int32 F = FMath::Clamp(FMath::RoundToInt(0.2f * Death.Clip->FrameRate), 1, Death.Clip->NumFrames - 1);
+	const int32 NB = Death.Clip->Bones.Num();
+	const FVector D = Death.Clip->Frames[F * NB + DeathOriginTrack].GetLocation() - Death.Clip->Frames[DeathOriginTrack].GetLocation();
+	return Mesh->GetComponentTransform().TransformVectorNoScale(D) * Death.Clip->FrameRate / float(F);
 }
 
 void UMW19BodyAnimInstance::StopDeath()

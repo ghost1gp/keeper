@@ -1,0 +1,24 @@
+// MW19FrontendShared.h
+// Datos que comparten la lógica (MW19Frontend.cpp) y el dibujo (MW19FrontendDraw.cpp) del menú.
+#pragma once
+
+#include "CoreMinimal.h"
+#include "WeaponPartTypes.h"
+
+namespace MW19Menu
+{
+	enum EView { ViewInicio, ViewOperadores, ViewEquipo, ViewCampo, ViewArma, ViewArmero, ViewNum };
+
+	/** Fichas del armero en el orden y lugar de MW19 (px a 1080p, medidos en la captura "M4A1 GUNSMITH"). Slot Receiver = sin piezas en keeper. */
+	struct FSlotCard { const TCHAR* Name; EWeaponPartSlot Slot; float X, Y; };
+	inline constexpr int32 NumCards = 9, TopCards = 5, MaxParts = 5, NumClasses = 6;
+	inline const FSlotCard Cards[NumCards] = {
+		{ TEXT("Bocacha"), EWeaponPartSlot::Muzzle, 95.f, 250.f }, { TEXT("Cañón"), EWeaponPartSlot::Barrel, 451.f, 227.f }, { TEXT("Láser"), EWeaponPartSlot::Receiver, 830.f, 199.f },
+		{ TEXT("Mira"), EWeaponPartSlot::Optic, 1169.f, 227.f }, { TEXT("Culata"), EWeaponPartSlot::Stock, 1528.f, 251.f },
+		{ TEXT("Acople"), EWeaponPartSlot::Receiver, 582.f, 817.f }, { TEXT("Munición"), EWeaponPartSlot::Magazine, 906.f, 847.f }, { TEXT("Empuñadura"), EWeaponPartSlot::Grip, 1218.f, 847.f },
+		{ TEXT("Ventaja"), EWeaponPartSlot::Receiver, 1548.f, 817.f } };
+
+	inline const TCHAR* const ClassTab[NumClasses] = { TEXT("FUSILES DE ASALTO"), TEXT("SUBFUSILES"), TEXT("ESCOPETAS"), TEXT("AMETRALLADORAS"), TEXT("TIRADOR"), TEXT("FRANCOTIRADOR") };
+	inline const TCHAR* const ClassName[NumClasses] = { TEXT("Fusil de asalto"), TEXT("Subfusil"), TEXT("Escopeta"), TEXT("Ametralladora ligera"), TEXT("Fusil de tirador"), TEXT("Fusil de francotirador") };
+	inline const TCHAR* const ZoneTab[4] = { TEXT("INICIO"), TEXT("OPERADORES"), TEXT("ARMERÍA"), TEXT("CAMPO DE TIRO") };
+}

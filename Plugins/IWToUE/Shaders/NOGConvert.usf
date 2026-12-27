@@ -1,28 +1,14 @@
-﻿void NOGConvert(float4 NOG, out float3 Normal, out float AmbientOcclusion, out float Roughness)
-{
-	float a = NOG.y * 2 - 1;
-	float b = NOG.w * 2 - 1;
-	float c = (a + b) * 0.5;
-	float d = (a - b) * 0.5;
-
-	Normal.x = a;
-	Normal.y = b;
-	Normal.z = 1 - abs(c) - abs(d);
-
-	Normal = normalize(Normal);
-
-	Roughness = 1 - NOG.x;
-	AmbientOcclusion = NOG.z;
-}
-
+// NOG de IW8/IW9: R = gloss, G y A = normal en hemi-octaedro, B = oclusion.
+// Ghost (2026-12-27): la normal usaba (G, A) directo: quedaba girada 45 grados y exagerada (raiz de 2). Comprobado con 6
+// texturas: el campo (c, d) es el unico sin rotacional, y su divergencia coincide con la oclusion (corr +0.55..+0.78).
 float3 NOGConvertNormal(float4 NOG)
 {
+	// 127/255 = neutro en 8 bits
 	float a = NOG.y * 2 - 1;
 	float b = NOG.w * 2 - 1;
 	float c = (a + b) * 0.5;
 	float d = (a - b) * 0.5;
-
-	return normalize(float3(a, b, 1 - abs(c) - abs(d)));
+	return normalize(float3(c, d, 1 - abs(c) - abs(d)));
 }
 
 float NOGConvertAO(float4 NOG)
@@ -30,7 +16,17 @@ float NOGConvertAO(float4 NOG)
 	return NOG.z;
 }
 
+// Gloss -> rugosidad con curva logaritmica: alpha GGX = sqrt(2 / (1 + 2^(k g))), y UE usa alpha = roughness^2.
+// k = 12 calibrado a ojo contra capturas de MWII/MW19 (Scripts/materials/studio.ps1 con k = 9, 12, 18 y 1 - g). La k = 18 de la charla
+// de CoD:WWII deja la M4 y la Kastov como charol. 1 - g (lo de antes) queda cerca, pero apaga los metales pulidos (MP5).
 float NOGConvertRoughness(float4 NOG)
 {
-	return 1 - NOG.x;
+	return clamp(sqrt(sqrt(2 / (1 + exp2(12 * saturate(NOG.x))))), 0.045, 1);
+}
+
+void NOGConvert(float4 NOG, out float3 Normal, out float AmbientOcclusion, out float Roughness)
+{
+	Normal = NOGConvertNormal(NOG);
+	AmbientOcclusion = NOGConvertAO(NOG);
+	Roughness = NOGConvertRoughness(NOG);
 }

@@ -77,7 +77,12 @@ void AMW19WeaponActor::InitializeWeapon(UWeaponReceiverDataAsset* InReceiverData
 	TArray<UWeaponPartDataAsset*> DirectToReceiver;
 	TArray<UWeaponPartDataAsset*> DependsOnOtherPart;
 
-	for (const auto& DefaultPart : ReceiverData->DefaultParts)
+	TMap<EWeaponPartSlot, TObjectPtr<UWeaponPartDataAsset>> Loadout = ReceiverData->DefaultParts;
+	for (UWeaponPartDataAsset* Part : PartOverrides)
+	{
+		if (Part) Loadout.Add(Part->Slot, Part);
+	}
+	for (const auto& DefaultPart : Loadout)
 	{
 		if (!DefaultPart.Value) continue;
 
@@ -966,6 +971,11 @@ void AMW19WeaponActor::InitializeWorldModel(UWeaponReceiverDataAsset* InReceiver
 		{
 			Comp->HideBoneByName(TEXT("j_mag2"), PBO_None);
 		}
+		// Cartucho suelto que usan las animaciones de la MP5: en reposo queda estacionado debajo del gatillo.
+		if (Comp->GetBoneIndex(TEXT("j_loose_round")) != INDEX_NONE)
+		{
+			Comp->HideBoneByName(TEXT("j_loose_round"), PBO_None);
+		}
 	}
 	UpdateIronSights();
 }
@@ -1063,7 +1073,7 @@ void AMW19WeaponActor::SetVisibleRounds(int32 Rounds)
 	if (RoundsMag.Get() != Mag || (RoundComps.Num() > 0 && RoundComps[0] && RoundComps[0]->GetStaticMesh() != RoundMesh))
 	{
 		for (UStaticMeshComponent* C : RoundComps) if (C) C->DestroyComponent();
-		RoundComps.Reset(); RoundSlot.Reset();
+		RoundComps.Reset(); RoundSlot.Reset(); RoundsDepthScale = 1.f;
 		RoundsMag = Mag;
 		int32 N1 = 0, N2 = 0, NC = 0;
 		for (int32 i = 1; i <= 99; ++i)
@@ -1115,6 +1125,19 @@ void AMW19WeaponActor::SetVisibleRounds(int32 Rounds)
 	const bool bMag1 = InUse(TEXT("j_mag1"));
 	const bool bMag2 = InUse(TEXT("j_mag2")) &&
 		FVector::DistSquared(Mag->GetSocketLocation(TEXT("j_mag1")), Mag->GetSocketLocation(TEXT("j_mag2"))) > 1.f;
+	// Misma compresión de profundidad que el cargador (ViewmodelDepthScale, la pone el personaje en las mallas del arma): sin ella
+	// el cartucho queda detrás de la pared del fondo y no se ve por la ventana transparente del cargador de la AR15.
+	{
+		static const FName DepthParam(TEXT("ViewmodelDepthScale"));
+		float MagDepth = 1.f;
+		const UMaterialInterface* MagMat = Mag->GetMaterial(0);
+		if (MagMat && MagMat->GetScalarParameterValue(DepthParam, MagDepth) && !FMath::IsNearlyEqual(MagDepth, RoundsDepthScale, 1e-4f))
+		{
+			for (UStaticMeshComponent* C : RoundComps) if (C) C->SetScalarParameterValueOnMaterials(DepthParam, MagDepth);
+			RoundsDepthScale = MagDepth;
+			UE_LOG(LogTemp, Log, TEXT("[ROUNDS] escala de profundidad %.2f"), MagDepth);
+		}
+	}
 	int32 Vis1 = 0, Vis2 = 0;
 	for (int32 k = 0; k < RoundComps.Num(); ++k)
 	{
