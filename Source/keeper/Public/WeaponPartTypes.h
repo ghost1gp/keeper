@@ -27,5 +27,6 @@ enum class EMW19WeaponClass : uint8
 	Shotgun			UMETA(DisplayName = "Escopeta"),
 	LMG				UMETA(DisplayName = "Ametralladora ligera"),
 	Marksman		UMETA(DisplayName = "Fusil táctico"),
-	Sniper			UMETA(DisplayName = "Fusil de francotirador")
+	Sniper			UMETA(DisplayName = "Fusil de francotirador"),
+	Melee			UMETA(DisplayName = "Cuerpo a cuerpo")
 };

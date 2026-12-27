@@ -418,6 +418,8 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 
 	// Loadout de prueba: la primaria la da el Blueprint (EquipWeapon); la secundaria, esta (se puede cambiar en el BP).
 	DefaultSecondaryWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_AR15.DA_Weapon_AR15")));
+	DefaultMeleeWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_Knife.DA_Weapon_Knife")));
+	FistsWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_Fists.DA_Weapon_Fists")));
 	bReplicates = true;
 
 	bUseControllerRotationYaw = true;
@@ -561,6 +563,7 @@ void AMW19Character::BeginPlay()
 				GiveWeapon(Secondary, 1, -1, -1);
 			}
 		}
+		GiveMeleeSlots(nullptr);
 	}
 	EnsureInventoryInput();
 	AddInventoryMappingContext(this, InventoryMappingContext);
@@ -817,6 +820,8 @@ void AMW19Character::Tick(float DeltaTime)
 
 	TickAutoTest(DeltaTime);
 	TickWeaponSwitch(DeltaTime);
+	TickMelee(DeltaTime);
+	UpdateActionCamera();
 	UpdateTPAnimState(DeltaTime);
 	TickMantleNet(DeltaTime);
 	// Trepando no se apunta (vuelve solo al terminar si se sigue apretando: el bloque de ADS de abajo lo reaplica).
@@ -983,7 +988,7 @@ void AMW19Character::Tick(float DeltaTime)
 		{
 			ExitRetractForADS();
 		}
-		if ((!WeaponComponent->IsReloading() || IsReloadADSEnabled()) && !bWeaponRetracted && !bSwitchingWeapon && !bRaiseBlocksADS && bAimHeld != bCommittedAimState)
+		if ((!WeaponComponent->IsReloading() || IsReloadADSEnabled()) && !bWeaponRetracted && !bSwitchingWeapon && !bRaiseBlocksADS && !Melee.bActive && bAimHeld != bCommittedAimState)
 		{
 			CommitAimState(bAimHeld);
 		}
@@ -1711,6 +1716,7 @@ void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData
 	if (UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance())
 	{
 		AnimInst->SetAnimSet(ReceiverData->ArmsAnimSet);
+		AnimInst->SetMeleeWeapon(ReceiverData->IsMelee());
 
 		// Si estamos cayendo (spawn en el aire, o mitad de un salto), no reproducimos el Raise
 		// todavía — se ve raro levantar el arma en el aire, y además así queda apuntar/disparar
@@ -1890,6 +1896,9 @@ void AMW19Character::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 		EIC->BindAction(SwitchWeaponAction, ETriggerEvent::Started, this, &AMW19Character::Input_SwitchWeapon);
 		EIC->BindAction(WeaponSlot1Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot1);
 		EIC->BindAction(WeaponSlot2Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot2);
+		EIC->BindAction(WeaponSlot3Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot3);
+		EIC->BindAction(WeaponSlot4Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot4);
+		EIC->BindAction(MeleeAction, ETriggerEvent::Started, this, &AMW19Character::Input_Melee);
 	}
 }
 
@@ -2272,9 +2281,14 @@ void AMW19Character::Input_AimStart()
 {
 	MW19_REC(AimStart, FVector2D::ZeroVector)
 	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-DEBUG] Input_AimStart en t=%.3f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
+	if (IsHoldingMelee())
+	{
+		RequestMelee(true); // cuchillo y puños no apuntan: clic derecho = el otro ataque
+		return;
+	}
 	bAimHeld = true;
 
-	if (bSwitchingWeapon)
+	if (bSwitchingWeapon || Melee.bActive)
 	{
 		return;
 	}
@@ -2308,7 +2322,7 @@ bool AMW19Character::IsReloadADSEnabled() const
 
 void AMW19Character::CommitAimState(bool bNewIsAiming)
 {
-	if (bNewIsAiming && IsMantling())
+	if (bNewIsAiming && (IsMantling() || Melee.bActive || IsHoldingMelee()))
 	{
 		return;
 	}
@@ -2354,6 +2368,7 @@ void AMW19Character::Input_FireStarted()
 	bEmptyTriggerHandled = false;
 	ShotsThisTriggerPull = 0;
 	bFireHeld = true;
+	if (IsHoldingMelee()) RequestMelee(false);
 }
 
 bool AMW19Character::CanReactToEmptyMagazine() const
@@ -2395,7 +2410,7 @@ void AMW19Character::Input_Fire()
 {
 	MW19_REC(Fire, FVector2D::ZeroVector)
 	if (bDead) return;
-	if (!WeaponComponent || !bFireHeld)
+	if (!WeaponComponent || !bFireHeld || Melee.bActive || IsHoldingMelee())
 	{
 		return;
 	}
@@ -2600,7 +2615,7 @@ void AMW19Character::ApplyAimRecoil(const FVector2D& RecoilDegrees)
 
 void AMW19Character::RequestReload()
 {
-	if (!WeaponComponent || !WeaponComponent->CanReload() || bSwitchingWeapon)
+	if (!WeaponComponent || !WeaponComponent->CanReload() || bSwitchingWeapon || IsHoldingMelee() || !TryCutMelee())
 	{
 		return;
 	}
@@ -2668,7 +2683,7 @@ void AMW19Character::Input_Reload()
 void AMW19Character::Input_Inspect()
 {
 	MW19_REC(Inspect, FVector2D::ZeroVector)
-	if (bCommittedAimState || bSwitchingWeapon || (WeaponComponent && WeaponComponent->IsReloading()))
+	if (bCommittedAimState || bSwitchingWeapon || (WeaponComponent && WeaponComponent->IsReloading()) || !TryCutMelee())
 	{
 		return;
 	}
@@ -3931,7 +3946,7 @@ void AMW19Character::Input_FireReleased()
 void AMW19Character::Input_ToggleFireMode()
 {
 	MW19_REC(ToggleFireMode, FVector2D::ZeroVector)
-	if (!WeaponComponent || WeaponComponent->IsReloading() || bWeaponRetracted)
+	if (!WeaponComponent || WeaponComponent->IsReloading() || bWeaponRetracted || Melee.bActive || IsHoldingMelee())
 	{
 		return;
 	}
@@ -4236,9 +4251,9 @@ void AMW19Character::OnRep_MoveRep()
 
 void AMW19Character::EnsureWeaponSlots()
 {
-	if (WeaponSlots.Num() < 2)
+	if (WeaponSlots.Num() < NumWeaponSlots)
 	{
-		WeaponSlots.SetNum(2);
+		WeaponSlots.SetNum(NumWeaponSlots);
 	}
 	ActiveWeaponSlot = FMath::Clamp(ActiveWeaponSlot, 0, WeaponSlots.Num() - 1);
 }
@@ -4251,11 +4266,25 @@ bool AMW19Character::OwnsAmmoState() const
 
 bool AMW19Character::HasEmptyWeaponSlot() const
 {
-	for (const FMW19WeaponSlot& S : WeaponSlots)
+	for (int32 i = 0; i < NumGunSlots; ++i)
 	{
-		if (!S.HasWeapon()) return true;
+		if (!WeaponSlots.IsValidIndex(i) || !WeaponSlots[i].HasWeapon()) return true;
 	}
-	return WeaponSlots.Num() < 2;
+	return false;
+}
+
+void AMW19Character::GiveMeleeSlots(UWeaponReceiverDataAsset* MeleeWeapon)
+{
+	EnsureWeaponSlots();
+	if (MeleeWeapon || !WeaponSlots[MeleeWeaponSlot].HasWeapon())
+	{
+		if (!MeleeWeapon) MeleeWeapon = DefaultMeleeWeapon.LoadSynchronous();
+		if (MeleeWeapon) GiveWeapon(MeleeWeapon, MeleeWeaponSlot);
+	}
+	if (!WeaponSlots[FistsSlot].HasWeapon())
+	{
+		if (UWeaponReceiverDataAsset* Fists = FistsWeapon.LoadSynchronous()) GiveWeapon(Fists, FistsSlot);
+	}
 }
 
 void AMW19Character::GiveWeapon(UWeaponReceiverDataAsset* Weapon, int32 SlotIndex, int32 InAmmoInMagazine, int32 InReserveAmmo)
@@ -4288,7 +4317,7 @@ void AMW19Character::GiveWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const
 	ForceNetUpdate();
 }
 
-void AMW19Character::SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts)
+void AMW19Character::SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts, UWeaponReceiverDataAsset* MeleeWeapon)
 {
 	if (!HasAuthority() || !Primary)
 	{
@@ -4297,6 +4326,7 @@ void AMW19Character::SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<
 	EnsureWeaponSlots();
 	bSwitchingWeapon = false;
 	ActiveWeaponSlot = 0;
+	GiveMeleeSlots(MeleeWeapon);
 	GiveWeaponWithParts(Secondary, SecondaryParts, 1);
 	GiveWeaponWithParts(Primary, PrimaryParts, 0);
 }
@@ -4314,6 +4344,8 @@ void AMW19Character::OnRep_WeaponInventory()
 void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
 {
 	EnsureWeaponSlots();
+	if (Melee.bActive) EndMelee();
+	if (ActiveWeaponSlot < NumGunSlots) LastGunSlot = ActiveWeaponSlot;
 	const FMW19WeaponSlot& S = WeaponSlots[ActiveWeaponSlot];
 	if (!S.HasWeapon())
 	{
@@ -4349,10 +4381,11 @@ void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
 
 	if (CVarPickupDebug.GetValueOnGameThread() != 0)
 	{
-		const FMW19WeaponSlot& Other = WeaponSlots[1 - ActiveWeaponSlot];
+		const int32 OtherSlot = ActiveWeaponSlot < NumGunSlots ? 1 - ActiveWeaponSlot : GetGunSlot();
+		const FMW19WeaponSlot& Other = WeaponSlots[OtherSlot];
 		UE_LOG(LogKeeper, Display, TEXT("[INVENTORY] %s: slot %d = %s (balas %d + %d) | slot %d = %s"), *GetName(), ActiveWeaponSlot,
 			*S.Weapon->WeaponName.ToString(), WeaponComponent ? WeaponComponent->GetAmmoInMagazine() : -1, WeaponComponent ? WeaponComponent->GetReserveAmmo() : -1,
-			1 - ActiveWeaponSlot, Other.Weapon ? *Other.Weapon->WeaponName.ToString() : TEXT("(vacio)"));
+			OtherSlot, Other.Weapon ? *Other.Weapon->WeaponName.ToString() : TEXT("(vacio)"));
 	}
 }
 
@@ -4419,8 +4452,15 @@ void AMW19Character::RequestSwitchWeapon(int32 SlotIndex)
 		return;
 	}
 	EnsureWeaponSlots();
-	const int32 NewSlot = SlotIndex < 0 ? (ActiveWeaponSlot == 0 ? 1 : 0) : SlotIndex;
-	if (!WeaponSlots.IsValidIndex(NewSlot) || NewSlot == ActiveWeaponSlot || !WeaponSlots[NewSlot].HasWeapon())
+	int32 NewSlot = SlotIndex;
+	if (NewSlot < 0)
+	{
+		// Rueda / Y: la otra arma de fuego; con el cuchillo o los puños en la mano, la última que se usó. Sin otra, los puños.
+		NewSlot = ActiveWeaponSlot < NumGunSlots ? 1 - ActiveWeaponSlot : GetGunSlot();
+		if (!WeaponSlots[NewSlot].HasWeapon() && ActiveWeaponSlot >= NumGunSlots) NewSlot = 1 - NewSlot;
+		if (!WeaponSlots[NewSlot].HasWeapon()) NewSlot = FistsSlot;
+	}
+	if (!WeaponSlots.IsValidIndex(NewSlot) || NewSlot == ActiveWeaponSlot || !WeaponSlots[NewSlot].HasWeapon() || !TryCutMelee())
 	{
 		return;
 	}
@@ -4503,6 +4543,9 @@ void AMW19Character::TickWeaponSwitch(float DeltaTime)
 void AMW19Character::Input_SwitchWeapon() { MW19_REC(SwitchWeapon, FVector2D::ZeroVector) RequestSwitchWeapon(-1); }
 void AMW19Character::Input_WeaponSlot1() { MW19_REC(Slot1, FVector2D::ZeroVector) RequestSwitchWeapon(0); }
 void AMW19Character::Input_WeaponSlot2() { MW19_REC(Slot2, FVector2D::ZeroVector) RequestSwitchWeapon(1); }
+void AMW19Character::Input_WeaponSlot3() { MW19_REC(Slot3, FVector2D::ZeroVector) RequestSwitchWeapon(MeleeWeaponSlot); }
+void AMW19Character::Input_WeaponSlot4() { MW19_REC(Slot4, FVector2D::ZeroVector) RequestSwitchWeapon(FistsSlot); }
+void AMW19Character::Input_Melee() { MW19_REC(Melee, FVector2D::ZeroVector) RequestMelee(false); }
 
 // ---------------- Recoger del piso ----------------
 
@@ -4601,7 +4644,7 @@ void AMW19Character::UpdatePickupFocus(float DeltaTime)
 
 void AMW19Character::RequestPickupWeapon(AMW19WeaponPickup* Pickup)
 {
-	if (!Pickup || !OwnsAmmoState() || bSwitchingWeapon || !WeaponComponent)
+	if (!Pickup || !OwnsAmmoState() || bSwitchingWeapon || !WeaponComponent || !TryCutMelee())
 	{
 		return;
 	}
@@ -4638,14 +4681,14 @@ void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentA
 	}
 	EnsureWeaponSlots();
 	int32 Target = INDEX_NONE;
-	for (int32 i = 0; i < WeaponSlots.Num(); ++i)
+	for (int32 i = 0; i < NumGunSlots; ++i)
 	{
 		if (!WeaponSlots[i].HasWeapon()) { Target = i; break; }
 	}
 	const bool bReplacingHeld = Target == INDEX_NONE;
 	if (bReplacingHeld)
 	{
-		Target = ActiveWeaponSlot;
+		Target = GetGunSlot(); // con el cuchillo o los puños en la mano, el arma de fuego que se estaba usando
 	}
 	if (!Pickup->TryClaim())
 	{
@@ -4655,16 +4698,14 @@ void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentA
 	FMW19WeaponSlot& Held = WeaponSlots[ActiveWeaponSlot];
 	if (Held.HasWeapon())
 	{
-		if (bReplacingHeld)
-		{
-			// El arma de la mano cae al piso con la munición que le quedaba.
-			SpawnDroppedWeaponWithParts(Held.Weapon, Held.Parts, CurrentAmmoInMagazine, CurrentReserveAmmo);
-		}
-		else
-		{
-			Held.AmmoInMagazine = CurrentAmmoInMagazine;
-			Held.ReserveAmmo = CurrentReserveAmmo;
-		}
+		Held.AmmoInMagazine = CurrentAmmoInMagazine;
+		Held.ReserveAmmo = CurrentReserveAmmo;
+	}
+	if (bReplacingHeld)
+	{
+		// La que se cambia cae al piso con la munición que le quedaba.
+		const FMW19WeaponSlot& Old = WeaponSlots[Target];
+		SpawnDroppedWeaponWithParts(Old.Weapon, Old.Parts, Old.AmmoInMagazine, Old.ReserveAmmo);
 	}
 
 	FMW19WeaponSlot& New = WeaponSlots[Target];
@@ -4734,12 +4775,13 @@ AMW19WeaponPickup* AMW19Character::SpawnDroppedWeaponWithParts(UWeaponReceiverDa
 
 AMW19WeaponPickup* AMW19Character::DropWeaponOnDeath(const FVector& ShotDir)
 {
-	if (!HasAuthority() || !WeaponSlots.IsValidIndex(ActiveWeaponSlot)) return nullptr;
-	FMW19WeaponSlot& Held = WeaponSlots[ActiveWeaponSlot];
+	const int32 Slot = GetGunSlot(); // con el cuchillo o los puños en la mano, la de fuego que llevaba
+	if (!HasAuthority() || !WeaponSlots.IsValidIndex(Slot)) return nullptr;
+	FMW19WeaponSlot& Held = WeaponSlots[Slot];
 	if (!Held.HasWeapon()) return nullptr;
 	// Munición: la del componente si esta máquina la lleva (bot / jugador del servidor); si no, la última replicada del slot.
 	int32 Mag = Held.AmmoInMagazine, Reserve = Held.ReserveAmmo;
-	if (WeaponComponent && OwnsAmmoState())
+	if (WeaponComponent && OwnsAmmoState() && Slot == ActiveWeaponSlot)
 	{
 		Mag = WeaponComponent->GetAmmoInMagazine();
 		Reserve = WeaponComponent->GetReserveAmmo();
@@ -4784,6 +4826,9 @@ void AMW19Character::EnsureInventoryInput()
 	SwitchWeaponAction = MakeAction(TEXT("IA_SwitchWeapon_Runtime"));
 	WeaponSlot1Action = MakeAction(TEXT("IA_WeaponSlot1_Runtime"));
 	WeaponSlot2Action = MakeAction(TEXT("IA_WeaponSlot2_Runtime"));
+	WeaponSlot3Action = MakeAction(TEXT("IA_WeaponSlot3_Runtime"));
+	WeaponSlot4Action = MakeAction(TEXT("IA_WeaponSlot4_Runtime"));
+	MeleeAction = MakeAction(TEXT("IA_Melee_Runtime"));
 	InventoryMappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Inventory_Runtime"));
 	InventoryMappingContext->MapKey(InteractAction, EKeys::F);
 	InventoryMappingContext->MapKey(InteractAction, EKeys::Gamepad_FaceButton_Left);
@@ -4792,6 +4837,10 @@ void AMW19Character::EnsureInventoryInput()
 	InventoryMappingContext->MapKey(SwitchWeaponAction, EKeys::Gamepad_FaceButton_Top);
 	InventoryMappingContext->MapKey(WeaponSlot1Action, EKeys::One);
 	InventoryMappingContext->MapKey(WeaponSlot2Action, EKeys::Two);
+	InventoryMappingContext->MapKey(WeaponSlot3Action, EKeys::Three);
+	InventoryMappingContext->MapKey(WeaponSlot4Action, EKeys::Four);
+	// Cuerpo a cuerpo: las teclas de MW19 en PC (E y el botón 5 del mouse), V por costumbre de otros CoD, y R3 en el control.
+	for (const FKey& K : { EKeys::E, EKeys::V, EKeys::ThumbMouseButton2, EKeys::Gamepad_RightThumbstick }) InventoryMappingContext->MapKey(MeleeAction, K);
 }
 
 static void AddInventoryMappingContext(APawn* Pawn, UInputMappingContext* Context)

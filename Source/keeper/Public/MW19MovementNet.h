@@ -19,16 +19,20 @@ struct FMW19MoveNetState
 		SlideStart = 1 << 0, // al empezar este movimiento se aplicó el impulso del slide
 		SlideJump = 1 << 1,  // el salto de este movimiento corta un slide
 		Aiming = 1 << 2,
+		Lunge = 1 << 3,      // envión de un golpe cuerpo a cuerpo (dirección y velocidad van aparte)
 	};
 	uint8 State = 0; // EMW19MovementState
 	uint8 Flags = 0;
 	uint16 SpeedCap10 = 0; // tope de velocidad x 10: el cliente simula con el mismo valor redondeado
 	float HalfHeight = 0.f;
+	uint16 LungeYaw = 0;   // 65536 = 360 grados
+	uint16 LungeSpeed = 0; // cm/s
 
 	float GetSpeedCap() const { return SpeedCap10 * 0.1f; }
+	FVector GetLunge() const { return (Flags & Lunge) ? FRotator(0.f, FRotator::DecompressAxisFromShort(LungeYaw), 0.f).Vector() * LungeSpeed : FVector::ZeroVector; }
 	bool operator==(const FMW19MoveNetState& O) const
 	{
-		return State == O.State && Flags == O.Flags && SpeedCap10 == O.SpeedCap10 && HalfHeight == O.HalfHeight;
+		return State == O.State && Flags == O.Flags && SpeedCap10 == O.SpeedCap10 && HalfHeight == O.HalfHeight && LungeYaw == O.LungeYaw && LungeSpeed == O.LungeSpeed;
 	}
 };
 

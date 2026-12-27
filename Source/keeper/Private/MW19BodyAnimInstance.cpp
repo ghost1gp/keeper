@@ -256,6 +256,7 @@ FString UMW19BodyAnimInstance::GetWeaponKey() const
 {
 	const UWeaponReceiverDataAsset* W = Character ? Character->GetActiveWeaponData() : nullptr;
 	const FString N = W ? W->GetName() : FString();
+	if (W && W->IsMelee()) return W->Melee.Kind == EMW19MeleeKind::Knife ? TEXT("me_knife") : TEXT("me_fists");
 	if (N.Contains(TEXT("Kastov")) || N.Contains(TEXT("AK"))) return TEXT("akilo");
 	return TEXT("mike4");
 }
@@ -266,7 +267,13 @@ const FMW19BakedClip* UMW19BodyAnimInstance::FindAction(const FString& Suffix, c
 {
 	const FString K8 = K == TEXT("akilo") ? TEXT("akilo47") : K; // nombre del arma en MW19
 	TArray<FString> C;
-	if (Suffix == TEXT("reload"))
+	if (K.StartsWith(TEXT("me_")))
+	{
+		// Cuchillo y puños: sus propios clips de sacar y guardar; el resto (inspeccionar) sale del viewmodel.
+		if (Suffix == TEXT("raise")) C = { K == TEXT("me_knife") ? TEXT("iw9_mp_raise_me_knife") : TEXT("iw9_mp_me_fists_raise_stand") };
+		else if (Suffix == TEXT("lower")) C = { K == TEXT("me_knife") ? TEXT("iw9_mp_lower_me_knife") : TEXT("iw9_mp_me_fists_drop_stand") };
+	}
+	else if (Suffix == TEXT("reload"))
 	{
 		C = { FString::Printf(TEXT("wm_ar_%s_reload"), *K), FString::Printf(TEXT("iw9_mp_ar_%s_reload_stand"), *K),
 			FString::Printf(TEXT("mp_stand_custom_reload_ar_%s"), *K8), TEXT("iw9_mp_ar_mike4_reload_stand") };
@@ -468,6 +475,49 @@ void UMW19BodyAnimInstance::StartAction(EMW19TPAction NewAction, const FString& 
 	{
 		UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: accion %s -> %s (%.2f s)"), *GetNameSafe(GetOwningActor()), Suffix, *Clip->Name, Clip->GetLength());
 	}
+}
+
+void UMW19BodyAnimInstance::StartMelee(const FMW19TPAnimState& S)
+{
+	const UWeaponReceiverDataAsset* W = Character ? Character->GetActiveWeaponData() : nullptr;
+	const EMW19MeleeKind Kind = W ? W->Melee.Kind : EMW19MeleeKind::Gun;
+	const int32 V = S.ActionVariant & 15, St = FMath::Clamp((int32)S.Stance, 0, 2);
+	const bool bConnected = (S.ActionVariant >> 4) != (uint8)EMW19MeleeOutcome::Miss;
+	TArray<FString> C;
+	if (Kind == EMW19MeleeKind::Fists)
+	{
+		// Pares = izquierda, impares = derecha, como las variantes del viewmodel. No hay clips cuerpo a tierra.
+		if (St < 2) C = { FString::Printf(TEXT("iw9_mp_melee_%sme_fists_%02d"), St == 1 ? TEXT("crouch_") : TEXT(""), V % 8) };
+	}
+	else if (Kind == EMW19MeleeKind::Knife)
+	{
+		static const TCHAR* P[] = { TEXT(""), TEXT("crouch_"), TEXT("prone_") };
+		static const int32 Slash[] = { 0, 2, 3 }; // el 01 es la puñalada
+		C = { FString::Printf(TEXT("iw9_mp_melee_%sme_knife_%02d"), P[St], bConnected ? 1 : Slash[V % 3]) };
+	}
+	else
+	{
+		static const TCHAR* P[] = { TEXT("stand"), TEXT("crouch"), TEXT("prone") };
+		const FString N = W ? W->GetName() : FString();
+		const TCHAR* Gun = N.Contains(TEXT("Kastov")) || N.Contains(TEXT("AK")) ? TEXT("ar_akilo47") : N.Contains(TEXT("MP5")) ? TEXT("sm_mpapa5") : TEXT("ar_mike4");
+		C = { FString::Printf(TEXT("mp_%s_gun_butt_hit_%02d_%s"), P[St], V % 3 + 1, Gun), FString::Printf(TEXT("mp_%s_gun_butt_hit_%02d_ar_mike4"), P[St], V % 3 + 1) };
+	}
+	const FMW19BakedClip* Clip = FindClip(C);
+	if (!Clip)
+	{
+		if (VMSet) StartVMAction(EMW19TPAction::Melee, V); // sin clip de cuerpo: los brazos del viewmodel
+		return;
+	}
+	VMAction = FLayer();
+	VMActionKind = EMW19TPAction::None;
+	MeleePrev = CurrentAction == EMW19TPAction::Melee ? Action : FLayer();
+	Action = FLayer();
+	Action.Clip = Clip;
+	Action.FadeIn = 0.07f;
+	Action.FadeOut = 0.25f;
+	CurrentAction = EMW19TPAction::Melee;
+	bMeleeProneClip = St == 2;
+	if (CVarTPAnimLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: golpe -> %s"), *GetNameSafe(GetOwningActor()), *Clip->Name);
 }
 
 void UMW19BodyAnimInstance::StartFire(bool bADS, const FString& K)
@@ -1686,7 +1736,12 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	if (S.ActionSeq != LastActionSeq)
 	{
 		LastActionSeq = S.ActionSeq;
-		StartAction(S.Action, Key);
+		if (S.Action == EMW19TPAction::Melee)
+		{
+			StartMelee(S);
+			if (Character && !Character->OwnsAmmoState()) Character->PlayRemoteMeleeSwing(); // el que pega (o el bot, en el servidor) lo hace sonar él
+		}
+		else StartAction(S.Action, Key);
 	}
 	const bool bNewShot = S.FireCount != LastFireCount;
 	LastFireCount = S.FireCount;
@@ -1726,9 +1781,27 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	};
 	TickLayer(Action);
 	if (!Action.Clip) CurrentAction = EMW19TPAction::None;
+	const bool bMeleeAction = CurrentAction == EMW19TPAction::Melee && Action.Clip;
+	if (bMeleeAction && Action.Weight < 1.f) TickLayer(MeleePrev);
+	else MeleePrev = FLayer();
+	MeleeLegsW = FMath::FInterpConstantTo(MeleeLegsW, bMeleeAction && SmoothedSpeed < 60.f && !bFalling && !S.bSliding ? 1.f : 0.f, Dt, 1.f / 0.15f);
 	// Las acciones son de pie: solo mandan de j_spineupper para arriba (piernas y cadera siguen la postura y el andar). Cuerpo a
 	// tierra no se aplican (los brazos de una recarga de pie sobre un torso acostado quedan en el aire).
-	ApplyClip(Action.Clip, Action.Time, Action.Weight * (1.f - SprintAlpha * 0.5f) * (1.f - StanceW[2]), Action.bFingersOnly, true);
+	ActionAppliedW = !Action.Clip ? 0.f : bMeleeAction ? Action.Weight * (bMeleeProneClip ? StanceW[2] : 1.f - StanceW[2]) : Action.Weight * (1.f - SprintAlpha * 0.5f) * (1.f - StanceW[2]);
+	if (MeleePrev.Clip)
+	{
+		const float PrevW = MeleePrev.Weight * (bMeleeProneClip ? StanceW[2] : 1.f - StanceW[2]);
+		ApplyClip(MeleePrev.Clip, MeleePrev.Time, PrevW, false, true);
+		ApplyClip(MeleePrev.Clip, MeleePrev.Time, PrevW * MeleeLegsW, false, false, true);
+		ApplyClip(Action.Clip, Action.Time, ActionAppliedW, Action.bFingersOnly, true);
+		ApplyClip(Action.Clip, Action.Time, ActionAppliedW * MeleeLegsW, false, false, true);
+		ActionAppliedW = FMath::Max(ActionAppliedW, PrevW);
+	}
+	else
+	{
+		ApplyClip(Action.Clip, Action.Time, ActionAppliedW, Action.bFingersOnly, true);
+		if (bMeleeAction) ApplyClip(Action.Clip, Action.Time, ActionAppliedW * MeleeLegsW, false, false, true);
+	}
 	for (int32 i = FireLayers.Num() - 1; i >= 0; --i)
 	{
 		TickLayer(FireLayers[i]);
@@ -1870,8 +1943,9 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		&& VMActionKind == EMW19TPAction::None && !bFalling;
 	CrawlVMW = FMath::FInterpConstantTo(CrawlVMW, bCrawl ? 0.f : 1.f, Dt, 1.f / 0.15f);
 	// Cambio de arma con clips TP (cg_tpVMRaiseClips 2): mientras dura, el clip TP manda sobre la mitad de arriba del viewmodel.
-	TPSwitchW = VMSet && Action.Clip && (CurrentAction == EMW19TPAction::Raise || CurrentAction == EMW19TPAction::Lower)
-		? Action.Weight * (1.f - SprintAlpha * 0.5f) * (1.f - StanceW[2]) : 0.f; // el mismo peso con que se aplicó el clip
+	// Un golpe (culatazo, puño, cuchillo) también.
+	TPSwitchW = VMSet && Action.Clip && (CurrentAction == EMW19TPAction::Raise || CurrentAction == EMW19TPAction::Lower || CurrentAction == EMW19TPAction::Melee)
+		? ActionAppliedW : 0.f; // el mismo peso con que se aplicó el clip
 	ApplyUpperFromVM(S, Dt, (1.f - DeathW) * CrawlVMW * (1.f - MantleW) * (1.f - TPSwitchW));
 	LogFeet(Dt);
 
@@ -2058,7 +2132,7 @@ void UMW19BodyAnimInstance::SampleVM(const FMW19AnimTriplet* Trip, float Time, f
 	}
 }
 
-void UMW19BodyAnimInstance::StartVMAction(EMW19TPAction NewAction)
+void UMW19BodyAnimInstance::StartVMAction(EMW19TPAction NewAction, int32 Variant)
 {
 	const FMW19AnimTriplet* Trip = nullptr;
 	if (VMSet)
@@ -2070,6 +2144,7 @@ void UMW19BodyAnimInstance::StartVMAction(EMW19TPAction NewAction)
 		case EMW19TPAction::Inspect:		Trip = &VMSet->Inspect; break;
 		case EMW19TPAction::Raise:			if (CVarTPVMRaiseClips.GetValueOnGameThread() != 0) Trip = VMSet->Raise.Base ? &VMSet->Raise : &VMSet->RaiseFirst; break;
 		case EMW19TPAction::Lower:			if (CVarTPVMRaiseClips.GetValueOnGameThread() != 0) Trip = VMSet->Drop.Base ? &VMSet->Drop : &VMSet->DropQuick; break;
+		case EMW19TPAction::Melee:			if (VMSet->MeleeHitVariants.Num() > 0) Trip = &VMSet->MeleeHitVariants[Variant % VMSet->MeleeHitVariants.Num()]; break;
 		default: break;
 		}
 	}

@@ -330,6 +330,10 @@ struct FWeaponHandlingStats
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Handling", meta = (ClampMin = "0.0", Units = "ms"))
 	float SprintToFireMs = 0.f;
 
+	// "Tactical Sprint to Fire" (nuestro super sprint). 0 = igual que SprintToFireMs. Hoy lo usa el ataque del cuchillo y los puños.
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Handling", meta = (ClampMin = "0.0", Units = "ms"))
+	float SuperSprintToFireMs = 0.f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Handling", meta = (ClampMin = "0.0", Units = "ms"))
 	float SprintToFireInAirMs = 0.f;
 

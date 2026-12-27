@@ -143,7 +143,9 @@ void AMW19HUD::DrawAttackers(const FMW19KillInfo& K, float UIScale, float Alpha)
 
 UTexture2D* AMW19HUD::KillIcon(const FMW19KillInfo& K)
 {
-	if (const UWeaponReceiverDataAsset* W = Cast<UWeaponReceiverDataAsset>(K.Weapon)) return W->HUDIcon.Get();
+	const UWeaponReceiverDataAsset* W = Cast<UWeaponReceiverDataAsset>(K.Weapon);
+	if (K.Kind == EMW19DamageKind::Melee && (!W || !W->IsMelee())) return MW19UI::Load(TEXT("/Game/_main/ui/match/hud_icon_weapon_melee")); // culatazo
+	if (W) return W->HUDIcon.Get();
 	return nullptr;
 }
 

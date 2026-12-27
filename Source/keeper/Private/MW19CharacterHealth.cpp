@@ -120,7 +120,7 @@ float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 
 UObject* AMW19Character::GetDamageItem(EMW19DamageKind Kind, const AActor* Causer) const
 {
-	return Kind == EMW19DamageKind::Bullet ? const_cast<UWeaponReceiverDataAsset*>(GetActiveWeaponData()) : nullptr;
+	return Kind == EMW19DamageKind::Bullet || Kind == EMW19DamageKind::Melee ? const_cast<UWeaponReceiverDataAsset*>(GetActiveWeaponData()) : nullptr;
 }
 
 void AMW19Character::Client_DamageFeedback_Implementation(float Damage, FVector_NetQuantize From, EMW19DamageKind Kind, bool bHead)
@@ -133,7 +133,8 @@ void AMW19Character::OnLocalDamage(float Damage, const FVector& From, EMW19Damag
 	const float Now = GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f;
 	LastPainTime = Now;
 	LastPainAmount = Damage;
-	if (Kind == EMW19DamageKind::Bullet || Kind == EMW19DamageKind::Melee) ApplyFlinch(Damage);
+	if (Kind == EMW19DamageKind::Bullet) ApplyFlinch(Damage);
+	else if (Kind == EMW19DamageKind::Melee) ApplyMeleeStagger(From);
 	// Arco de dirección: los que vienen del mismo lado (25°) son uno solo que se renueva.
 	if (Kind != EMW19DamageKind::Fall && !From.Equals(GetActorLocation(), 5.f))
 	{
@@ -215,6 +216,9 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 		return;
 	}
 	bDead = true;
+	if (Melee.bActive) EndMelee();
+	MeleeStaggerLeft = FVector2D::ZeroVector;
+	if (FirstPersonCamera) FirstPersonCamera->ActionCamLocal = FTransform::Identity;
 	bDeathsDoor = false;
 	bRagdolled = false;
 	DeathInfo = Info;

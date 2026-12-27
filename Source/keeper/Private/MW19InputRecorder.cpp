@@ -38,7 +38,8 @@ namespace
 	{
 		static const TCHAR* Names[] = { TEXT("move"), TEXT("look"), TEXT("sprint"), TEXT("slide"), TEXT("prone"), TEXT("jump"), TEXT("aim_start"),
 			TEXT("aim_stop"), TEXT("fire_start"), TEXT("fire"), TEXT("fire_release"), TEXT("reload"), TEXT("inspect"), TEXT("firemode"),
-			TEXT("interact_start"), TEXT("interact_release"), TEXT("switch"), TEXT("slot1"), TEXT("slot2") };
+			TEXT("interact_start"), TEXT("interact_release"), TEXT("switch"), TEXT("slot1"), TEXT("slot2"),
+			TEXT("melee"), TEXT("slot3"), TEXT("slot4") };
 		return T < UE_ARRAY_COUNT(Names) ? Names[T] : TEXT("?");
 	}
 
@@ -241,7 +242,7 @@ bool AMW19Character::StartInputReplay(const FString& InName)
 			FMW19RecEvent E;
 			E.Frame = FCString::Atoi(*P[1]);
 			int32 T = INDEX_NONE;
-			for (uint8 i = 0; i <= (uint8)EMW19RecInput::Slot2; ++i) { if (P[2] == RecInputName(i)) { T = i; break; } }
+			for (uint8 i = 0; i < (uint8)EMW19RecInput::Num; ++i) { if (P[2] == RecInputName(i)) { T = i; break; } }
 			if (T == INDEX_NONE) continue;
 			E.Type = (EMW19RecInput)T;
 			E.Value = FVector2D(FCString::Atof(*P[3]), FCString::Atof(*P[4]));
@@ -289,6 +290,9 @@ void AMW19Character::DispatchRecordedEvent(const FMW19RecEvent& E)
 	case EMW19RecInput::SwitchWeapon: Input_SwitchWeapon(); break;
 	case EMW19RecInput::Slot1: Input_WeaponSlot1(); break;
 	case EMW19RecInput::Slot2: Input_WeaponSlot2(); break;
+	case EMW19RecInput::Slot3: Input_WeaponSlot3(); break;
+	case EMW19RecInput::Slot4: Input_WeaponSlot4(); break;
+	case EMW19RecInput::Melee: Input_Melee(); break;
 	}
 	bInputReplayDispatching = false;
 }

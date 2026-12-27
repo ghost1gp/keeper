@@ -44,7 +44,8 @@ enum class EMW19TPAction : uint8
 	ReloadEmpty,
 	Inspect,
 	Raise,
-	Lower
+	Lower,
+	Melee
 };
 
 // Postura del cuerpo (replicada en FMW19TPAnimState).
@@ -65,6 +66,8 @@ struct FMW19TPAnimState
 	// Última acción de torso y un contador que cambia cada vez que empieza una (así se repite la misma acción).
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") EMW19TPAction Action = EMW19TPAction::None;
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") uint8 ActionSeq = 0;
+	// Cuerpo a cuerpo: variante del clip (4 bits de abajo) y si conectó (los de arriba, EMW19MeleeOutcome).
+	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") uint8 ActionVariant = 0;
 	// +1 por cada disparo.
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") uint8 FireCount = 0;
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Body") bool bAiming = false;
@@ -79,7 +82,7 @@ struct FMW19TPAnimState
 
 	bool operator==(const FMW19TPAnimState& O) const
 	{
-		return Action == O.Action && ActionSeq == O.ActionSeq && FireCount == O.FireCount && bAiming == O.bAiming && bSprinting == O.bSprinting
+		return Action == O.Action && ActionSeq == O.ActionSeq && ActionVariant == O.ActionVariant && FireCount == O.FireCount && bAiming == O.bAiming && bSprinting == O.bSprinting
 			&& Stance == O.Stance && bSliding == O.bSliding && InputDir == O.InputDir;
 	}
 	bool operator!=(const FMW19TPAnimState& O) const { return !(*this == O); }
@@ -234,6 +237,12 @@ private:
 	FQuat GetComponentRotation(int32 Bone) const;
 	void StartAction(EMW19TPAction Action, const FString& WeaponKey);
 	void StartFire(bool bADS, const FString& WeaponKey);
+	// Culatazo, puño o cuchillo con los clips de cuerpo de IW: quieto mueve el cuerpo entero, andando de la cintura para arriba.
+	void StartMelee(const FMW19TPAnimState& S);
+	FLayer MeleePrev;            // golpe anterior de una cadena, mientras entra el nuevo
+	bool bMeleeProneClip = false;
+	float MeleeLegsW = 0.f;
+	float ActionAppliedW = 0.f;  // peso con que se aplicó la capa de acción (el viewmodel le deja ese lugar)
 	FString GetWeaponKey() const;
 	void InitClips();
 	bool UpdateFromSource();
@@ -329,7 +338,7 @@ private:
 	// identidad (= sin animar: queda la de referencia). Lo mezcla con Weight sobre VMLocal.
 	void SampleVM(const FMW19AnimTriplet* Trip, float Time, float Weight, bool bLoop);
 	const TArray<int32>& GetVMBoneMap(const FMW19BakedClip* Clip);
-	void StartVMAction(EMW19TPAction NewAction);
+	void StartVMAction(EMW19TPAction NewAction, int32 Variant = 0);
 	void StartVMFire(bool bADS);
 	void ApplyUpperFromVM(const FMW19TPAnimState& S, float Dt, float Weight);
 	FVMRig VM;

@@ -201,6 +201,8 @@ public:
 	FRotator HeadBobRot = FRotator::ZeroRotator;
 	void SetHeadBob(const FVector& Loc, const FRotator& Rot) { HeadBobLoc = Loc; HeadBobRot = Rot; }
 	FTransform MantleCamLocal = FTransform::Identity;
+	// Lo mismo para las acciones de los brazos que traen cámara propia (golpes cuerpo a cuerpo, ver UpdateActionCamera).
+	FTransform ActionCamLocal = FTransform::Identity;
 	virtual void GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView) override;
 	// Sensación de disparo del arma equipada (la pone el Character cada cuadro).
 	FWeaponFeelStats Feel;

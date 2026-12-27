@@ -88,6 +88,15 @@ bool FMW19NetworkMoveData::Serialize(UCharacterMovementComponent& CharacterMovem
 	uint8 Packed = (Net.State & 0x0F) | (Net.Flags << 4);
 	Ar << Packed;
 	Ar << Net.SpeedCap10;
+	if ((Packed >> 4) & FMW19MoveNetState::Lunge)
+	{
+		Ar << Net.LungeYaw;
+		Ar << Net.LungeSpeed;
+	}
+	else
+	{
+		Net.LungeYaw = Net.LungeSpeed = 0;
+	}
 	const UMW19MovementComponent* Move = Cast<UMW19MovementComponent>(&CharacterMovement);
 	const float Standing = Move ? Move->GetStandingCapsuleHalfHeight() : 88.f;
 	uint8 bStanding = Net.HalfHeight == Standing ? 1 : 0;
@@ -135,7 +144,9 @@ void UMW19MovementComponent::BeginRecordedMove(FSavedMove_MW19& Move)
 	Move.Net = FMW19MoveNetState();
 	Move.Net.State = (uint8)CurrentState;
 	Move.Net.Flags = (bMoveSlideStart ? FMW19MoveNetState::SlideStart : 0) | (bMoveSlideJump ? FMW19MoveNetState::SlideJump : 0)
-		| (bAimingBlocksSprint ? FMW19MoveNetState::Aiming : 0);
+		| (bAimingBlocksSprint ? FMW19MoveNetState::Aiming : 0) | (LungeSpeed > 0 ? FMW19MoveNetState::Lunge : 0);
+	Move.Net.LungeYaw = LungeSpeed > 0 ? LungeYaw : 0;
+	Move.Net.LungeSpeed = LungeSpeed;
 	Move.Net.SpeedCap10 = (uint16)FMath::Clamp(FMath::RoundToInt(ComputeMaxSpeed() * 10.f), 0, 65535);
 	const UCapsuleComponent* Capsule = CharacterOwner ? CharacterOwner->GetCapsuleComponent() : nullptr;
 	Move.Net.HalfHeight = Capsule ? Capsule->GetUnscaledCapsuleHalfHeight() : StandingCapsuleHalfHeight;
@@ -214,6 +225,15 @@ void UMW19MovementComponent::ApplyNetState(const FMW19MoveNetState& S, bool bFro
 		}
 		if (bSlideJumpAir && !IsFalling()) bSlideJumpAir = false;
 	}
+	LungeYaw = S.LungeYaw;
+	LungeSpeed = (S.Flags & FMW19MoveNetState::Lunge) ? S.LungeSpeed : 0;
+	if (bFromClient && LungeSpeed > 0)
+	{
+		// Un envión dura a lo sumo MaxLungeTime y no se encadena sin pausa: si no, sería una forma de correr más rápido.
+		const float Stamp = GetPredictionData_Server_Character() ? GetPredictionData_Server_Character()->CurrentClientTimeStamp : 0.f;
+		if (Stamp < LungeStampStart || Stamp - LungeStampStart > MinLungeInterval) LungeStampStart = Stamp;
+		LungeSpeed = Stamp - LungeStampStart <= MaxLungeTime + 0.05f ? (uint16)FMath::Min<int32>(LungeSpeed, FMath::RoundToInt(MaxLungeSpeed)) : 0;
+	}
 	CurrentState = Accepted;
 	bAimingBlocksSprint = (S.Flags & FMW19MoveNetState::Aiming) != 0;
 	MoveSpeedCap = Cap;
@@ -267,6 +287,7 @@ bool UMW19MovementComponent::ClientUpdatePositionAfterServerUpdate()
 	// Estado real de este cuadro (las entradas ya se procesaron): la repetición lo pisa movimiento por movimiento.
 	const EMW19MovementState RealState = CurrentState;
 	const bool bRealAim = bAimingBlocksSprint, bRealJumpPending = bSlideJumpPending, bRealAir = bSlideJumpAir;
+	const uint16 RealLungeYaw = LungeYaw, RealLungeSpeed = LungeSpeed;
 	const float RealAirCap = SlideJumpAirCap;
 	const bool bRealCrouched = CharacterOwner && CharacterOwner->bIsCrouched;
 	const float RealHalf = HalfHeightBeforeCorrection;
@@ -276,6 +297,8 @@ bool UMW19MovementComponent::ClientUpdatePositionAfterServerUpdate()
 	CurrentState = RealState;
 	bAimingBlocksSprint = bRealAim;
 	bSlideJumpPending = bRealJumpPending;
+	LungeYaw = RealLungeYaw;
+	LungeSpeed = RealLungeSpeed;
 	SetSlideAir(bRealAir, RealAirCap);
 	ApplySlideFriction(CurrentState == EMW19MovementState::Sliding);
 	MoveSpeedCap = -1.f;

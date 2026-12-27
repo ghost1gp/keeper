@@ -135,6 +135,12 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
 	TArray<FMW19AnimTriplet> MeleeHitVariants;
 
+	// Golpe al aire y golpe que mata (si están vacíos se usan los de arriba).
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
+	TArray<FMW19AnimTriplet> MeleeMissVariants;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
+	TArray<FMW19AnimTriplet> MeleeFatalVariants;
+
 	// ---------------- EQUIP / HOLSTER ----------------
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Equip")
 	FMW19AnimTriplet Raise;

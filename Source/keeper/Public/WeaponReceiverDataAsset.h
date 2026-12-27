@@ -6,6 +6,7 @@
 #include "WeaponPartTypes.h"
 #include "WeaponStats.h"
 #include "MW19WeaponSounds.h"
+#include "MW19Melee.h"
 #include "WeaponReceiverDataAsset.generated.h"
 
 class UWeaponPartDataAsset;
@@ -171,6 +172,13 @@ public:
 	// las suyas; las piezas equipadas las modifican en AMW19WeaponActor::RecalculateStats.
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Stats")
 	FWeaponBaseStats Stats;
+
+	// Golpe cuerpo a cuerpo con esta arma en la mano (culatazo; en el cuchillo y los puños es el ataque).
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Melee")
+	FMW19MeleeStats Melee;
+
+	// Cuchillo o puños: no dispara, no apunta, no recarga.
+	bool IsMelee() const { return WeaponClass == EMW19WeaponClass::Melee; }
 
 	virtual FPrimaryAssetId GetPrimaryAssetId() const override
 	{

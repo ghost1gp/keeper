@@ -338,6 +338,12 @@ void UMW19CameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& Desi
 {
 	Super::GetCameraView(DeltaTime, DesiredView);
 	// Giro de tag_camera del mantle: solo la vista (ver MantleCamLocal).
+	if (!ActionCamLocal.Equals(FTransform::Identity, 1e-5))
+	{
+		const FQuat ABase = DesiredView.Rotation.Quaternion();
+		DesiredView.Location += ABase.RotateVector(ActionCamLocal.GetLocation());
+		DesiredView.Rotation = (ABase * ActionCamLocal.GetRotation()).Rotator();
+	}
 	if (!MantleCamLocal.Equals(FTransform::Identity, 1e-5))
 	{
 		const FQuat Base = DesiredView.Rotation.Quaternion();

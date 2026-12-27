@@ -12,6 +12,7 @@
 #include "CoreMinimal.h"
 #include "Animation/AnimInstance.h"
 #include "WeaponAnimSet.h"
+#include "MW19Melee.h"
 #include "MW19WeaponAnimInstance.generated.h"
 
 UENUM(BlueprintType)
@@ -60,7 +61,10 @@ enum class EMW19WeaponAction : uint8
 	// Slide: gestos genericos de IW (vm_gesture_default_slide_* + _rhand), iguales para todas las armas.
 	SlideIn,
 	SlideLoop,
-	SlideOut
+	SlideOut,
+	// Cuerpo a cuerpo: al aire y el que mata (MeleeHit, arriba, es el que pega).
+	MeleeMiss,
+	MeleeFatal
 };
 
 UCLASS()
@@ -275,6 +279,7 @@ public:
 
 	UPROPERTY(BlueprintReadOnly, Category = "MW19|Anim|Action")
 	int32 MeleeVariantIndex = 0;
+	int32 PreviousMeleeVariantIndex = 0;
 
 	// ---------------- CROSSFADE ENTRE ACCIONES (para no saltar en seco al cambiar) ----------------
 	// Snapshot de la acción anterior — qué era CurrentAction y en qué punto de su reloj estaba
@@ -493,6 +498,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MW19|Anim")
 	void PlayMeleeHit(int32 VariantIndex = -1);
 
+	// Golpe cuerpo a cuerpo. Encadenado (puños): arranca el clip nuevo desde el principio y mezcla con la pose en la que quedó.
+	// Devuelve la variante que se reproduce, o -1 si el arma no tiene clips de golpe.
+	int32 PlayMelee(EMW19MeleeOutcome Outcome, int32 VariantIndex = -1);
+	int32 GetMeleeVariantCount(EMW19MeleeOutcome Outcome) const;
+	const TArray<FMW19AnimTriplet>* GetMeleeVariants(EMW19MeleeOutcome Outcome) const;
+	static bool IsMeleeAction(EMW19WeaponAction Action) { return Action == EMW19WeaponAction::MeleeHit || Action == EMW19WeaponAction::MeleeMiss || Action == EMW19WeaponAction::MeleeFatal; }
+
+	// Cuchillo o puños en la mano: no hay arma que agarrar con la izquierda, las manos van donde las pone el clip.
+	void SetMeleeWeapon(bool bNew) { bMeleeWeapon = bNew; }
+
 	UFUNCTION(BlueprintCallable, Category = "MW19|Anim")
 	void PlayRaise(bool bFirstEquip = false, bool bQuick = false);
 
@@ -515,6 +530,8 @@ protected:
 
 private:
 	bool bWasAimingLastFrame = false;
+	bool bMeleeWeapon = false; // cuchillo o puños (ver SetMeleeWeapon)
+	FMW19AnimTriplet GetMeleeTriplet(EMW19WeaponAction Action, int32 Variant) const;
 	bool bAdsBranchWarmed = false; // false hasta el primer ADS (ver IsActionPlaying)
 
 	// Estado interno de los blends suaves (los valores públicos son estos pasados por una curva suave).

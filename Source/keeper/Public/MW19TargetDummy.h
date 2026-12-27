@@ -75,6 +75,8 @@ public:
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, AActor* DamageCauser) override;
 	// Abatido (vida a 0, esperando levantarse): el último daño fue la baja.
 	bool IsDown() const { return bDown; }
+	float GetHealth() const { return Health; }
+	void GetPose(int32& Stance, FVector& LocalVelocity, bool& bAir) const;
 
 private:
 	float Health = 100.f;
@@ -89,7 +91,6 @@ private:
 	FMW19RagdollTracker Tracker;
 	FMW19DeathMotion Motion;
 	FTransform HomeTransform;
-	void GetPose(int32& Stance, FVector& LocalVelocity, bool& bAir) const;
 	float DeathTimer = 0.f;
 	float DeathAnimTime = 0.f;
 	bool bDeathAnim = false;

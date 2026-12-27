@@ -88,6 +88,7 @@ void AMW19HUD::DrawAmmo(float UIScale)
 		Tile(*Canvas, Icon, X + S, Y + S, W, H, FLinearColor(0.f, 0.f, 0.f, 0.4f));
 		Tile(*Canvas, Icon, X, Y, W, H, Col(226, 225, 223, 0.94f));
 	}
+	if (Data->IsMelee()) return; // cuchillo y puños: solo la silueta
 	// Cargador (26 px, negrita) y reserva (18 px, fina) contra x = 1748. Rojo cuando queda poco.
 	DrawUIText(FString::FromInt(Mag), RX + 1748.f * S, 974.f * S, 26.f, bLow ? Col(218, 84, 48) : Col(236, 233, 228), S, TEXT("Bold"), 1.f, 0.5f, 1.2f);
 	DrawUIText(FString::FromInt(Reserve), RX + 1748.f * S, 1004.f * S, 18.f, Reserve > 0 ? Col(222, 220, 216, 0.72f) : Col(200, 58, 40), S, TEXT("Light"), 1.f, 0.4f, 1.1f);

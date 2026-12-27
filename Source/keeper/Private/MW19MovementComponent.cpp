@@ -256,6 +256,21 @@ void UMW19MovementComponent::CalcVelocity(float DeltaTime, float Friction, bool 
 			Velocity.Y *= K;
 		}
 	}
+	// Envión del golpe cuerpo a cuerpo: manda sobre el input y el frenado, solo en el piso.
+	if (LungeSpeed > 0 && IsMovingOnGround())
+	{
+		const FVector Dir = FRotator(0.f, FRotator::DecompressAxisFromShort(LungeYaw), 0.f).Vector();
+		Velocity.X = Dir.X * LungeSpeed;
+		Velocity.Y = Dir.Y * LungeSpeed;
+	}
+}
+
+void UMW19MovementComponent::StartMeleeLunge(const FVector& Dir, float SpeedCmS, float Seconds)
+{
+	if (Dir.SizeSquared2D() < KINDA_SMALL_NUMBER || SpeedCmS < 1.f || Seconds <= 0.f || !IsMovingOnGround()) return;
+	LungeYaw = FRotator::CompressAxisToShort(Dir.Rotation().Yaw);
+	LungeSpeed = (uint16)FMath::RoundToInt(FMath::Min(SpeedCmS, MaxLungeSpeed));
+	LungeTimeLeft = FMath::Min(Seconds, MaxLungeTime);
 }
 
 void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
@@ -277,6 +292,10 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	if (CharacterOwner && !(CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy))
 	{
 		bMoveSlideStart = bMoveSlideJump = false; // sin cliente no hay movimiento que mandar
+	}
+	if (LungeSpeed > 0 && (LungeTimeLeft -= DeltaTime) <= 0.f)
+	{
+		StopMeleeLunge();
 	}
 
 	if (SlideCooldownRemaining > 0.f)
@@ -380,7 +399,7 @@ bool UMW19MovementComponent::CanSprintNow() const
 {
 	// Nunca mientras se apunta, y solo con input hacia adelante (W, W+A, W+D) — nunca de
 	// costado solo o hacia atrás.
-	return !bAimingBlocksSprint && ForwardInputValue > KINDA_SMALL_NUMBER && !(bStandBlocked && CharacterOwner && CharacterOwner->bIsCrouched);
+	return !bAimingBlocksSprint && !bMeleeBlocksSprint && ForwardInputValue > KINDA_SMALL_NUMBER && !(bStandBlocked && CharacterOwner && CharacterOwner->bIsCrouched);
 }
 
 void UMW19MovementComponent::RememberAllowedCap()

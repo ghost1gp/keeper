@@ -310,6 +310,8 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	case EMW19WeaponAction::RetractedOut:
 	case EMW19WeaponAction::Inspect:
 	case EMW19WeaponAction::MeleeHit:
+	case EMW19WeaponAction::MeleeMiss:
+	case EMW19WeaponAction::MeleeFatal:
 	case EMW19WeaponAction::Raise:
 	case EMW19WeaponAction::RaiseFirst:
 	case EMW19WeaponAction::RaiseQuick:
@@ -321,7 +323,7 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		break;
 	}
 	static IConsoleVariable* CVarHandIK = IConsoleManager::Get().RegisterConsoleVariable(TEXT("cg_handIK"), 1, TEXT("1 = IK de manos activo, 0 = apagado (prueba)."), ECVF_Default);
-	const float TargetIKAlpha = (bHandsOffAction || CVarHandIK->GetInt() == 0) ? 0.f : 1.f;
+	const float TargetIKAlpha = (bHandsOffAction || bMeleeWeapon || CVarHandIK->GetInt() == 0) ? 0.f : 1.f;
 	HandIKLinear = (HandIKBlendTime > KINDA_SMALL_NUMBER)
 		? FMath::FInterpConstantTo(HandIKLinear, TargetIKAlpha, DeltaSeconds, 1.f / HandIKBlendTime)
 		: TargetIKAlpha;
@@ -617,9 +619,8 @@ FMW19AnimTriplet UMW19WeaponAnimInstance::GetTripletForAction(EMW19WeaponAction 
 	case EMW19WeaponAction::ReloadEmpty:   { const FMW19AnimTriplet E = GetReloadEmptyTriplet(); const FMW19AnimTriplet& H = E.IsValid() ? E : CurrentAnimSet->Reload; return bReloadADS ? GetADSVariant(H) : H; }
 	case EMW19WeaponAction::Inspect:       return CurrentAnimSet->Inspect;
 	case EMW19WeaponAction::MeleeHit:
-		return CurrentAnimSet->MeleeHitVariants.IsValidIndex(MeleeVariantIndex)
-			? CurrentAnimSet->MeleeHitVariants[MeleeVariantIndex]
-			: FMW19AnimTriplet();
+	case EMW19WeaponAction::MeleeMiss:
+	case EMW19WeaponAction::MeleeFatal:    return GetMeleeTriplet(Action, MeleeVariantIndex);
 	case EMW19WeaponAction::Raise:         return CurrentAnimSet->Raise;
 	case EMW19WeaponAction::RaiseFirst:    return CurrentAnimSet->RaiseFirst;
 	case EMW19WeaponAction::RaiseQuick:    return CurrentAnimSet->RaiseQuick;
@@ -644,6 +645,7 @@ FMW19AnimTriplet UMW19WeaponAnimInstance::GetCurrentActionTriplet() const
 // GetCurrentActionTriplet(). Mientras ActionBlendAlpha < 1, todavía estás en pleno crossfade.
 FMW19AnimTriplet UMW19WeaponAnimInstance::GetPreviousActionTriplet() const
 {
+	if (IsMeleeAction(PreviousAction)) return GetMeleeTriplet(PreviousAction, PreviousMeleeVariantIndex);
 	return GetTripletForAction(PreviousAction);
 }
 
@@ -903,16 +905,56 @@ bool UMW19WeaponAnimInstance::IsInspectBlockedByMovement() const
 
 void UMW19WeaponAnimInstance::PlayMeleeHit(int32 VariantIndex)
 {
-	if (!CurrentAnimSet || CurrentAnimSet->MeleeHitVariants.Num() == 0)
+	PlayMelee(EMW19MeleeOutcome::Hit, VariantIndex);
+}
+
+const TArray<FMW19AnimTriplet>* UMW19WeaponAnimInstance::GetMeleeVariants(EMW19MeleeOutcome Outcome) const
+{
+	if (!CurrentAnimSet) return nullptr;
+	const TArray<FMW19AnimTriplet>& Miss = CurrentAnimSet->MeleeMissVariants;
+	const TArray<FMW19AnimTriplet>& Fatal = CurrentAnimSet->MeleeFatalVariants;
+	const TArray<FMW19AnimTriplet>& Hit = CurrentAnimSet->MeleeHitVariants;
+	if (Outcome == EMW19MeleeOutcome::Miss && Miss.Num()) return &Miss;
+	if (Outcome == EMW19MeleeOutcome::Fatal && Fatal.Num()) return &Fatal;
+	return Hit.Num() ? &Hit : (Miss.Num() ? &Miss : nullptr);
+}
+
+int32 UMW19WeaponAnimInstance::GetMeleeVariantCount(EMW19MeleeOutcome Outcome) const
+{
+	const TArray<FMW19AnimTriplet>* V = GetMeleeVariants(Outcome);
+	return V ? V->Num() : 0;
+}
+
+FMW19AnimTriplet UMW19WeaponAnimInstance::GetMeleeTriplet(EMW19WeaponAction Action, int32 Variant) const
+{
+	const TArray<FMW19AnimTriplet>* V = GetMeleeVariants(Action == EMW19WeaponAction::MeleeFatal ? EMW19MeleeOutcome::Fatal
+		: (Action == EMW19WeaponAction::MeleeMiss ? EMW19MeleeOutcome::Miss : EMW19MeleeOutcome::Hit));
+	return V && V->IsValidIndex(Variant) ? (*V)[Variant] : FMW19AnimTriplet();
+}
+
+int32 UMW19WeaponAnimInstance::PlayMelee(EMW19MeleeOutcome Outcome, int32 VariantIndex)
+{
+	const int32 Num = GetMeleeVariantCount(Outcome);
+	if (Num == 0) return -1;
+	const int32 Variant = VariantIndex >= 0 && VariantIndex < Num ? VariantIndex : FMath::RandRange(0, Num - 1);
+	const EMW19WeaponAction Which = Outcome == EMW19MeleeOutcome::Fatal ? EMW19WeaponAction::MeleeFatal
+		: (Outcome == EMW19MeleeOutcome::Miss ? EMW19WeaponAction::MeleeMiss : EMW19WeaponAction::MeleeHit);
+	const bool bChained = IsMeleeAction(CurrentAction);
+	PreviousMeleeVariantIndex = MeleeVariantIndex;
+	MeleeVariantIndex = Variant;
+	if (bChained && CurrentAction == Which)
 	{
-		return;
+		// Golpe tras golpe con la misma acción: TriggerAction rebobinaría el clip. Se arranca de cero y la mezcla inercial parte
+		// de la pose en la que quedaron las manos.
+		const bool bRunning = IsActionRunning() && ActionWeight > 0.95f;
+		CurrentAction = EMW19WeaponAction::None;
+		TriggerAction(Which);
+		bInheritActionWeight = bRunning;
+		bPendingActionInertia = true;
+		return Variant;
 	}
-
-	MeleeVariantIndex = (VariantIndex >= 0 && VariantIndex < CurrentAnimSet->MeleeHitVariants.Num())
-		? VariantIndex
-		: FMath::RandRange(0, CurrentAnimSet->MeleeHitVariants.Num() - 1);
-
-	TriggerAction(EMW19WeaponAction::MeleeHit);
+	TriggerAction(Which);
+	return Variant;
 }
 
 void UMW19WeaponAnimInstance::ForceReadyState()
@@ -1219,15 +1261,11 @@ void UMW19WeaponAnimInstance::EnsureDerivedTriplets() const
 	DerivedTripletsSet = CurrentAnimSet;
 	DerivedTriplets.Reset();
 	DerivedClipsHold.Reset();
-	const FMW19AnimTriplet& R = CurrentAnimSet->Reload;
-	if (!R.Base)
-	{
-		return;
-	}
+	const FMW19AnimTriplet& R = CurrentAnimSet->Reload; // el cuchillo y los puños no tienen: solo les tocan los gestos del slide
 	// vm_p04_ar_akilo_reload -> prefijo vm_p04_ar_akilo
-	FString Prefix = R.Base->GetName();
+	FString Prefix = R.Base ? R.Base->GetName() : FString();
 	Prefix.RemoveFromEnd(TEXT("_reload"));
-	const FString Folder = FPaths::GetPath(R.Base->GetPathName());
+	const FString Folder = R.Base ? FPaths::GetPath(R.Base->GetPathName()) : FString();
 	const TPair<EMW19WeaponAction, const TCHAR*> Map[] = {
 		{ EMW19WeaponAction::FireSettle, TEXT("fire_settle") },
 		{ EMW19WeaponAction::RetractedIn, TEXT("retracted_in") },
@@ -1241,6 +1279,7 @@ void UMW19WeaponAnimInstance::EnsureDerivedTriplets() const
 	FString Found;
 	for (const auto& E : Map)
 	{
+		if (!R.Base) break;
 		const FString Name = Prefix + TEXT("_") + E.Value;
 		if (UAnimSequence* Clip = LoadObject<UAnimSequence>(nullptr, *(Folder / Name + TEXT(".") + Name), nullptr, LOAD_NoWarn | LOAD_Quiet))
 		{
@@ -1457,13 +1496,14 @@ void UMW19WeaponAnimInstance::UpdateLeftElbowLag(float DeltaSeconds)
 				// de todo, la devuelve al agarre guardado. Se suelta solo donde la mano deja el arma (recarga, inspección,
 				// golpe, sacar/guardar, gestos) y en ADS. cg_leftHandPin 0 = como antes (solo mirando abajo).
 				{
-					bool bHandsOff = GestureWeight > 0.01f || CVarLeftHandPin.GetValueOnGameThread() == 0;
+					bool bHandsOff = bMeleeWeapon || GestureWeight > 0.01f || CVarLeftHandPin.GetValueOnGameThread() == 0;
 					if (IsActionRunning())
 					{
 						switch (CurrentAction)
 						{
 						case EMW19WeaponAction::Reload: case EMW19WeaponAction::ReloadEmpty: case EMW19WeaponAction::Inspect:
-						case EMW19WeaponAction::MeleeHit: case EMW19WeaponAction::Raise: case EMW19WeaponAction::RaiseFirst:
+						case EMW19WeaponAction::MeleeHit: case EMW19WeaponAction::MeleeMiss: case EMW19WeaponAction::MeleeFatal:
+						case EMW19WeaponAction::Raise: case EMW19WeaponAction::RaiseFirst:
 						case EMW19WeaponAction::RaiseQuick: case EMW19WeaponAction::Drop: case EMW19WeaponAction::DropQuick:
 							bHandsOff = true; break;
 						default: break;

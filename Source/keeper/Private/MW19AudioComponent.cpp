@@ -399,6 +399,54 @@ void UMW19AudioComponent::PlayDamageTaken(EMW19DamageKind Kind, float Damage, bo
 	if (bDeathsDoor) Play(TEXT("deaths_door_plr_impact"), 7, 0.35f);
 }
 
+static TAutoConsoleVariable<float> CVarMeleeVolume(TEXT("snd_meleeVolume"), 1.f, TEXT("Volumen de los golpes cuerpo a cuerpo (silbido, impacto en cuerpo y en el mundo)."), ECVF_Default);
+
+void UMW19AudioComponent::PlayMeleeSwing(const FMW19MeleeStats& S, bool bFirstPerson)
+{
+	const float Vol = CVarMeleeVolume.GetValueOnGameThread();
+	const FString Name = FString::Printf(TEXT("melee_attack_%s_%s"), *S.SoundSet, bFirstPerson ? TEXT("plr") : TEXT("npc"));
+	USoundBase* Snd = PickRandomSound(TEXT("/Game/_main/audio/melee/"), Name, 8);
+	if (!Snd || !GetWorld() || !GetOwner()) return;
+	if (bFirstPerson) UGameplayStatics::PlaySound2D(GetWorld(), Snd, 0.34f * Vol, FMath::FRandRange(0.96f, 1.04f));
+	else PlaySpatial(Snd, GetOwner()->GetActorLocation() + FVector(0.f, 0.f, 40.f), 0.7f * Vol, FMath::FRandRange(0.96f, 1.04f), FootstepSprintAttenuation, true);
+}
+
+void UMW19AudioComponent::PlayMeleeImpact(const FMW19MeleeStats& S, const FVector& Where, EMW19AudioSurface Surface, bool bFlesh, bool bFatal, bool bFirstPerson)
+{
+	const TCHAR* Folder = TEXT("/Game/_main/audio/melee/");
+	const TCHAR* Who = bFirstPerson ? TEXT("plr") : TEXT("npc");
+	const float Vol = CVarMeleeVolume.GetValueOnGameThread(), Pitch = FMath::FRandRange(0.97f, 1.03f);
+	auto Play = [&](const FString& Name, int32 Max, float Volume)
+	{
+		USoundBase* Snd = PickRandomSound(Folder, Name, Max);
+		if (!Snd) return;
+		if (bFirstPerson) UGameplayStatics::PlaySound2D(GetWorld(), Snd, Volume * Vol, Pitch);
+		else PlaySpatial(Snd, Where, Volume * 1.6f * Vol, Pitch, FootstepSprintAttenuation, true);
+	};
+	const FString Set = S.SoundMaterial.IsEmpty() ? S.SoundSet : S.SoundSet + TEXT("_") + S.SoundMaterial;
+	if (bFlesh)
+	{
+		Play(FString::Printf(TEXT("melee_character_%s_%s"), *Set, Who), 11, 0.5f);
+		if (bFatal && bFirstPerson)
+		{
+			// El que mata lleva una capa más (solo hay versión de primera persona).
+			if (S.Kind == EMW19MeleeKind::Knife) { Play(TEXT("melee_character_knife_fatal_plr"), 5, 0.42f); Play(TEXT("melee_character_piercing_fatal_plr"), 3, 0.3f); }
+			else Play(TEXT("melee_character_gun_fatal_blunt_plr"), 4, 0.36f);
+		}
+		return;
+	}
+	const TCHAR* Mat = TEXT("cement");
+	switch (Surface)
+	{
+	case EMW19AudioSurface::Metal: Mat = TEXT("metal"); break;
+	case EMW19AudioSurface::Wood: Mat = TEXT("wood"); break;
+	case EMW19AudioSurface::Dirt: case EMW19AudioSurface::Grass: case EMW19AudioSurface::Sand: case EMW19AudioSurface::Mud: case EMW19AudioSurface::Water:
+	case EMW19AudioSurface::Carpet: case EMW19AudioSurface::Cloth: case EMW19AudioSurface::Flesh: Mat = TEXT("soft"); break;
+	default: break;
+	}
+	Play(FString::Printf(TEXT("melee_world_%s_%s_%s"), *Set, Mat, Who), 5, 0.42f);
+}
+
 void UMW19AudioComponent::PlayOwnDeath()
 {
 	StopDeathsDoor(0.05f);

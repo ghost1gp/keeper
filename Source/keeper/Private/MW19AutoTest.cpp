@@ -43,6 +43,9 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "Containers/Ticker.h"
+#include "HAL/FileManager.h"
+#include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 #include "Engine/DirectionalLight.h"
 #include "GameFramework/InputSettings.h"
 
@@ -137,6 +140,17 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		int32 NPlayers = 0;
 		for (TActorIterator<AMW19Character> It(GetWorld()); It; ++It) NPlayers += It->IsPlayerControlled() ? 1 : 0;
 		if (NPlayers < FCString::Atoi(*A.RightChop(12))) return;
+	}
+
+	// "signal=<nombre>" avisa a la otra instancia de esta máquina y "waitsignal=<nombre>" la espera (cada una carga a su ritmo).
+	auto SignalFile = [](const FString& Name) { return FPaths::ProjectSavedDir() / TEXT("AutoTest_") + Name + TEXT(".flag"); };
+	for (const FString& A : Step.Actions)
+	{
+		if (bAutoTestStepStarted) break;
+		if (A.StartsWith(TEXT("signal="))) FFileHelper::SaveStringToFile(TEXT("1"), *SignalFile(A.RightChop(7)));
+		if (!A.StartsWith(TEXT("waitsignal="))) continue;
+		if (!IFileManager::Get().FileExists(*SignalFile(A.RightChop(11)))) return;
+		IFileManager::Get().Delete(*SignalFile(A.RightChop(11)));
 	}
 
 	if (!bAutoTestStepStarted)
@@ -295,6 +309,10 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		if (Has(TEXT("switch"))) RequestSwitchWeapon(-1);
 		if (Has(TEXT("slot1"))) RequestSwitchWeapon(0);
 		if (Has(TEXT("slot2"))) RequestSwitchWeapon(1);
+		if (Has(TEXT("slot3"))) RequestSwitchWeapon(MeleeWeaponSlot);
+		if (Has(TEXT("slot4"))) RequestSwitchWeapon(FistsSlot);
+		if (Has(TEXT("melee"))) RequestMelee(false);
+		if (Has(TEXT("melee_alt"))) RequestMelee(true);
 		for (const FString& A : Step.Actions)
 		{
 			if (A.StartsWith(TEXT("spawn=")))
@@ -401,6 +419,8 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		if (Name == TEXT("crouch")) Input_SlideOrCrouch();
 		else if (Name == TEXT("jump")) Input_JumpOrMantle();
 		else if (Name == TEXT("sprintpress")) Input_SprintPressed();
+		else if (Name == TEXT("melee")) RequestMelee(false);
+		else if (Name == TEXT("melee_alt")) RequestMelee(true);
 		else if (Name == TEXT("shot")) FScreenshotRequest::RequestScreenshot(FString(), false, true);
 		if (Name == TEXT("pos") || true)
 		{
@@ -820,6 +840,7 @@ void AMW19Character::UpdateStepMetrics(float DeltaTime)
 			switch (AI->GetCurrentAction())
 			{
 			case EMW19WeaponAction::Reload: case EMW19WeaponAction::ReloadEmpty: case EMW19WeaponAction::Inspect: case EMW19WeaponAction::MeleeHit:
+			case EMW19WeaponAction::MeleeMiss: case EMW19WeaponAction::MeleeFatal:
 			case EMW19WeaponAction::Raise: case EMW19WeaponAction::RaiseFirst: case EMW19WeaponAction::RaiseQuick: case EMW19WeaponAction::Drop:
 			case EMW19WeaponAction::DropQuick: bHandsOff = true; break;
 			default: break;

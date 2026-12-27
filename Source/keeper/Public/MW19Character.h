@@ -11,6 +11,7 @@
 #include "MW19MantleComponent.h"
 #include "MW19HitMarker.h"
 #include "MW19MovementComponent.h"
+#include "MW19Melee.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
@@ -316,6 +317,13 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory")
 	TSoftObjectPtr<UWeaponReceiverDataAsset> DefaultSecondaryWeapon;
 
+	// Huecos del inventario: 0 y 1 armas de fuego, 2 el arma cuerpo a cuerpo del equipo (cuchillo), 3 los puños (siempre).
+	static constexpr int32 NumGunSlots = 2, MeleeWeaponSlot = 2, FistsSlot = 3, NumWeaponSlots = 4;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory")
+	TSoftObjectPtr<UWeaponReceiverDataAsset> DefaultMeleeWeapon;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory")
+	TSoftObjectPtr<UWeaponReceiverDataAsset> FistsWeapon;
+
 	// Distancia máxima (cm, desde los ojos) para que aparezca el aviso de recoger un arma del piso.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory", meta = (ClampMin = "0"))
 	float WeaponPickupRange = 250.f;
@@ -353,7 +361,8 @@ public:
 	UFUNCTION(BlueprintPure, Category = "MW19|Inventory")
 	bool IsSwitchingWeapon() const { return bSwitchingWeapon; }
 
-	// Cambia a ese slot (0 primaria, 1 secundaria; -1 = el otro). Baja el arma actual y sube la nueva.
+	// Cambia a ese slot (0 primaria, 1 secundaria, 2 cuchillo, 3 puños; -1 = la otra arma de fuego, o volver a la última desde el
+	// cuchillo o los puños). Baja el arma actual y sube la nueva.
 	UFUNCTION(BlueprintCallable, Category = "MW19|Inventory")
 	void RequestSwitchWeapon(int32 SlotIndex = -1);
 
@@ -367,7 +376,7 @@ public:
 	// Igual, con piezas de la armería (reemplazan por slot a las de fábrica).
 	void GiveWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, int32 SlotIndex = -1, int32 InAmmoInMagazine = -1, int32 InReserveAmmo = -1);
 	// Servidor: equipo completo de la armería (primaria en la mano y secundaria guardada), cargadores llenos.
-	void SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts);
+	void SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts, UWeaponReceiverDataAsset* MeleeWeapon = nullptr);
 	// Prueba: el próximo arma que se saque usa raise_first (primer desenfunde), como al aparecer.
 	void ResetFirstEquipForTest() { bHasEquippedWeaponBefore = false; }
 
@@ -472,21 +481,25 @@ public:
 	AMW19WeaponActor* GetThirdPersonWeapon() const { return ThirdPersonWeapon; }
 	// Multiplicador de daño del arma actual para una zona (1 si no hay arma).
 	float GetHitZoneMultiplier(EWeaponHitZone Zone) const;
-protected:
-	void Auth_SwitchWeapon(int32 NewSlot, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo);
-
 	// Esta máquina lleva la cuenta real de la munición de este personaje (el jugador local o un bot en el servidor).
 	bool OwnsAmmoState() const;
+protected:
+	void Auth_SwitchWeapon(int32 NewSlot, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo);
 
 	// Rearma el viewmodel (y el arma en tercera persona) con el slot activo si cambió.
 	void ApplyActiveWeapon(bool bPlayRaise);
 	void SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, bool bPlayRaise);
 	void UpdateThirdPersonWeapon();
 	void EnsureWeaponSlots();
+	/** Servidor: arma cuerpo a cuerpo del equipo (null = la de fábrica, si no hay) y los puños. */
+	void GiveMeleeSlots(UWeaponReceiverDataAsset* MeleeWeapon);
 
 	int32 DisplayedWeaponSlot = -1;
 	int32 DisplayedWeaponSerial = -1;
 	int32 NextWeaponSerial = 1;
+	int32 LastGunSlot = 0; // última arma de fuego en la mano: a la que se vuelve desde el cuchillo o los puños
+	// Hueco de arma de fuego que se usa al recoger, soltar o morir (el activo, o el último si en la mano hay cuchillo o puños).
+	int32 GetGunSlot() const { return ActiveWeaponSlot < NumGunSlots ? ActiveWeaponSlot : FMath::Clamp(LastGunSlot, 0, NumGunSlots - 1); }
 
 	bool bSwitchingWeapon = false;
 	float SwitchDropTimeLeft = 0.f;
@@ -504,6 +517,9 @@ protected:
 	void Input_SwitchWeapon();
 	void Input_WeaponSlot1();
 	void Input_WeaponSlot2();
+	void Input_WeaponSlot3();
+	void Input_WeaponSlot4();
+	void Input_Melee();
 
 	// Acciones de input creadas por código (no hace falta crear assets): F interactuar, rueda / Y cambiar de arma, 1 y 2.
 	UPROPERTY(Transient)
@@ -514,6 +530,12 @@ protected:
 	TObjectPtr<UInputAction> WeaponSlot1Action;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> WeaponSlot2Action;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> WeaponSlot3Action;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> WeaponSlot4Action;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> MeleeAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputMappingContext> InventoryMappingContext;
 	void EnsureInventoryInput();
@@ -927,7 +949,8 @@ public:
 	enum class EMW19RecInput : uint8
 	{
 		Move, Look, SprintPressed, SlideOrCrouch, Prone, JumpOrMantle, AimStart, AimStop, FireStarted, Fire, FireReleased,
-		Reload, Inspect, ToggleFireMode, InteractStarted, InteractReleased, SwitchWeapon, Slot1, Slot2
+		Reload, Inspect, ToggleFireMode, InteractStarted, InteractReleased, SwitchWeapon, Slot1, Slot2,
+		Melee, Slot3, Slot4, Num // los nuevos van al final: el archivo guarda el nombre, pero las pruebas comparan el orden
 	};
 	void StartInputRecording(const FString& Name);
 	void StopInputRecording();
@@ -1395,4 +1418,61 @@ private:
 	// true mientras el jugador MANTIENE apuntar. Separado de bCommittedAimState porque durante la
 	// recarga se sale de ADS aunque el botón siga apretado; al terminar, el Tick lo reaplica.
 	bool bAimHeld = false;
+
+public:
+	// ---------------- CUERPO A CUERPO (MW19CharacterMelee.cpp) ----------------
+	// Golpe con lo que hay en la mano: culatazo, puños o cuchillo. bAlternate = clic derecho con cuchillo o puños.
+	void RequestMelee(bool bAlternate = false);
+	bool IsMeleeing() const { return Melee.bActive; }
+	/** El golpe de otro jugador, visto en esta máquina: hace sonar el movimiento. */
+	void PlayRemoteMeleeSwing();
+	/** Cuchillo o puños en la mano: no hay munición, mira, recarga ni selector. */
+	bool IsHoldingMelee() const;
+	const FMW19MeleeStats& GetMeleeStats() const;
+	/** Distancia (cm) del ojo a la superficie del cuerpo, y el punto del cuerpo más cercano a la línea de la mira. */
+	static float MeleeDistance(const AActor* Target, const FVector& Eye, FVector* OutPoint = nullptr);
+	/** Cuántos golpes conectó (pruebas). */
+	int32 MeleeHits = 0, MeleeSwings = 0;
+
+	UFUNCTION(Server, Reliable)
+	void Server_MeleeHit(AActor* Victim, FVector_NetQuantize Point, FName Bone, bool bAlternate);
+	/** Golpe contra una pared: solo para que los demás lo vean y lo oigan. */
+	UFUNCTION(Server, Unreliable)
+	void Server_MeleeWorldHit(FVector_NetQuantize Point, FVector_NetQuantizeNormal Normal, uint8 Surface);
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_MeleeImpact(FVector_NetQuantize Point, FVector_NetQuantizeNormal Normal, uint8 Surface, bool bFlesh, bool bFatal);
+
+private:
+	struct FMW19MeleeState
+	{
+		bool bActive = false, bAlternate = false, bSwung = false, bHit = false;
+		bool bQueued = false, bQueuedAlternate = false;
+		float Time = 0.f, Duration = 0.f, WindUp = 0.f; // WindUp: salida del sprint antes del ataque (negativo en Time)
+		EMW19MeleeOutcome Outcome = EMW19MeleeOutcome::Miss;
+		TWeakObjectPtr<AActor> Target;
+	} Melee;
+	int32 LastMeleeVariant[3] = { -1, -1, -1 };
+	bool bNextFistRight = false;
+	float LastServerMeleeTime = -100.f, LastMeleeEndTime = -100.f;
+	TWeakObjectPtr<const class UAnimSequence> ActionCamClip;
+	bool CanMelee() const;
+	void StartMelee(bool bAlternate);
+	void BeginMeleeSwing();
+	void TickMelee(float DeltaTime);
+	void DoMeleeHit();
+	void EndMelee();
+	/** Corta el golpe si ya pegó (para recargar o cambiar de arma en la cola del clip). Falso: todavía no se puede. */
+	bool TryCutMelee();
+	FVector GetMeleeEye() const;
+	AActor* FindMeleeTarget(float RangeCm, float& OutDistance) const;
+	static bool IsMeleeTargetAlive(const AActor* A);
+	static float GetTargetHealth(const AActor* A);
+	bool Auth_MeleeHit(AActor* Victim, const FHitResult& Hit, bool bAlternate);
+	void PlayMeleeImpact(const FVector& Point, const FVector& Normal, uint8 Surface, bool bFlesh, bool bFatal, bool bFirstPerson);
+	/** Cámara de los clips de golpe (tag_camera): sacudida de la vista que trae la animación de IW. */
+	void UpdateActionCamera();
+	/** Golpe recibido: la vista salta para arriba y al costado (meleestagger de los scripts de MW19). */
+	void ApplyMeleeStagger(const FVector& From);
+	FVector2D MeleeStaggerLeft = FVector2D::ZeroVector; // grados que faltan aplicar (yaw, pitch)
+	void TickMeleeStagger(float DeltaTime);
 };

@@ -123,7 +123,8 @@ void AMW19HUD::DrawHUD()
 	// Como en CoD: la retícula de cadera desaparece al apuntar y no se ve durante la recarga.
 	// También durante el inspect (video kastov-hip-spread-in-movmnt.mp4: se esconde todo el inspect y toda la recarga).
 	const UMW19WeaponAnimInstance* ArmsAnim = Character ? Character->GetArmsAnimInstance() : nullptr;
-	const bool bReloading = (Weapon && Weapon->IsReloading()) || (ArmsAnim && ArmsAnim->CurrentAction == EMW19WeaponAction::Inspect);
+	// Con el cuchillo o los puños (y durante un culatazo) queda solo el punto.
+	const bool bReloading = (Weapon && Weapon->IsReloading()) || (Character && (Character->IsHoldingMelee() || Character->IsMeleeing())) || (ArmsAnim && ArmsAnim->CurrentAction == EMW19WeaponAction::Inspect);
 	// Corriendo y en el slide MW19 esconde las rayas y deja solo el punto (Call of Duty 2026-11-27 00-10-11, 4,5-5,3 s).
 	const UMW19MovementComponent* Move = Character ? Character->GetMW19Movement() : nullptr;
 	const bool bSprintOrSlide = Move && (Move->GetMovementState() == EMW19MovementState::Sprinting || Move->GetMovementState() == EMW19MovementState::Sliding);

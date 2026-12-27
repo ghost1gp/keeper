@@ -113,6 +113,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
 	void SetAimingBlocksSprint(bool bNewBlocks) { bAimingBlocksSprint = bNewBlocks; }
 
+	// ---------------- CUERPO A CUERPO ----------------
+	// Mientras dura un golpe no se esprinta (vuelve solo al terminar si se sigue pidiendo).
+	void SetMeleeBlocksSprint(bool bNewBlocks) { bMeleeBlocksSprint = bNewBlocks; }
+	// Envión del golpe: velocidad fija en el piso hacia Dir durante Seconds. Va con cada movimiento a la red (MW19MovementNet).
+	void StartMeleeLunge(const FVector& Dir, float SpeedCmS, float Seconds);
+	void StopMeleeLunge() { LungeSpeed = 0; LungeTimeLeft = 0.f; }
+	bool IsMeleeLunging() const { return LungeSpeed > 0; }
+	static constexpr float MaxLungeSpeed = 1100.f, MaxLungeTime = 0.35f, MinLungeInterval = 0.5f;
+
 	// ---------------- SLIDE ----------------
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Slide")
 	float SlideImpulse = 900.f;
@@ -388,6 +397,10 @@ private:
 	float DefaultSuperSprintDuration = 5.f;
 	float ForwardInputValue = 0.f;
 	bool bAimingBlocksSprint = false;
+	bool bMeleeBlocksSprint = false;
+	uint16 LungeYaw = 0, LungeSpeed = 0; // redondeados como viajan, así los dos lados simulan lo mismo
+	float LungeTimeLeft = 0.f;
+	float LungeStampStart = -999.f;      // servidor: reloj del cliente al empezar el envión
 
 	bool bIsSuperSprinting = false;
 	float SuperSprintTimeRemaining = 0.f;

@@ -250,3 +250,30 @@ void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVec
 	D2.Velocity = N * 30.f + FVector(0.f, 0.f, 10.f); D2.Drag = 1.5f;
 	AMW19SpriteFX::Spawn(World, P + N * 10.f, D2);
 }
+
+void MW19Effects::SpawnMeleeFX(UWorld* World, const FVector& Point, const FVector& Normal, bool bSparks, bool bDust, const FLinearColor& Dust)
+{
+	if (!World || CVarImpactFX.GetValueOnGameThread() == 0) return;
+	const FVector P = Point + Normal * 2.f;
+	if (bSparks)
+	{
+		FMW19SpriteParams Sp;
+		Sp.Material = Mat(TEXT("M_FX_Add"));
+		Sp.Texture = Tex(TEXT("T_vfx_metal_impact_sparks_cg"));
+		Sp.Cols = 2; Sp.Rows = 2; Sp.FirstFrame = FMath::RandRange(0, 3);
+		Sp.Life = 0.07f; Sp.SizeStart = 12.f; Sp.SizeEnd = 20.f; Sp.OpacityStart = 0.9f; Sp.OpacityEnd = 0.f;
+		Sp.Intensity = 3.f; Sp.Roll = FMath::FRandRange(0.f, 360.f);
+		AMW19SpriteFX::Spawn(World, P, Sp);
+	}
+	if (!bDust) return;
+	FMW19SpriteParams D;
+	D.Material = Mat(TEXT("M_FX_Smoke"));
+	D.Texture = Tex(TEXT("T_vfx_vol_dust_impact_anim_1_c"));
+	D.Cols = 4; D.Rows = 2; D.FirstFrame = 0; D.NumFrames = 8;
+	D.Life = 0.45f; D.SizeStart = 8.f; D.SizeEnd = 26.f;
+	D.OpacityStart = 0.4f; D.OpacityEnd = 0.f;
+	D.Color = Dust; D.Intensity = 0.45f;
+	D.Roll = FMath::FRandRange(-20.f, 20.f);
+	D.Velocity = Normal * 35.f; D.Drag = 4.f;
+	AMW19SpriteFX::Spawn(World, P + Normal * 3.f, D);
+}

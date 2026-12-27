@@ -237,6 +237,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MW19|Audio|Movement")
 	void PlayStanceChangeAudio(bool bToProne, bool bStandingUp);
 
+	// ---------------- CUERPO A CUERPO ----------------
+	/** Golpe al aire (melee_attack_*). En primera persona suena sin espacio; el de los demás, en su lugar. */
+	void PlayMeleeSwing(const struct FMW19MeleeStats& S, bool bFirstPerson);
+	/** Golpe contra un cuerpo (melee_character_*) o contra el mundo (melee_world_*, según la superficie). */
+	void PlayMeleeImpact(const struct FMW19MeleeStats& S, const FVector& Where, EMW19AudioSurface Surface, bool bFlesh, bool bFatal, bool bFirstPerson);
+
 	// ---------------- ACÚSTICA ----------------
 	/**
 	 * Lee el entorno desde Origin: un rayo hacia arriba (techo) y 8 horizontales. Resultado cacheado EnvCacheSec.
