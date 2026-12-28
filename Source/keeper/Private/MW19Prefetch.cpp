@@ -15,7 +15,7 @@ namespace
 	const TCHAR* const PrefetchModules[] = {
 		TEXT("keeper"), TEXT("Chaos"), TEXT("PhysicsCore"), TEXT("Engine"), TEXT("Core"), TEXT("CoreUObject"), TEXT("AudioMixer"), TEXT("AudioMixerXAudio2"), TEXT("SignalProcessing"),
 		TEXT("AnimGraphRuntime"), TEXT("AnimationCore"), TEXT("GeometryCore"), TEXT("ChaosSolverEngine"), TEXT("Renderer"), TEXT("RenderCore"), TEXT("RHI"), TEXT("RHICore"), TEXT("D3D12RHI"),
-		TEXT("NavigationSystem"), TEXT("Navmesh"), TEXT("AIModule"), TEXT("NetCore"), TEXT("IrisCore"), TEXT("EnhancedInput"), TEXT("Slate"), TEXT("SlateCore"), TEXT("InputCore"),
+		TEXT("NavigationSystem"), TEXT("Navmesh"), TEXT("AIModule"), TEXT("NetCore"), TEXT("IrisCore"), TEXT("Slate"), TEXT("SlateCore"), TEXT("InputCore"),
 		TEXT("ApplicationCore"), TEXT("Landscape"), TEXT("MovieScene"), TEXT("AnimationData"), TEXT("SoundFieldRendering"), TEXT("Synthesis") };
 
 	/** PrefetchVirtualMemory y su tabla: Unreal compila para Windows 7 y los encabezados no la muestran (existe desde Windows 8). */

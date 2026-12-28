@@ -3,7 +3,7 @@
 Código: `MW19Melee.h` (datos), `MW19CharacterMelee.cpp` (todo el golpe), envión en `MW19MovementNet.cpp`. Datos: `Melee` de cada `DA_Weapon_*`.
 
 ## Controles
-E, V o Mouse 5: golpe con lo que haya en la mano. 3: cuchillo. 4: puños. Con cuchillo o puños, clic izquierdo pega y clic derecho hace el ataque alterno
+E, Mouse 5 o R3: golpe con lo que haya en la mano. 3 o cruceta derecha: cuchillo. 4 o cruceta abajo: puños. Todo se cambia en Opciones (`OPTIONS.md`). Con cuchillo o puños, clic izquierdo pega y clic derecho hace el ataque alterno
 (en el cuchillo, la puñalada). La rueda vuelve a la última arma de fuego. Con una ranura de arma vacía, cambiar da los puños.
 
 ## De dónde sale cada número

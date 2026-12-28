@@ -185,6 +185,16 @@ float UMW19CameraComponent::GetCurrentSpeed2D() const
 	return 0.f;
 }
 
+static TAutoConsoleVariable<float> CVarCameraMove(TEXT("cg_cameraMove"), 1.f, TEXT("Cuánto se mueve la vista sola (pasos, disparos, giros y explosiones): 1 = todo, 0 = nada. Opción «Movimiento de la cámara»."), ECVF_Default);
+
+float UMW19CameraComponent::GetADSWorldFov() const
+{
+	// FOV "Independent" del arma (o el default). En "Affected" mantiene el mismo aumento relativo a cg_fov 80 (el default de MW19), así que
+	// con más cg_fov el ADS también se abre.
+	const float Independent = (WeaponADSZoomFOV > 0.f) ? WeaponADSZoomFOV : DefaultADSZoomFOV;
+	return CVarAdsFovAffected.GetValueOnGameThread() != 0 ? FovFromTanHalf(TanHalfDeg(GetCgFovEffective()) * TanHalfDeg(Independent) / TanHalfDeg(80.f)) : Independent;
+}
+
 void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
@@ -229,14 +239,7 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 	const float CgFov = GetCgFovEffective();
 	const float HipFOV = FMath::Min(CgFov + SprintRatio * SprintFOVAdd, GMW19MaxFov);
 
-	// ADS: FOV "Independent" del arma (o el default). En "Affected" mantiene el mismo aumento
-	// relativo a cg_fov 80 (el default de MW19), así que con más cg_fov el ADS también se abre.
-	const float IndependentADSFOV = (WeaponADSZoomFOV > 0.f) ? WeaponADSZoomFOV : DefaultADSZoomFOV;
-	const float ADSWorldFOV = (CVarAdsFovAffected.GetValueOnGameThread() != 0)
-		? FovFromTanHalf(TanHalfDeg(CgFov) * TanHalfDeg(IndependentADSFOV) / TanHalfDeg(80.f))
-		: IndependentADSFOV;
-
-	const float TargetFOV = ToCurrentAspect(FMath::Lerp(HipFOV, ADSWorldFOV, ADSEased));
+	const float TargetFOV = ToCurrentAspect(FMath::Lerp(HipFOV, GetADSWorldFov(), ADSEased));
 	FieldOfView = FMath::FInterpTo(FieldOfView, TargetFOV, DeltaTime, FOVInterpSpeed);
 
 	// FOV del viewmodel (arma + brazos, FirstPersonPrimitiveType=FirstPerson): independiente de
@@ -275,7 +278,8 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 
 	// El offset de postura (tag_camera) va aparte del suavizado: se saca antes de interpolar y se vuelve a sumar.
 	const FVector BaseLoc = FMath::VInterpTo(GetRelativeLocation() - AppliedStanceCamLoc, HipTargetLocation, DeltaTime, 8.f);
-	AppliedStanceCamLoc = StanceCamOffset.GetLocation() + MantleViewOffset + HeadBobLoc;
+	const float CameraMove = FMath::Clamp(CVarCameraMove.GetValueOnGameThread(), 0.f, 1.f);
+	AppliedStanceCamLoc = StanceCamOffset.GetLocation() + MantleViewOffset + HeadBobLoc * CameraMove;
 	SetRelativeLocation(BaseLoc + AppliedStanceCamLoc);
 
 	// ---------------- RECOIL SHAKE (Resorte amortiguado: ω=9.0 rad/s, ζ=0.78 en cadera) ----------------
@@ -332,8 +336,8 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 		}
 	}
 	const FRotator Quake = StepQuakes(DeltaTime);
-	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(FRotator(ShotShakeAngle.Y + HeadBobRot.Pitch + Quake.Pitch, ShotShakeAngle.X + HeadBobRot.Yaw + Quake.Yaw,
-		ShotShakeRoll + TurnRoll + HeadBobRot.Roll + Quake.Roll))).Rotator());
+	const FRotator Moved = FRotator(ShotShakeAngle.Y + HeadBobRot.Pitch + Quake.Pitch, ShotShakeAngle.X + HeadBobRot.Yaw + Quake.Yaw, ShotShakeRoll + TurnRoll + HeadBobRot.Roll + Quake.Roll) * CameraMove;
+	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(Moved)).Rotator());
 }
 
 static TAutoConsoleVariable<float> CVarQuakeScale(TEXT("cg_quakeScale"), 1.f, TEXT("Cuánto tiembla la vista con las explosiones y el balanceo de aturdido (1 = normal, 0 = nada)."), ECVF_Default);

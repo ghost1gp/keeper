@@ -1,6 +1,7 @@
 // MW19Match.cpp
 // Reglas de la partida. Dónde aparece cada uno está en MW19MatchSpawns.cpp; los bots, en MW19Bot.cpp; lo que se ve, en MW19HUDMatch.cpp.
 #include "MW19Match.h"
+#include "MW19PlayerController.h"
 #include "Engine/DamageEvents.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "keeper.h"
@@ -112,6 +113,19 @@ int16 AMW19PlayerState::GetLocalCard()
 	return AllCards().Contains(static_cast<int16>(N)) ? static_cast<int16>(N) : 0;
 }
 
+void AMW19PlayerState::SetLocalProfile(const FString& Name, int16 InCard)
+{
+	const FString N = Name.TrimStartAndEnd().Left(16);
+	if (!N.IsEmpty()) GConfig->SetString(TEXT("MW19.Perfil"), TEXT("Nombre"), *N, GGameUserSettingsIni);
+	GConfig->SetInt(TEXT("MW19.Perfil"), TEXT("Tarjeta"), InCard, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
+}
+
+void AMW19PlayerState::SendProfile()
+{
+	Server_SetProfile(GetLocalName(), GetLocalCard(), FMW19Loadout::FromSettings());
+}
+
 void AMW19PlayerState::ClientInitialize(AController* C)
 {
 	Super::ClientInitialize(C);
@@ -120,7 +134,9 @@ void AMW19PlayerState::ClientInitialize(AController* C)
 
 void AMW19PlayerState::Server_SetProfile_Implementation(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout)
 {
-	SetProfile(InName, InCard, InLoadout);
+	// En la práctica se aparece con las armas del personaje hasta que la persona elige otras (Server_SetLoadout).
+	const AMW19GameState* G = AMW19GameState::Get(this);
+	SetProfile(InName, InCard, G && G->IsMatch() ? InLoadout : FMW19Loadout(Loadout));
 }
 
 void AMW19PlayerState::SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout)
@@ -156,11 +172,10 @@ void AMW19PlayerState::ResetMatch()
 static FAutoConsoleCommandWithWorldAndArgs GNameCommand(TEXT("cg_name"), TEXT("Tu nombre en la partida (queda guardado): cg_name <nombre>"),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* W)
 	{
-		const FString N = FString::Join(Args, TEXT(" ")).TrimStartAndEnd().Left(16);
-		if (N.IsEmpty()) return;
-		GConfig->SetString(TEXT("MW19.Perfil"), TEXT("Nombre"), *N, GGameUserSettingsIni);
-		GConfig->Flush(false, GGameUserSettingsIni);
-		if (APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr) PC->SetName(N);
+		if (Args.Num() == 0) return;
+		AMW19PlayerState::SetLocalProfile(FString::Join(Args, TEXT(" ")), AMW19PlayerState::GetLocalCard());
+		const APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+		if (AMW19PlayerState* S = PC ? PC->GetPlayerState<AMW19PlayerState>() : nullptr) S->SendProfile();
 	}));
 
 // ---------------- Estado de la partida ----------------
@@ -301,6 +316,7 @@ AMW19GameMode::AMW19GameMode()
 	GameStateClass = AMW19GameState::StaticClass();
 	PlayerStateClass = AMW19PlayerState::StaticClass();
 	HUDClass = AMW19HUD::StaticClass();
+	PlayerControllerClass = AMW19PlayerController::StaticClass();
 }
 
 AMW19GameMode* AMW19GameMode::Get(const UObject* WorldContext)
@@ -393,6 +409,39 @@ void AMW19GameMode::AssignTeam(AMW19PlayerState* P)
 	// Las personas se reparten entre ellas (los bots se acomodan después); los bots van adonde falte gente.
 	P->Team = P->IsABot() ? (N[1] < N[0] ? 1 : 0) : (Humans[1] < Humans[0] ? 1 : 0);
 	P->Changed();
+}
+
+bool AMW19GameMode::ChangeTeam(APlayerController* PC)
+{
+	const AMW19GameState* G = MatchState();
+	AMW19PlayerState* Me = PC ? PC->GetPlayerState<AMW19PlayerState>() : nullptr;
+	if (!Me || Me->Team > 1 || !G->IsTeamMode() || (G->Phase != EMW19Phase::Prematch && G->Phase != EMW19Phase::Playing)) return false;
+	const uint8 From = Me->Team, To = 1 - From;
+	int32 N[2] = { 0, 0 };
+	AMW19PlayerState* Swap = nullptr;		// el bot que menos bajas lleva
+	for (APlayerState* O : GameState->PlayerArray)
+	{
+		AMW19PlayerState* M = Cast<AMW19PlayerState>(O);
+		if (!M || M->Team > 1) continue;
+		++N[M->Team];
+		if (M->Team == To && M->IsABot() && (!Swap || M->Kills < Swap->Kills)) Swap = M;
+	}
+	if (!Swap && N[To] >= N[From]) return false;
+	auto Move = [this](AMW19PlayerState* P, uint8 Team)
+	{
+		P->Team = Team;
+		P->Changed();
+		AController* C = P->GetOwningController();
+		APawn* Body = C ? C->GetPawn() : nullptr;
+		if (!Body) return;
+		C->UnPossess();
+		Body->Destroy();
+		RestartPlayer(C);
+	};
+	Move(Me, To);
+	if (Swap) Move(Swap, From);
+	UE_LOG(LogKeeper, Display, TEXT("[MATCH] %s pasa a %s%s"), *Me->GetPlayerName(), AMW19GameState::TeamName(To), Swap ? *FString::Printf(TEXT(" y %s a %s"), *Swap->GetPlayerName(), AMW19GameState::TeamName(From)) : TEXT(""));
+	return true;
 }
 
 FString AMW19GameMode::PickBotName() const
@@ -576,8 +625,8 @@ void AMW19GameMode::RestartPlayer(AController* C)
 
 APawn* AMW19GameMode::SpawnDefaultPawnAtTransform_Implementation(AController* C, const FTransform& Where)
 {
-	if (!IsMatch()) return Super::SpawnDefaultPawnAtTransform_Implementation(C, Where);
 	const AMW19PlayerState* S = C ? C->GetPlayerState<AMW19PlayerState>() : nullptr;
+	if (!IsMatch() && !(S && S->Loadout.IsSet())) return Super::SpawnDefaultPawnAtTransform_Implementation(C, Where);
 	FActorSpawnParameters P;
 	P.Instigator = GetInstigator();
 	P.ObjectFlags |= RF_Transient;

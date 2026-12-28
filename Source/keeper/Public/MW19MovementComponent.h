@@ -106,6 +106,7 @@ public:
 	// costado solo (A/D) ni hacia atrás (S, S+A, S+D).
 	UFUNCTION(BlueprintCallable, Category = "MW19|Sprint")
 	void SetForwardInputValue(float NewValue) { ForwardInputValue = NewValue; }
+	bool IsSprintWanted() const { return bWantsToSprint; }
 	float GetForwardInputValue() const { return ForwardInputValue; }
 
 	// Mientras esté en true, no se puede entrar (ni permanecer) en Sprint — se llama desde

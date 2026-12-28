@@ -3,6 +3,7 @@
 // tinte rojo de la muerte, tarjeta del que te mató, tabla de atacantes y cuenta para reaparecer.
 // Medidas de 1920 x 1080: videos 2026-12-26 21-04-33 (MW19) y 2026-12-09 01-00-02 (MWII, el arco y la tabla). Ver Docs/LIFE.md.
 #include "MW19HUD.h"
+#include "MW19Keys.h"
 #include "MW19Match.h"
 #include "MW19UIPaint.h"
 #include "MW19Character.h"
@@ -240,10 +241,9 @@ void AMW19HUD::DrawDeath(float CenterX, float CenterY, float UIScale)
 	{
 		const float Y = (bFirst || !K.Killer ? 868.f : 744.f) * S;
 		const FString Before = TEXT("Pulsa"), After = TEXT("para reaparecer");
-		const float BW = MeasureUIText(Before, 13.f, S), AW = MeasureUIText(After, 13.f, S), KW = 25.f * S, G = 8.f * S, X = CenterX - (BW + AW + KW + 2.f * G) * 0.5f;
+		const float BW = MeasureUIText(Before, 13.f, S), AW = MeasureUIText(After, 13.f, S), KW = MeasureKey(EMW19Key::Use, 22.f, S), G = 8.f * S, X = CenterX - (BW + AW + KW + 2.f * G) * 0.5f;
 		DrawUIText(Before, X, Y, 13.f, MW19UI::Col(236, 236, 234), S);
-		MW19UI::Tile(*Canvas, MW19UI::KeyCap(), X + BW + G, Y - 11.f * S, KW, 22.f * S, FLinearColor::White);
-		DrawUIText(TEXT("F"), X + BW + G + KW * 0.5f, Y, 11.5f, MW19UI::Col(18, 18, 20), S, TEXT("Medium"), 0.5f, 0.f);
+		DrawKey(EMW19Key::Use, X + BW + G, Y, 22.f, S);
 		DrawUIText(After, X + BW + KW + 2.f * G, Y, 13.f, MW19UI::Col(236, 236, 234), S);
 	}
 }

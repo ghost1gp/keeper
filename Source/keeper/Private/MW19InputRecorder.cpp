@@ -39,11 +39,11 @@ namespace
 		static const TCHAR* Names[] = { TEXT("move"), TEXT("look"), TEXT("sprint"), TEXT("slide"), TEXT("prone"), TEXT("jump"), TEXT("aim_start"),
 			TEXT("aim_stop"), TEXT("fire_start"), TEXT("fire"), TEXT("fire_release"), TEXT("reload"), TEXT("inspect"), TEXT("firemode"),
 			TEXT("interact_start"), TEXT("interact_release"), TEXT("switch"), TEXT("slot1"), TEXT("slot2"),
-			TEXT("melee"), TEXT("slot3"), TEXT("slot4"), TEXT("lethal_press"), TEXT("lethal_release"), TEXT("tactical_press"), TEXT("tactical_release") };
+			TEXT("melee"), TEXT("slot3"), TEXT("slot4"), TEXT("lethal_press"), TEXT("lethal_release"), TEXT("tactical_press"), TEXT("tactical_release"), TEXT("sprint_release") };
 		return T < UE_ARRAY_COUNT(Names) ? Names[T] : TEXT("?");
 	}
 
-	// Procesador de teclas a nivel Slate: ve la tecla aunque no esté mapeada en el Enhanced Input (la "´" es una tecla
+	// Procesador de teclas a nivel Slate (la "´" es una tecla
 	// muerta en los teclados en español y no tiene FKey propia en Unreal).
 	class FMW19RecordKeyProcessor : public IInputProcessor
 	{
@@ -168,7 +168,7 @@ void AMW19Character::StopInputRecording()
 	if (!bInputRecording) return;
 	bInputRecording = false;
 	FString Out;
-	Out += TEXT("keeper-rec 1\n");
+	Out += TEXT("keeper-rec 2\n");		// 2: la mirada en grados (X derecha, Y arriba)
 	Out += FString::Printf(TEXT("map %s\n"), *GetWorld()->GetMapName());
 	Out += FString::Printf(TEXT("fixedstep %d %.6f\n"), FApp::UseFixedTimeStep() ? 1 : 0, FApp::GetFixedDeltaTime());
 	Out += FString::Printf(TEXT("start %.4f %.4f %.4f %.5f %.5f %.5f %.4f %.4f %.4f %d %d %d %d %d\n"),
@@ -220,6 +220,8 @@ bool AMW19Character::StartInputReplay(const FString& InName)
 	ReplayEvents.Reset();
 	ReplayLastFrame = 0;
 	ReplayStart = FMW19RecStart();
+	// Las viejas guardaban el ratón como llegaba al personaje: 1,68 grados por unidad, con el eje vertical al revés.
+	const FVector2D LookToDeg = Lines[0].TrimStartAndEnd().EndsWith(TEXT(" 1")) ? FVector2D(1.68, -1.68) : FVector2D(1.0, 1.0);
 	for (const FString& L : Lines)
 	{
 		TArray<FString> P;
@@ -246,6 +248,7 @@ bool AMW19Character::StartInputReplay(const FString& InName)
 			if (T == INDEX_NONE) continue;
 			E.Type = (EMW19RecInput)T;
 			E.Value = FVector2D(FCString::Atof(*P[3]), FCString::Atof(*P[4]));
+			if (E.Type == EMW19RecInput::Look) E.Value *= LookToDeg;
 			ReplayEvents.Add(E);
 		}
 		else if (P[0] == TEXT("end") && P.Num() >= 2)
@@ -271,9 +274,10 @@ void AMW19Character::DispatchRecordedEvent(const FMW19RecEvent& E)
 	bInputReplayDispatching = true;
 	switch (E.Type)
 	{
-	case EMW19RecInput::Move: Input_Move(FInputActionValue(E.Value)); break;
-	case EMW19RecInput::Look: Input_Look(FInputActionValue(E.Value)); break;
+	case EMW19RecInput::Move: Input_Move(E.Value); break;
+	case EMW19RecInput::Look: Input_Look(E.Value); break;
 	case EMW19RecInput::SprintPressed: Input_SprintPressed(); break;
+	case EMW19RecInput::SprintReleased: Input_SprintReleased(); break;
 	case EMW19RecInput::SlideOrCrouch: Input_SlideOrCrouch(); break;
 	case EMW19RecInput::Prone: Input_Prone(); break;
 	case EMW19RecInput::JumpOrMantle: Input_JumpOrMantle(); break;

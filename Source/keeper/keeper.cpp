@@ -2,7 +2,9 @@
 
 #include "keeper.h"
 #include "Modules/ModuleManager.h"
+#include "MW19Frontend.h"
 #include "Private/MW19LoadingScreen.h"
+#include "Private/MW19Options.h"
 #include "Private/MW19Prefetch.h"
 #include "Misc/Paths.h"
 #include "ShaderCore.h"
@@ -26,6 +28,8 @@ public:
 			}
 		}
 		MW19Loading::Register();
+		MW19Options::Register();
+		AMW19Frontend::Register();
 		MW19Prefetch::Start();
 	}
 };

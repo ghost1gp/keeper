@@ -39,6 +39,8 @@ public:
 	void CaptureGhost(const APawn* Viewer);
 	/** Carga y compila el material sin que se vea (al aparecer), así la primera cegadora no traba el cuadro. */
 	void WarmBlast() { if (EnsureBlast()) BlastWarm = 6; }
+	/** El mundo borroso detrás de la pausa: entra y sale en un cuadro, como en MW19. */
+	void SetMenuBlur(bool bOn);
 
 private:
 	void Apply(int32 Look);
@@ -47,6 +49,7 @@ private:
 	UPROPERTY() TObjectPtr<APostProcessVolume> Volume;
 	UPROPERTY() TObjectPtr<APostProcessVolume> BlastVolume;
 	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> BlastMID;
+	UPROPERTY() TObjectPtr<APostProcessVolume> MenuVolume;
 	UPROPERTY() TObjectPtr<USceneCaptureComponent2D> GhostCapture;
 	UPROPERTY() TObjectPtr<UTextureRenderTarget2D> GhostTex;
 	int32 BlastWarm = 0;
@@ -55,6 +58,8 @@ private:
 	TArray<FSun> Suns;
 	TArray<FSky> Skies;
 	int32 Applied = -1;
+	float GrainApplied = 1.f;
+	bool bBlurApplied = false;
 	float Pain = 0.f, PainApplied = -1.f;
 	bool bOff = false, bBegun = false;
 };

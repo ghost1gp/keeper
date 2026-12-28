@@ -24,8 +24,18 @@ struct KEEPER_API FMW19Loadout
 
 	bool IsSet() const { return Primary != nullptr; }
 
-	/** Lo guardado en el menú (GameUserSettings.ini, [MW19.Loadout]). Sin nada guardado queda vacío: vale el equipo de fábrica del personaje. */
-	static FMW19Loadout FromSettings();
+	/** Los armamentos: diez propios (del 0 al 9) y después los de fábrica, que no se cambian. */
+	static constexpr int32 NumCustom = 10;
+	static constexpr int32 NumPresets = 5;
+	/** Con el que se aparece. */
+	static int32 GetActive();
+	static void SetActive(int32 Index);
+	static FString GetTitle(int32 Index);
+	/** Dónde se guarda uno propio: [MW19.Loadout] el primero, [MW19.Loadout.2] el segundo... */
+	static FString GetSection(int32 Custom);
+	/** Uno propio sin tocar trae armas distintas a las de los demás. */
+	static FMW19Loadout FromSettings(int32 Index);
+	static FMW19Loadout FromSettings() { return FromSettings(GetActive()); }
 	/** Al azar entre las armas de fuego del juego, casi siempre con las piezas de fábrica. */
 	static FMW19Loadout ForBot(FRandomStream& Rand);
 	/** Servidor: saca lo que no es un arma de fuego y las piezas que esa arma no ofrece. */

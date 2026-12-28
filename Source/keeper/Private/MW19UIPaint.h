@@ -100,6 +100,8 @@ namespace MW19UI
 		}));
 		return T.Get();
 	}
+	/** Aro fino vacío: sin accesorio. */
+	inline UTexture2D* Hoop() { static TStrongObjectPtr<UTexture2D> T(Make(64, 64, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y) { return 3.2f - FMath::Abs(FVector2D(x - 31.5f, y - 31.5f).Size() - 27.5f); })); return T.Get(); }
 	/** Flecha ">" de los valores que se pueden cambiar. */
 	inline UTexture2D* Chevron()
 	{
@@ -109,6 +111,47 @@ namespace MW19UI
 			const FVector2D A(24.0, 12.0), B(44.0, 32.0), P(x + 0.5, 32.0 - FMath::Abs(y + 0.5 - 32.0));
 			return static_cast<float>(4.f + 0.5f - FMath::PointDistToSegment(FVector(P, 0.0), FVector(A, 0.0), FVector(B, 0.0)));
 		}));
+		return T.Get();
+	}
+	/** Valor de una curva dada por puntos (x, y) en orden. */
+	inline float Curve(TConstArrayView<FVector2f> K, float X)
+	{
+		if (X <= K[0].X) return K[0].Y;
+		for (int32 i = 1; i < K.Num(); ++i) if (X < K[i].X) return FMath::Lerp(K[i - 1].Y, K[i].Y, (X - K[i - 1].X) / (K[i].X - K[i - 1].X));
+		return K.Last().Y;
+	}
+	/** Franja de cuadraditos de las fichas de la pausa: más fuerte a un tercio del ancho y apagada a la derecha (medida en 2026-12-26 22-41-39, 143 s). */
+	inline UTexture2D* Strip(int32 W, int32 H, int32 Cell)
+	{
+		static TMap<FIntVector, TStrongObjectPtr<UTexture2D>> Cache;
+		W = FMath::Clamp(W, 4, 4096);
+		H = FMath::Clamp(H, 4, 1024);
+		TStrongObjectPtr<UTexture2D>& T = Cache.FindOrAdd(FIntVector(W, H, Cell));
+		if (!T.IsValid())
+		{
+			static const FVector2f K[] = { { .002f, .57f }, { .03f, .6f }, { .33f, 1.f }, { .41f, .93f }, { .49f, .85f }, { .57f, .8f }, { .69f, .63f }, { .77f, .59f }, { .81f, .5f }, { .85f, .35f }, { .89f, .24f }, { .93f, .1f }, { .97f, 0.f } };
+			T.Reset(Make(W, H, TF_Nearest, TA_Clamp, false, [=](int32 x, int32 y) { return OnGridLine(x, y, Cell) ? 0.f : Curve(K, (x + 0.5f) / W); }));
+		}
+		return T.Get();
+	}
+	/** Luz que la ficha elegida derrama alrededor, en cuadraditos: Margin px por fuera de una ficha de W x H. Para sumar.
+	 *  bFlat: pareja en todo el contorno y para teñir (el borde de la zona de juego en el mapa de la pausa). */
+	inline UTexture2D* Halo(int32 W, int32 H, int32 Margin, int32 Cell, bool bFlat = false)
+	{
+		static TMap<FIntVector4, TStrongObjectPtr<UTexture2D>> Caches[2];
+		TMap<FIntVector4, TStrongObjectPtr<UTexture2D>>& Cache = Caches[bFlat ? 1 : 0];
+		W = FMath::Clamp(W, 4, 4000);
+		H = FMath::Clamp(H, 4, 1024);
+		TStrongObjectPtr<UTexture2D>& T = Cache.FindOrAdd(FIntVector4(W, H, Margin, Cell));
+		if (!T.IsValid())
+		{
+			static const FVector2f K[] = { { 0.f, .72f }, { .07f, 1.f }, { .33f, 1.f }, { .5f, .19f }, { .72f, .1f }, { 1.f, 0.f } };
+			T.Reset(Make(W + 2 * Margin, H + 2 * Margin, TF_Nearest, TA_Clamp, !bFlat, [=](int32 x, int32 y)
+			{
+				const float X = x - Margin + 0.5f, Y = y - Margin + 0.5f, DX = FMath::Max3(-X, X - W, 0.f), DY = FMath::Max3(-Y, Y - H, 0.f), D = FMath::Sqrt(DX * DX + DY * DY);
+				return D <= 0.f || D >= Margin ? 0.f : (bFlat ? 1.f : Curve(K, X / W)) * FMath::Square(1.f - D / Margin) * (OnGridLine(x, y, Cell) ? 0.55f : 1.f);
+			}));
+		}
 		return T.Get();
 	}
 	/** Rombo lleno (marca de los enemigos). */
@@ -165,5 +208,20 @@ namespace MW19UI
 			return R + 0.5f - FMath::Sqrt(DX * DX + DY * DY);
 		}));
 		return T.Get();
+	}
+	/** Tecla de cualquier ancho: los costados de KeyCap y el medio estirado. */
+	inline void Cap(UCanvas& C, float X, float Y, float W, float H, const FLinearColor& K)
+	{
+		UTexture2D* T = KeyCap();
+		if (!T || !T->GetResource() || K.A <= 0.003f) return;
+		const float X0 = FMath::RoundToFloat(X), X3 = FMath::RoundToFloat(X + W), Edge = FMath::RoundToFloat(FMath::Min(H * 0.42f, (X3 - X0) * 0.5f));
+		const float Xs[] = { X0, X0 + Edge, X3 - Edge, X3 }, Us[] = { 0.f, 0.37f, 0.63f, 1.f };
+		for (int32 i = 0; i < 3; ++i)
+		{
+			if (Xs[i + 1] <= Xs[i]) continue;
+			FCanvasTileItem I(FVector2D(Xs[i], Y), T->GetResource(), FVector2D(Xs[i + 1] - Xs[i], H), FVector2D(Us[i], 0.f), FVector2D(Us[i + 1], 1.f), K);
+			I.BlendMode = SE_BLEND_Translucent;
+			C.DrawItem(I);
+		}
 	}
 }

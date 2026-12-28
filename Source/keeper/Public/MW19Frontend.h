@@ -16,9 +16,9 @@
 class ACameraActor;
 class AMW19HUD;
 struct FMW19MenuPaint;
+enum class EMW19MenuSound : uint8;
 class AMW19WeaponActor;
 class UAnimSequence;
-class USoundBase;
 class UWeaponPartDataAsset;
 class USkeletalMesh;
 class USkeletalMeshComponent;
@@ -71,9 +71,9 @@ UENUM()
 enum class EMW19FrontendZone : uint8 { Inicio, Operadores, Armeria, Campo, Num };
 
 /** Páginas dentro de una zona. La armería: equipo (primaria y secundaria), elección de arma, armero con sus ranuras y elección de la pieza.
- *  Inicio: la lista de siempre (Equipo, la primera) y el armado de la partida. */
+ *  Inicio: la lista de siempre (Equipo, la primera), el armado de la partida y las opciones. */
 UENUM()
-enum class EMW19MenuStep : uint8 { Equipo, Arma, Armero, Pieza, Partida };
+enum class EMW19MenuStep : uint8 { Equipo, Arma, Armero, Pieza, Partida, Opciones };
 
 /** Piezas montadas en un arma (una por ranura). Las de fábrica no se anotan. */
 USTRUCT()
@@ -105,16 +105,10 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend")
 	float CameraSwayDeg = 0.35f;
 
-	/** Sonidos del menú de MW19 (iw8_*). */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend|Audio") TArray<TObjectPtr<USoundBase>> SoundMove;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend|Audio") TObjectPtr<USoundBase> SoundSelect;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend|Audio") TObjectPtr<USoundBase> SoundBack;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend|Audio") TArray<TObjectPtr<USoundBase>> SoundTab;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend|Audio") TObjectPtr<USoundBase> SoundEquip;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend|Audio") TObjectPtr<USoundBase> SoundDeny;
-
 	/** El que hay en el mundo, o nulo si el nivel no es el frontend. */
 	static AMW19Frontend* Get(const UWorld* World);
+	/** Avisos del motor que el menú tiene que contar: se cortó la conexión, no se pudo abrir el mapa. */
+	static void Register();
 	bool IsInMenu() const { return bInMenu; }
 	void DrawMenu(AMW19HUD& HUD, class UCanvas& Canvas) const;
 
@@ -128,17 +122,16 @@ public:
 	void Unequip(bool bAll);
 	void EnterRange();
 	void BackToMenu();
+	/** Se eligió otro armamento en la pausa del campo de tiro: lo carga y lo pone en las manos. */
+	void UseActiveLoadout() { LoadLoadout(); GiveLoadout(); }
 	/** Página para armar una partida de ese modo. */
 	void OpenSetup(EMW19Mode Mode);
 	void StartMatch();
 	void Command(const TArray<FString>& Args);
 
 private:
-	struct FHit { FBox2D Rect; uint8 Kind = 0; int32 Arg = 0; };
+	/** Lo que se toca con el ratón. HitKey: una ayuda de abajo; su número es la tecla (EMW19MenuKey). */
 	enum EHit : uint8 { HitZone, HitClass, HitItem, HitKey, HitLess, HitMore, HitDialog };
-	enum EKey : uint8 { KeyAccept, KeyBack, KeyGunsmith, KeyRemove, KeyRemoveAll, KeyRange };
-
-	struct FKeyHint { const TCHAR* Key; const TCHAR* Text; int32 Command; bool bOff = false; };
 
 	void Apply(bool bCut);
 	void ApplyStep(bool bFromArmory, EMW19MenuStep OldStep);
@@ -146,30 +139,28 @@ private:
 	void SetClass(int32 NewClass);
 	void RefreshWeapon(bool bSpin);
 	void ShowOperator(int32 Index);
-	void SetMenuInput(bool bMenu);
 	void SaveLoadout() const;
 	void LoadLoadout();
 	void GiveLoadout();
 	/** A quién se le dio el equipo: si aparece otro personaje (reapareció) se lo vuelve a dar. */
 	TWeakObjectPtr<APawn> LoadoutPawn;
-	/** Mouse simulado para las pruebas (cg_menu raton / clic / arrastrar), en px de pantalla; X < 0 = el de verdad. */
-	FVector2D TestMouse = FVector2D(-1.0, -1.0), TestDrag = FVector2D::ZeroVector;
-	int32 TestPress = 0;
 	void EquipWeapon(int32 Index);
-	void BindKeys();
+	/** Una tecla del menú que no es de moverse (EMW19MenuKey). */
 	void PressKey(int32 Key);
 	void PlaceWeapon(float DeltaSeconds);
 	bool InSetup() const { return Zone == EMW19FrontendZone::Inicio && Step == EMW19MenuStep::Partida; }
+	bool InOptions() const { return Zone == EMW19FrontendZone::Inicio && Step == EMW19MenuStep::Opciones; }
+	/** Hay un cartel adelante: el de salir o un aviso. */
+	bool HasDialog() const { return bAskQuit || !NoticeTitle.IsEmpty(); }
 	/** Corre el valor de una fila de la partida. */
 	void StepRow(int32 Row, int32 Dir, bool bWrap);
 	/** Mientras se está yendo a otro lado (fundido, viaje a la partida) no se atiende nada. */
 	bool IsBusy() const { return FadeOut >= 0.f || LeaveTime >= 0.f; }
 	bool InVoid() const { return Zone == EMW19FrontendZone::Armeria && (Step == EMW19MenuStep::Armero || Step == EMW19MenuStep::Pieza); }
 	bool OffersSlot(int32 WeaponIndex, EWeaponPartSlot Slot) const;
-	void TickMouse(float DeltaSeconds);
+	void TickInput(float DeltaSeconds);
 	void TickCamera(float DeltaSeconds);
-	void Play(USoundBase* Sound, float Volume = 1.f) const;
-	void Play(const TArray<TObjectPtr<USoundBase>>& Variants, float Volume = 1.f) const;
+	void Play(EMW19MenuSound Sound) const;
 	int32 FocusCount() const;
 	int32 ShownWeapon() const;
 	class ACameraActor* ViewCamera() const;
@@ -181,11 +172,8 @@ private:
 	FVector SlotAnchor(int32 Card) const;
 
 	// Dibujo (MW19FrontendDraw.cpp).
-	void AddHit(const FMW19MenuPaint& P, float X, float Y, float W, float H, EHit Kind, int32 Arg) const;
 	void DrawStats(const FMW19MenuPaint& P, float X, float Y, float W, float H, float LabelX, float BarX, float BarW, float FirstRow) const;
-	void DrawTabs(const FMW19MenuPaint& P, const TCHAR* const* Names, int32 Num, int32 On, EHit Kind, uint32 DimMask, float OX, float OY) const;
 	void DrawList(const FMW19MenuPaint& P, int32 Num, TFunctionRef<FString(int32)> Name, TFunctionRef<class UTexture2D*(int32)> Icon, TFunctionRef<bool(int32)> Equipped) const;
-	void DrawHints(const FMW19MenuPaint& P, float X, float Y, std::initializer_list<FKeyHint> List) const;
 	void DrawHome(const FMW19MenuPaint& P) const;
 	void DrawSetup(const FMW19MenuPaint& P, float ScreenW) const;
 	void DrawLoadout(const FMW19MenuPaint& P) const;
@@ -214,7 +202,6 @@ private:
 	FRotator WeaponSpin = FRotator::ZeroRotator, WeaponSpinTarget = FRotator::ZeroRotator;
 	FVector GunCam = FVector::ZeroVector;	// armero: desplazamiento en X y Z y distancia de la cámara, suavizados
 	bool bGunCamSet = false, bDragging = false;
-	FVector2D LastMouse = FVector2D(-1.f, -1.f);
 	float DragIdle = 0.f, IdleTime = 0.f, FadeOut = -1.f, ZoneTime = 0.f, SelectTime = 0.f, DenyTime = 9.f;
 	bool bInMenu = false, bStarted = false, bWantRange = false;
 	FMW19MatchSetup Setup;
@@ -223,5 +210,8 @@ private:
 	/** Pregunta de salir del juego; QuitFocus: 0 = salir, 1 = quedarse. */
 	bool bAskQuit = false;
 	int32 QuitFocus = 1;
-	mutable TArray<FHit> Hits;
+	/** Aviso con un solo botón; vacío: no hay. */
+	FString NoticeTitle, NoticeBody;
+	/** Lo leído del teclado, el ratón o el mando, lo que se puede tocar y la página de opciones (MW19FrontendShared.h). */
+	TSharedPtr<struct FMW19FrontendMenu> Menu;
 };

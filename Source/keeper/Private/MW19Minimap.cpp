@@ -29,25 +29,32 @@ namespace
 	// Recuadro medido en el video 2026-12-26 21-04-33 (1080p).
 	constexpr float BoxX = 26.f, BoxY = 22.f, BoxSize = 217.f;
 
-	/** Flecha del jugador: contorno amarillo de 2 px y adentro apenas teñida. Se genera a 4x. */
-	UTexture2D* Arrow()
+}
+
+/** Contorno de 2 px y adentro apenas teñida. Se genera a 4x. */
+UTexture2D* FMW19Minimap::PlayerArrow()
+{
+	static TStrongObjectPtr<UTexture2D> T(MW19UI::Make(96, 96, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y)
 	{
-		static TStrongObjectPtr<UTexture2D> T(MW19UI::Make(96, 96, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y)
+		static const FVector2D P[8] = { { 0, -10.5 }, { 8.8, 6.5 }, { 7.2, 8.6 }, { 3.5, 8.0 }, { 0, 10.3 }, { -3.5, 8.0 }, { -7.2, 8.6 }, { -8.8, 6.5 } };
+		const FVector2D Q((x - 47.5) / 4.0, (y - 47.5) / 4.0);
+		double Dist = 1e9;
+		bool bIn = false;
+		for (int32 i = 0, j = 7; i < 8; j = i++)
 		{
-			static const FVector2D P[8] = { { 0, -10.5 }, { 8.8, 6.5 }, { 7.2, 8.6 }, { 3.5, 8.0 }, { 0, 10.3 }, { -3.5, 8.0 }, { -7.2, 8.6 }, { -8.8, 6.5 } };
-			const FVector2D Q((x - 47.5) / 4.0, (y - 47.5) / 4.0);
-			double Dist = 1e9;
-			bool bIn = false;
-			for (int32 i = 0, j = 7; i < 8; j = i++)
-			{
-				const FVector2D E = P[j] - P[i], V = Q - P[i];
-				Dist = FMath::Min(Dist, (V - E * FMath::Clamp(FVector2D::DotProduct(V, E) / E.SizeSquared(), 0.0, 1.0)).Size());
-				if ((P[i].Y > Q.Y) != (P[j].Y > Q.Y) && Q.X < (P[j].X - P[i].X) * (Q.Y - P[i].Y) / (P[j].Y - P[i].Y) + P[i].X) bIn = !bIn;
-			}
-			return FMath::Max(static_cast<float>(FMath::Clamp((1.15 - Dist) * 3.0 + 0.5, 0.0, 1.0)), bIn ? 0.3f : 0.f);
-		}));
-		return T.Get();
-	}
+			const FVector2D E = P[j] - P[i], V = Q - P[i];
+			Dist = FMath::Min(Dist, (V - E * FMath::Clamp(FVector2D::DotProduct(V, E) / E.SizeSquared(), 0.0, 1.0)).Size());
+			if ((P[i].Y > Q.Y) != (P[j].Y > Q.Y) && Q.X < (P[j].X - P[i].X) * (Q.Y - P[i].Y) / (P[j].Y - P[i].Y) + P[i].X) bIn = !bIn;
+		}
+		return FMath::Max(static_cast<float>(FMath::Clamp((1.15 - Dist) * 3.0 + 0.5, 0.0, 1.0)), bIn ? 0.3f : 0.f);
+	}));
+	return T.Get();
+}
+
+UTexture2D* FMW19Minimap::GetBaked(const UWorld& W)
+{
+	if (World.Get() != &W || !Map.IsValid()) Reset(W, FVector::ZeroVector);
+	return bBaked ? Map.Get() : nullptr;
 }
 
 FString FMW19Minimap::FileFor(const UWorld& W)
@@ -102,7 +109,9 @@ void FMW19Minimap::BuildAround(const UWorld& W, const APawn* Viewer)
 {
 	const FVector L = Viewer->GetActorLocation();
 	const FVector2D P = (FVector2D(L) - Origin) / (CellCm * Chunk);
-	if (P.X < 6.0 || P.Y < 6.0 || P.X > Chunks - 6 || P.Y > Chunks - 6 || (!bBaked && FMath::Abs(L.Z - RefZ) > 1500.f)) { Reset(W, L); return; }
+	// El horneado ya cubre la zona de juego con su margen: solo se deja al salirse del todo.
+	const double Edge = bBaked ? 0.0 : 6.0;
+	if (P.X < Edge || P.Y < Edge || P.X > Chunks - Edge || P.Y > Chunks - Edge || (!bBaked && FMath::Abs(L.Z - RefZ) > 1500.f)) { Reset(W, L); return; }
 	if (bBaked) return;
 	// El recuadro alcanza 21 m (30 en las esquinas): se hace un anillo de 36 m, de cerca a lejos. Al entrar se gasta más por cuadro.
 	const double End = FPlatformTime::Seconds() + (Built < 60 ? 0.004 : 0.0012);
@@ -400,7 +409,7 @@ void FMW19Minimap::Draw(UCanvas& C, const APawn* Viewer, float Yaw, float S)
 		C.DrawItem(I);
 	}
 	{
-		FCanvasTileItem I(Mid - FVector2D(12.f * S), Arrow()->GetResource(), FVector2D(24.f * S), Col(240, 205, 90));
+		FCanvasTileItem I(Mid - FVector2D(12.f * S), PlayerArrow()->GetResource(), FVector2D(24.f * S), Col(240, 205, 90));
 		I.BlendMode = SE_BLEND_Translucent;
 		C.DrawItem(I);
 	}

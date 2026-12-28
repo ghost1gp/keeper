@@ -10,8 +10,8 @@
 TConstArrayView<FMW19MapInfo> FMW19MatchSetup::Maps()
 {
 	static const FMW19MapInfo All[] = {
-		{ TEXT("mp_br_tut"), TEXT("/Game/Maps/mp_br_tut/mp_br_tut"), TEXT("Armistice"), TEXT("Puesto militar abandonado en las montañas: patio de carga, contenedores y edificios de dos plantas. Pasillos cortos y un par de líneas largas."), 12 },
-		{ TEXT("proto"), TEXT("/Game/proto"), TEXT("Prototipo"), TEXT("El mapa de pruebas: torre, cajas y muros a distintas alturas en un terreno abierto."), 12 },
+		{ TEXT("mp_br_tut"), TEXT("/Game/Maps/mp_br_tut/mp_br_tut"), TEXT("Armistice"), TEXT("Puesto militar abandonado en las montañas: patio de carga, contenedores y edificios de dos plantas. Pasillos cortos y un par de líneas largas."), 12, FVector2D(500.0, 250.0), 18850.f },
+		{ TEXT("proto"), TEXT("/Game/proto"), TEXT("Prototipo"), TEXT("El mapa de pruebas: torre, cajas y muros a distintas alturas en un terreno abierto."), 12, FVector2D(-2329.0, 376.0), 10400.f },
 	};
 	return All;
 }

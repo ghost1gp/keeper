@@ -17,6 +17,9 @@ struct FMW19MapInfo
 	const TCHAR* Title;
 	const TCHAR* About;
 	int32 MaxPlayers;
+	/** La foto desde arriba de la pausa (/Game/_main/ui/match/aerial_<Id>, Scripts/match/aerial.py): su centro en el mundo y cuánto abarca, en cm. */
+	FVector2D ViewCenter = FVector2D::ZeroVector;
+	float ViewSize = 0.f;
 };
 
 struct KEEPER_API FMW19MatchSetup

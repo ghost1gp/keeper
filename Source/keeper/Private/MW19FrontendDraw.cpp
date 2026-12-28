@@ -4,6 +4,8 @@
 #include "MW19Frontend.h"
 #include "MW19FrontendShared.h"
 #include "MW19HUD.h"
+#include "MW19Keys.h"
+#include "MW19Loadout.h"
 #include "MW19MenuPaint.h"
 #include "MW19WeaponActor.h"
 #include "WeaponPartDataAsset.h"
@@ -14,15 +16,6 @@
 using namespace MW19Menu;
 
 using FPaint = FMW19MenuPaint;
-
-void AMW19Frontend::AddHit(const FMW19MenuPaint& P, float X, float Y, float W, float H, EHit Kind, int32 Arg) const
-{
-	FHit T;
-	T.Rect = FBox2D(FVector2D(X, Y) * P.S, FVector2D(X + W, Y + H) * P.S);
-	T.Kind = Kind;
-	T.Arg = Arg;
-	Hits.Add(T);
-}
 
 void AMW19Frontend::DrawStats(const FMW19MenuPaint& P, float X, float Y, float W, float H, float LabelX, float BarX, float BarW, float FirstRow) const
 {
@@ -36,26 +29,6 @@ void AMW19Frontend::DrawStats(const FMW19MenuPaint& P, float X, float Y, float W
 		P.Box(BarX, CY - 2.f, BarW * Lo, 4.f, FPaint::Col(176, 170, 161));
 		if (Hi - Lo > 0.004f) P.Box(BarX + BarW * Lo, CY - 2.f, BarW * (Hi - Lo), 4.f, V > B ? FEGoodCol : FPaint::Col(196, 62, 44));
 	}
-}
-
-void AMW19Frontend::DrawTabs(const FMW19MenuPaint& P, const TCHAR* const* Names, int32 Num, int32 On, EHit Kind, uint32 DimMask, float OX, float OY) const
-{
-	const float Y0 = 105.f + OY, X0 = 135.f + OX;
-	const bool bKeys = Kind != HitKey;		// en el armero hay una sola pestaña útil: sin teclas
-	if (bKeys) P.Badge(TEXT("Q"), 78.f + OX, Y0 + 8.f, 48.f, 24.f);
-	for (int32 i = 0; i < Num; ++i)
-	{
-		const float X = X0 + i * 160.f;
-		if (i == On)
-		{
-			P.Fade(X, Y0, 154.f, 43.f, bKeys ? FPaint::Col(26, 104, 134) : FPaint::Col(27, 46, 61));
-			P.Grid(X, Y0, 154.f, 43.f, 0.12f);
-			P.Box(X, Y0 + 43.f, 154.f, 3.f, FPaint::Col(200, 208, 212));
-		}
-		P.Text(Names[i], X + 77.f, Y0 + 20.f, 9.4f, i == On ? (bKeys ? FPaint::Col(114, 211, 238) : FPaint::Col(150, 206, 240)) : ((DimMask >> i) & 1 ? FPaint::Col(92, 95, 98) : FPaint::Col(163, 167, 170)), TEXT("Bold"), 0.5f);
-		if (bKeys) AddHit(P, X, Y0, 154.f, 46.f, Kind, i);
-	}
-	if (bKeys) P.Badge(TEXT("E"), X0 + Num * 160.f + 8.f, Y0 + 8.f, 48.f, 24.f);
 }
 
 void AMW19Frontend::DrawList(const FMW19MenuPaint& Base, int32 Num, TFunctionRef<FString(int32)> Name, TFunctionRef<UTexture2D*(int32)> Icon, TFunctionRef<bool(int32)> Equipped) const
@@ -75,30 +48,32 @@ void AMW19Frontend::DrawList(const FMW19MenuPaint& Base, int32 Num, TFunctionRef
 		P.Icon(Icon(i), X + 202.f, Y + 66.f, 190.f, 78.f, bOn ? FPaint::Col(240, 244, 246) : FPaint::Col(158, 154, 150));
 		P.Text(Name(i), X + 22.f, Y + 24.f, 15.f, bOn ? OnCol : LabelCol, TEXT("Medium"));
 		if (Equipped(i)) P.Dot(X + 380.f, Y + 24.f, 27.f, FEAmber);
-		if (Edge > 0.5f) AddHit(P, X, Y, 404.f, 120.f, HitItem, i);
+		if (Edge > 0.5f) P.Hit(X, Y, 404.f, 120.f, HitItem, i);
 	}
 	P.Alpha = In;
 	if (Num) P.Text(FString::Printf(TEXT("%d/%d"), Focus + 1, Num), 313.f, 769.f, 11.f, PartCol, TEXT("Default"), 0.5f);
 }
 
-void AMW19Frontend::DrawHints(const FMW19MenuPaint& P, float X, float Y, std::initializer_list<FKeyHint> List) const
-{
-	// Ayudas de abajo, con la tecla en un botón claro; también se pueden cliquear.
-	for (const FKeyHint& K : List)
-	{
-		const float KW = FMath::Max(24.f, P.Width(K.Key, 9.6f, TEXT("Bold")) + 14.f), X0 = X, A = K.bOff ? 0.35f : 1.f;
-		P.Badge(K.Key, X, Y - 12.f, KW, 24.f, A);
-		X += KW + 9.f;
-		if (*K.Text) X += P.Text(K.Text, X, Y, 11.5f, FPaint::Col(190, 190, 192, A), TEXT("Medium")) + 34.f;
-		if (K.Command >= 0 && !K.bOff) AddHit(P, X0, Y - 16.f, X - X0 - 20.f, 32.f, HitKey, K.Command);
-	}
-}
-
 void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 {
+	TArray<FMW19MenuHit>& Hits = Menu->Hits;
 	Hits.Reset();
 	const float S = Canvas.ClipY / 1080.f, W = Canvas.ClipX / S;
-	FPaint P{ HUD, Canvas, S, 1.f };
+	FPaint P{ HUD, Canvas, S, 1.f, &Hits };
+	// Cartel adelante de todo: lo de atrás no se puede tocar.
+	auto Ask = [&](const TCHAR* Title, const FString& Body, const TCHAR* Yes, const TCHAR* No, int32 On)
+	{
+		Hits.Reset();
+		P.Alpha = 1.f;
+		FBox2D B[2];
+		P.Dialog(W, Title, Body, Yes, No, On, B);
+		for (int32 i = Yes ? 0 : 1; i < 2; ++i) P.Hit(B[i].Min.X, B[i].Min.Y, B[i].GetSize().X, B[i].GetSize().Y, HitDialog, i);
+	};
+	if (InOptions())
+	{
+		Menu->Page.Draw(P, W);
+		return;
+	}
 	const bool bArmory = Zone == EMW19FrontendZone::Armeria, bVoid = InVoid();
 	const float In = FMath::InterpEaseOut(0.f, 1.f, FMath::Clamp(ZoneTime / 0.22f, 0.f, 1.f), 2.f), Sel = FMath::Clamp(SelectTime / 0.16f, 0.f, 1.f);
 	const FString Gun = Weapons.IsValidIndex(Loadout[EditRow]) ? Upper(Weapons[Loadout[EditRow]]->WeaponName.ToString()) : FString();
@@ -124,7 +99,7 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 	if (Zone == EMW19FrontendZone::Operadores) Title = TEXT("OPERADORES");
 	else if (Zone == EMW19FrontendZone::Campo) Title = TEXT("CAMPO DE TIRO");
 	else if (InSetup()) Title = TEXT("PARTIDA CON BOTS");
-	else if (bArmory && Step == EMW19MenuStep::Equipo) Title = TEXT("EQUIPO");
+	else if (bArmory && Step == EMW19MenuStep::Equipo) Title = Upper(FMW19Loadout::GetTitle(FMW19Loadout::GetActive()));
 	else if (bArmory && Step == EMW19MenuStep::Arma) Title = EditRow ? TEXT("ELEGIR ARMA SECUNDARIA") : TEXT("ELEGIR ARMA PRINCIPAL");
 	else if (bArmory) Title = (Step == EMW19MenuStep::Armero ? FString(TEXT("ARMERO")) : Upper(Cards[SlotCard].Name)) + TEXT(" ") + Gun;
 	const float TitleW = P.Text(Title, 75.f + OX, 60.f + OY, 35.f, TitleCol, TEXT("Light"), 0.f, 0.f);
@@ -132,23 +107,27 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 	if (bVoid)
 	{
 		static const TCHAR* const VoidTabs[] = { TEXT("ACCESORIOS"), TEXT("PERSONALIZAR") };		// camuflajes y planos: más adelante
-		DrawTabs(P, VoidTabs, 2, 0, HitKey, 2, OX, OY);
+		P.Tabs(VoidTabs, 0, HitKey, 2, OX, OY, false);		// una sola pestaña útil: sin teclas
 	}
 	else if (bArmory && Step == EMW19MenuStep::Arma)
 	{
 		uint32 Dim = (1u << NumClasses) - 1;
 		for (const UWeaponReceiverDataAsset* A : Weapons) Dim &= ~(1u << static_cast<int32>(A->WeaponClass));
-		DrawTabs(P, MW19Menu::ClassTab, NumClasses, ClassTab, HitClass, Dim, OX, OY);
+		P.Tabs(MW19Menu::ClassTab, ClassTab, HitClass, Dim, OX, OY);
 	}
 	else if (InSetup())
 	{
 		static const TCHAR* const ModeTabs[] = { TEXT("POR EQUIPOS"), TEXT("CONTRA TODOS") };
-		DrawTabs(P, ModeTabs, 2, Setup.Mode == EMW19Mode::FreeForAll ? 1 : 0, HitClass, 0, OX, OY);
+		P.Tabs(ModeTabs, Setup.Mode == EMW19Mode::FreeForAll ? 1 : 0, HitClass, 0, OX, OY);
 	}
-	else DrawTabs(P, ZoneTab, 4, static_cast<int32>(Zone), HitZone, 0, OX, OY);
+	else P.Tabs(ZoneTab, static_cast<int32>(Zone), HitZone, 0, OX, OY);
 
 	const float HintX = bVoid ? 117.f : 97.f, HintY = bVoid ? 1044.f : 1049.f;
-	const FKeyHint HBack{ TEXT("ESC"), TEXT("VOLVER"), KeyBack };
+	// Cada ayuda lleva la tecla o el botón según con qué se esté jugando.
+	auto Hint = [](EMW19MenuKey K, const TCHAR* Text, bool bOff = false) { return FPaint::FHint{ FMW19MenuInput::Label(K), Text, static_cast<int32>(K), bOff }; };
+	const bool bPad = MW19Keys::UsingPad();
+	const FPaint::FHint HBack = Hint(EMW19MenuKey::Back, TEXT("VOLVER")), HLeft{ bPad ? TEXT("<") : TEXT("A") }, HTurn{ bPad ? TEXT("R") : TEXT("CLIC"), bPad ? TEXT("Girar") : TEXT("Arrastrar para girar") };
+	auto HRight = [bPad](const TCHAR* Text, bool bOff = false) { return FPaint::FHint{ bPad ? TEXT(">") : TEXT("D"), Text, -1, bOff }; };
 	P.Alpha = In;
 	if (bArmory)
 	{
@@ -156,7 +135,7 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 		{
 		case EMW19MenuStep::Equipo:
 			DrawLoadout(P);
-			DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), TEXT("SELECCIONAR"), KeyAccept }, { TEXT("G"), TEXT("ARMERO"), KeyGunsmith }, { TEXT("T"), TEXT("CAMPO DE TIRO"), KeyRange } });
+			P.Hints(HintX, HintY, HitKey, { HBack, Hint(EMW19MenuKey::Accept, TEXT("SELECCIONAR")), Hint(EMW19MenuKey::Gunsmith, TEXT("ARMERO")), Hint(EMW19MenuKey::Range, TEXT("CAMPO DE TIRO")) });
 			break;
 		case EMW19MenuStep::Arma:
 		{
@@ -166,18 +145,18 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 			if (bAny) DrawWeaponInfo(P);
 			else P.Text(TEXT("Todavía no hay armas de esta clase"), 111.f, 240.f, 12.f, BodyCol);
 			P.Alpha = 1.f;
-			DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), TEXT("EQUIPAR"), KeyAccept, !bAny }, { TEXT("G"), TEXT("EQUIPAR Y ABRIR EL ARMERO"), KeyGunsmith, !bAny }, { TEXT("V"), TEXT("VARIANTES (NO DISPONIBLE)"), -1, true } });
+			P.Hints(HintX, HintY, HitKey, { HBack, Hint(EMW19MenuKey::Accept, TEXT("EQUIPAR"), !bAny), Hint(EMW19MenuKey::Gunsmith, TEXT("EQUIPAR Y ABRIR EL ARMERO"), !bAny), { TEXT("V"), TEXT("VARIANTES (NO DISPONIBLE)"), -1, true } });
 			break;
 		}
 		case EMW19MenuStep::Armero:
 			DrawGunsmith(P);
-			DrawHints(P, HintX, HintY, { { TEXT("ESC"), TEXT("Volver"), KeyBack }, { TEXT("ENTER"), TEXT("Elegir"), KeyAccept }, { TEXT("X"), TEXT("Quitar"), KeyRemove, !Builds[Loadout[EditRow]].Find(Cards[Focus].Slot) },
-				{ TEXT("C"), TEXT("Quitar todos"), KeyRemoveAll, Builds[Loadout[EditRow]].Parts.Num() == 0 }, { TEXT("T"), TEXT("Probar en el campo"), KeyRange }, { TEXT("CLIC"), TEXT("Arrastrar para girar"), -1 } });
+			P.Hints(HintX, HintY, HitKey, { Hint(EMW19MenuKey::Back, TEXT("Volver")), Hint(EMW19MenuKey::Accept, TEXT("Elegir")), Hint(EMW19MenuKey::Remove, TEXT("Quitar"), !Builds[Loadout[EditRow]].Find(Cards[Focus].Slot)),
+				Hint(EMW19MenuKey::RemoveAll, TEXT("Quitar todos"), Builds[Loadout[EditRow]].Parts.Num() == 0), Hint(EMW19MenuKey::Range, TEXT("Probar en el campo")), HTurn });
 			break;
 		case EMW19MenuStep::Pieza:
 			DrawPartList(P, Sel);
 			P.Alpha = 1.f;
-			DrawHints(P, HintX, HintY, { { TEXT("ESC"), TEXT("Volver"), KeyBack }, { TEXT("ENTER"), TEXT("Equipar"), KeyAccept }, { TEXT("CLIC"), TEXT("Arrastrar para girar"), -1 } });
+			P.Hints(HintX, HintY, HitKey, { Hint(EMW19MenuKey::Back, TEXT("Volver")), Hint(EMW19MenuKey::Accept, TEXT("Equipar")), HTurn });
 			break;
 		}
 		return;
@@ -187,21 +166,15 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 		if (InSetup())
 		{
 			DrawSetup(P, W);
-			DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), Focus < FMW19MatchSetup::RowNum ? TEXT("CAMBIAR") : TEXT("COMENZAR"), KeyAccept }, { TEXT("A"), TEXT(""), -1 }, { TEXT("D"), TEXT("VALOR"), -1, Focus >= FMW19MatchSetup::RowNum } });
+			P.Hints(HintX, HintY, HitKey, { HBack, Hint(EMW19MenuKey::Accept, Focus < FMW19MatchSetup::RowNum ? TEXT("CAMBIAR") : TEXT("COMENZAR")), HLeft, HRight(TEXT("VALOR"), Focus >= FMW19MatchSetup::RowNum) });
 		}
 		else
 		{
 			DrawHome(P);
-			DrawHints(P, HintX, HintY, { { TEXT("ENTER"), TEXT("SELECCIONAR"), KeyAccept }, { TEXT("ESC"), TEXT("SALIR"), KeyBack } });
+			P.Hints(HintX, HintY, HitKey, { Hint(EMW19MenuKey::Accept, TEXT("SELECCIONAR")), Hint(EMW19MenuKey::Back, TEXT("SALIR")) });
 		}
-		if (bAskQuit)
-		{
-			Hits.Reset();		// lo de atrás no se puede tocar
-			P.Alpha = 1.f;
-			FBox2D B[2];
-			P.Dialog(W, TEXT("SALIR DEL JUEGO"), TEXT("¿Volver al escritorio?"), TEXT("Salir"), TEXT("Quedarse"), QuitFocus, B);
-			for (int32 i = 0; i < 2; ++i) AddHit(P, B[i].Min.X, B[i].Min.Y, B[i].GetSize().X, B[i].GetSize().Y, HitDialog, i);
-		}
+		if (!NoticeTitle.IsEmpty()) Ask(*NoticeTitle, NoticeBody, nullptr, TEXT("Aceptar"), 1);
+		else if (bAskQuit) Ask(TEXT("SALIR DEL JUEGO"), TEXT("¿Volver al escritorio?"), TEXT("Salir"), TEXT("Quedarse"), QuitFocus);
 		if (LeaveTime >= 0.f) { P.Alpha = 1.f; P.Box(0.f, 0.f, W, 1080.f, FPaint::Col(0, 0, 0, FMath::Clamp(LeaveTime / 0.3f, 0.f, 1.f))); }
 	}
 	else if (Zone == EMW19FrontendZone::Operadores && Operators.IsValidIndex(OperatorIndex) && Operators[OperatorIndex])
@@ -213,7 +186,7 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 		P.Text(Upper(O->Faction.ToString()), X, 284.f, 11.f, LabelCol);
 		P.Text(FString::Printf(TEXT("%d/%d"), OperatorIndex + 1, Operators.Num()), X, 318.f, 11.f, PartCol);
 		P.Alpha = 1.f;
-		DrawHints(P, HintX, HintY, { HBack, { TEXT("A"), TEXT(""), -1 }, { TEXT("D"), TEXT("CAMBIAR OPERADOR"), -1 } });
+		P.Hints(HintX, HintY, HitKey, { HBack, HLeft, HRight(TEXT("CAMBIAR OPERADOR")) });
 	}
 	else if (Zone == EMW19FrontendZone::Campo)
 	{
@@ -226,7 +199,7 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 			P.Text(Weapons[Loadout[r]]->WeaponName.ToString(), 133.f, Y + 24.f, 13.f, LabelCol);
 			for (int32 k = 0; k < Builds[Loadout[r]].Parts.Num(); ++k) P.Dot(491.f - k * 21.f, Y + 24.f, 20.f, FEAmber);
 		}
-		DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), TEXT("ENTRAR AL CAMPO"), KeyAccept } });
+		P.Hints(HintX, HintY, HitKey, { HBack, Hint(EMW19MenuKey::Accept, TEXT("ENTRAR AL CAMPO")) });
 	}
 }
 
@@ -236,10 +209,10 @@ void AMW19Frontend::DrawHome(const FMW19MenuPaint& P) const
 	Teams.Load(EMW19Mode::TeamDeathmatch);
 	Free.Load(EMW19Mode::FreeForAll);
 	auto Sub = [](const FMW19MatchSetup& M) { return FString::Printf(TEXT("%s  ·  %s"), M.GetMap().Title, M.Mode == EMW19Mode::FreeForAll ? *FString::Printf(TEXT("%d jugadores"), M.Players) : *M.RowValue(FMW19MatchSetup::RowPlayers)); };
-	const FString Name[HomeNum] = { FMW19MatchSetup::ModeName(EMW19Mode::TeamDeathmatch), FMW19MatchSetup::ModeName(EMW19Mode::FreeForAll), TEXT("Campo de tiro"), TEXT("Salir del juego") };
-	const FString Under[HomeNum] = { Sub(Teams), Sub(Free), TEXT("Blancos, maniquíes y todas las armas"), FString() };
+	const FString Name[HomeNum] = { FMW19MatchSetup::ModeName(EMW19Mode::TeamDeathmatch), FMW19MatchSetup::ModeName(EMW19Mode::FreeForAll), TEXT("Campo de tiro"), TEXT("Opciones"), TEXT("Salir del juego") };
+	const FString Under[HomeNum] = { Sub(Teams), Sub(Free), TEXT("Blancos, maniquíes y todas las armas"), TEXT("Controles, imagen, sonido y perfil"), FString() };
 	static const TCHAR* About[HomeNum] = { TEXT("Dos equipos, un límite de bajas. Los lugares que faltan los ocupan bots."), TEXT("Cada uno por su cuenta. Los tres primeros ganan la partida."),
-		TEXT("Tu equipo contra blancos a 10, 15, 25 y 35 m y maniquíes en todas las posturas."), TEXT("Vuelve al escritorio.") };
+		TEXT("Tu equipo contra blancos a 10, 15, 25 y 35 m y maniquíes en todas las posturas."), TEXT("Sensibilidad, teclas, mando, campo de visión, gráficos, volúmenes, tu nombre y tu tarjeta."), TEXT("Vuelve al escritorio.") };
 	for (int32 i = 0; i < HomeNum; ++i)
 	{
 		const bool bOn = i == Focus, bMode = i <= HomeFree;
@@ -248,7 +221,7 @@ void AMW19Frontend::DrawHome(const FMW19MenuPaint& P) const
 		if (bMode) P.Tex(FMW19MatchSetup::ModeBadge(i == HomeTeams ? EMW19Mode::TeamDeathmatch : EMW19Mode::FreeForAll), X + 17.f, Y + 15.f, 60.f, 60.f, FLinearColor(1.f, 1.f, 1.f, bOn ? 1.f : 0.6f));
 		P.Text(Name[i], NameX, Y + (Under[i].IsEmpty() ? 45.f : 36.f), 15.f, bOn ? OnCol : LabelCol, TEXT("Medium"));
 		if (!Under[i].IsEmpty()) P.Text(Under[i], NameX, Y + 62.f, 9.5f, bOn ? FPaint::Col(190, 208, 214) : BodyCol);
-		AddHit(P, X, Y, 403.f, 90.f, HitItem, i);
+		P.Hit(X, Y, 403.f, 90.f, HitItem, i);
 	}
 	P.Paragraph(About[FMath::Clamp(Focus, 0, HomeNum - 1)], 121.f, 209.f + HomeNum * 104.f + 22.f, 370.f, BodyCol);
 }
@@ -261,15 +234,15 @@ void AMW19Frontend::DrawSetup(const FMW19MenuPaint& P, float ScreenW) const
 	{
 		const float Y = 209.f + i * Pitch;
 		P.Row(X, Y, RowW, RowH, i == Focus, Setup.RowName(i), Setup.RowValue(i), Setup.CanStep(i, -1), Setup.CanStep(i, 1));
-		AddHit(P, X, Y, RowW, RowH, HitItem, i);
-		AddHit(P, X + RowW - 280.f, Y, 44.f, RowH, HitLess, i);
-		AddHit(P, X + RowW - 44.f, Y, 44.f, RowH, HitMore, i);
+		P.Hit(X, Y, RowW, RowH, HitItem, i);
+		P.Hit(X + RowW - 280.f, Y, 44.f, RowH, HitLess, i);
+		P.Hit(X + RowW - 44.f, Y, 44.f, RowH, HitMore, i);
 	}
 	const float SY = 209.f + FMW19MatchSetup::RowNum * Pitch + 14.f;
 	const bool bStart = Focus == FMW19MatchSetup::RowNum;
 	P.Card(X, SY, RowW, 84.f, bStart, FPaint::LookLoadout());
 	P.Text(TEXT("COMENZAR"), X + RowW * 0.5f, SY + 42.f, 19.f, bStart ? FPaint::Col(214, 238, 246) : LabelCol, TEXT("Bold"), 0.5f);
-	AddHit(P, X, SY, RowW, 84.f, HitItem, FMW19MatchSetup::RowNum);
+	P.Hit(X, SY, RowW, 84.f, HitItem, FMW19MatchSetup::RowNum);
 	P.Paragraph(bStart ? TEXT("El arma y los accesorios salen de tu equipo en la armería.") : Setup.RowAbout(Focus), X + 24.f, SY + 124.f, RowW - 60.f, BodyCol);
 
 	const float PX = 727.f, PW = FMath::Min(ScreenW, 1920.f) - PX - 97.f, PH = PW * 9.f / 16.f, PY = 209.f, Sel = FMath::Clamp(SelectTime / 0.25f, 0.f, 1.f);
@@ -303,12 +276,12 @@ void AMW19Frontend::DrawLoadout(const FMW19MenuPaint& P) const
 		P.Icon(G->HUDIcon, X + 190.f, Y + 106.f, 230.f, 88.f, bOn ? FPaint::Col(232, 238, 240) : FPaint::Col(170, 166, 162));
 		P.Text(ClassName[static_cast<int32>(G->WeaponClass)], X + 24.f, Y + 164.f, 9.f, bOn ? FPaint::Col(180, 205, 212) : BodyCol);
 		for (int32 k = 0; k < Builds[Loadout[r]].Parts.Num(); ++k) P.Dot(X + 372.f - k * 20.f, Y + 24.f, 19.f, FEAmber);
-		AddHit(P, X, Y, 403.f, 191.f, HitItem, r * 2);
+		P.Hit(X, Y, 403.f, 191.f, HitItem, r * 2);
 		// Ficha del armero, al costado.
 		P.Card(X + 413.f, Y + 3.f, 130.f, 117.f, bSmith, FPaint::LookLoadout());
 		P.Text(TEXT("Armero"), X + 428.f, Y + 24.f, 14.f, bSmith ? OnCol : LabelCol, TEXT("Medium"));
 		P.Icon(G->HUDIcon, X + 478.f, Y + 74.f, 92.f, 40.f, bSmith ? FPaint::Col(232, 238, 240) : FPaint::Col(150, 147, 143));
-		AddHit(P, X + 413.f, Y + 3.f, 130.f, 117.f, HitItem, r * 2 + 1);
+		P.Hit(X + 413.f, Y + 3.f, 130.f, 117.f, HitItem, r * 2 + 1);
 	}
 }
 
@@ -358,7 +331,7 @@ void AMW19Frontend::DrawGunsmith(const FMW19MenuPaint& P) const
 		}
 		else P.Text(K.Name, K.X + 8.f, K.Y + 22.f, 12.5f, Title);
 		if (bOn && !bHas) P.Text(TEXT("Sin accesorios para esta arma"), K.X + 8.f, bTop ? K.Y - 16.f : K.Y + CH + 16.f, 9.f, FPaint::Col(150, 100, 90));
-		AddHit(P, K.X, K.Y, CW, CH, HitItem, i);
+		P.Hit(K.X, K.Y, CW, CH, HitItem, i);
 	}
 	const float EW = P.Text(FString::Printf(TEXT("Equipados %d/%d:"), B.Parts.Num(), MaxParts), 135.f, 797.f, 13.f, FPaint::Col(92, 100, 120));
 	for (int32 k = 0; k < MaxParts; ++k) P.Dot(135.f + EW + 30.f + k * 34.f, 797.f, 26.f, k < B.Parts.Num() ? FEAmber : FPaint::Col(70, 72, 76, 0.7f));

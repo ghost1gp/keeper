@@ -11,6 +11,7 @@
 class UTexture2D;
 struct FSlateFontInfo;
 enum class EMW19DamageKind : uint8;
+enum class EMW19Key : uint8;
 
 UCLASS()
 class AMW19HUD : public AHUD
@@ -19,7 +20,10 @@ class AMW19HUD : public AHUD
 
 public:
 	virtual void BeginPlay() override;
+	virtual void Tick(float DeltaSeconds) override;
 	virtual void DrawHUD() override;
+	/** Hay un menú abierto: el teclado y el mando son suyos, no del personaje. */
+	bool IsMenuOpen() const;
 
 	/** Texto con la tipografía del HUD. CapPx = alto de las mayúsculas a 1080p, CenterY = su centro. Devuelve el ancho en px.
 	 *  Face: "Default", "Light" (títulos de menú) o "Bold". Align: 0 = X es el borde izquierdo, 0,5 = el centro, 1 = el derecho.
@@ -32,6 +36,17 @@ public:
 	/** Tarjeta de jugador de un personaje (0 = la de fábrica). */
 	static int32 CardOf(const AActor* A);
 	static float MeasureUIText(const FString& Text, float CapPx, float UIScale, FName Face = TEXT("Default"));
+	/** Tecla o botón que tiene puesta una acción (según se use el teclado o el mando): recuadro blanco con la letra. H = alto a 1080p.
+	 *  Align: 0 = X es el borde izquierdo, 0,5 = el centro. Devuelve el ancho en px. */
+	float DrawKey(EMW19Key Key, float X, float CenterY, float H, float UIScale, float Alpha = 1.f, float Align = 0.f) const;
+	static float MeasureKey(EMW19Key Key, float H, float UIScale);
+	/** La misma tecla con cualquier nombre (MW19Keys::KeyLabel). */
+	float DrawKey(const FString& Label, float X, float CenterY, float H, float UIScale, float Alpha = 1.f, float Align = 0.f) const;
+	static float MeasureKey(const FString& Label, float H, float UIScale);
+	/** Emblema (calavera con galones) y tarjeta, de 90 px de alto. K = px de pantalla por px de 1080p. Show < 1: aparecen de a cuadraditos sueltos. */
+	void DrawEmblemAndCard(int32 Card, float X, float Y, float K, float Alpha, float Show = 1.f) const;
+	/** Los botones de un mando con una sola letra van en un círculo. */
+	static bool IsRoundKey(const FString& Label);
 	/** La tipografía de DrawUIText, para lo que se dibuja con Slate (pantalla de carga). */
 	static FSlateFontInfo UIFont(float CapPx, float UIScale, FName Face);
 
@@ -109,8 +124,6 @@ private:
 	void DrawFullscreen(const TCHAR* Texture, float Alpha) const;
 	/** Tarjeta de jugador de MW19 abajo en el medio: título, nombre, emblema y tarjeta. Left: borde del panel (px de 1920); Zoom: alrededor de su centro. */
 	void DrawCard(const FString& Title, const FString& Name, int32 Card, float CenterX, float UIScale, float Alpha, float Left = 750.f, float Zoom = 1.f) const;
-	/** Emblema (calavera con galones) y tarjeta, de 90 px de alto. K = px de pantalla por px de 1080p. Show < 1: aparecen de a cuadraditos sueltos. */
-	void DrawEmblemAndCard(int32 Card, float X, float Y, float K, float Alpha, float Show = 1.f) const;
 	/** Tabla de arriba a la derecha al morir: quién te pegó, cuánto daño y cuántos impactos (MWII). */
 	void DrawAttackers(const struct FMW19KillInfo& K, float UIScale, float Alpha) const;
 	float DeathCutTime = -100.f;
@@ -125,6 +138,8 @@ private:
 	TArray<FPendingScore> PendingScores;
 	/** Lo de la partida (MW19HUDMatch.cpp). Nulo en práctica. */
 	friend struct FMW19MatchHUD;
+	friend class FMW19Pause;
+	TSharedPtr<class FMW19Pause> Pause;
 	TSharedPtr<struct FMW19MatchHUD> Match;
 	/** Rombos rojos de los enemigos que disparan, sobre la brújula. */
 	void DrawCompassShots(float CenterX, float UIScale);

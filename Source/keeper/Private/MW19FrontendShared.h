@@ -3,6 +3,8 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "MW19MenuInput.h"
+#include "MW19OptionsPage.h"
 #include "WeaponPartTypes.h"
 
 namespace MW19Menu
@@ -21,6 +23,14 @@ namespace MW19Menu
 	inline const TCHAR* const ClassTab[NumClasses] = { TEXT("FUSILES DE ASALTO"), TEXT("SUBFUSILES"), TEXT("ESCOPETAS"), TEXT("AMETRALLADORAS"), TEXT("TIRADOR"), TEXT("FRANCOTIRADOR") };
 	inline const TCHAR* const ClassName[NumClasses] = { TEXT("Fusil de asalto"), TEXT("Subfusil"), TEXT("Escopeta"), TEXT("Ametralladora ligera"), TEXT("Fusil de tirador"), TEXT("Fusil de francotirador") };
 	/** Lista de la primera página. */
-	inline constexpr int32 HomeTeams = 0, HomeFree = 1, HomeRange = 2, HomeQuit = 3, HomeNum = 4;
+	inline constexpr int32 HomeTeams = 0, HomeFree = 1, HomeRange = 2, HomeOptions = 3, HomeQuit = 4, HomeNum = 5;
 	inline const TCHAR* const ZoneTab[4] = { TEXT("JUGAR"), TEXT("OPERADORES"), TEXT("ARMERÍA"), TEXT("CAMPO DE TIRO") };
 }
+
+/** Lo que el menú lee y dibuja en cada cuadro. */
+struct FMW19FrontendMenu
+{
+	FMW19MenuInput In;
+	FMW19OptionsPage Page;
+	TArray<FMW19MenuHit> Hits;
+};

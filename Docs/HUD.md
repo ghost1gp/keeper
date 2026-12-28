@@ -41,5 +41,8 @@ Táctica en (1776, 984), letal en (1849, 984). Aviso rojo a 112,5 px del centro,
 ## Nombres de compañeros
 Marca y nombre celestes (`cg_teamNames`). Si dos nombres se tapan, el de más atrás queda solo con la marca; detrás de una pared o a más de 50 m, también. Al apuntar se aclaran cerca de la mira.
 
+## Teclas y telemetría
+Las teclas dibujadas son las que la persona tiene puestas, y pasan a las del mando cuando lo usa (`MW19Keys`). FPS, latencia y pérdida de datos van arriba a la izquierda si se prenden en Opciones.
+
 ## Lo que falta porque no existe el sistema
 Medidor de mejora de campo, zonas con nombre.

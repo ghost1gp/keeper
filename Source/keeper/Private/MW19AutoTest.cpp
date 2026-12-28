@@ -127,6 +127,29 @@ void AMW19Character::QueueAutoTest(const TArray<FString>& Args)
 	AutoTestQueue.Add(Step);
 }
 
+// "axis=<eje>:<valor>": mouse (cuentas por segundo: axis=mousex:600) o palanca y gatillo del mando (de -1 a 1: axis=gamepad_rightx:0.5), por el
+// mismo camino que el aparato. La palanca queda donde está hasta que se la suelta; el mouse, no.
+static void AutoTestAxes(APlayerController* PC, const TArray<FString>& Actions, float DeltaTime)
+{
+	static TArray<FKey> Pushed;		// palancas que dejó corridas el paso anterior
+	TArray<FKey> Now;
+	if (!PC) return;
+	for (const FString& A : Actions)
+	{
+		FString Name, Value;
+		if (!A.StartsWith(TEXT("axis=")) || !A.RightChop(5).Split(TEXT(":"), &Name, &Value)) continue;
+		const FKey Key(*Name);
+		if (!Key.IsValid()) continue;
+		const bool bPad = Key.IsGamepadKey();
+		if (bPad) Now.AddUnique(Key);
+		PC->InputKey(FInputKeyParams(Key, FCString::Atod(*Value) * (bPad ? 1.0 : DeltaTime), DeltaTime, 1, bPad));
+	}
+	for (const FKey& K : Pushed) if (!Now.Contains(K)) PC->InputKey(FInputKeyParams(K, 0.0, DeltaTime, 1, true));
+	Pushed = MoveTemp(Now);
+}
+
+static void AutoTestTimedKeys(APlayerController* PC, const TArray<FString>& Actions, float Now, float DeltaTime);
+
 TArray<AMW19Character::FMW19AutoTestStep> AMW19Character::CarriedAutoTest;
 
 void AMW19Character::CarryAutoTest()
@@ -309,8 +332,8 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 				UE_LOG(LogKeeper, Display, TEXT("[AUTOTEST] audio grabado en %s/%s.wav"), *Dir, *Name);
 			}
 		}
-		// "key=<Tecla>": mantiene una tecla real durante el paso (p. ej. key=w+key=leftshift). Pasa por el Enhanced Input y
-		// los enlaces de SetupPlayerInputComponent, así que prueba también lo que pasa al SOLTAR (las otras acciones no).
+		// "key=<Tecla>": mantiene una tecla real durante el paso (p. ej. key=w+key=leftshift). Hace el mismo camino que el teclado (TickInput),
+		// así que prueba también lo que pasa al SOLTAR (las otras acciones no).
 		AutoTestKeys(Step, true);
 		if (Has(TEXT("shot"))) FScreenshotRequest::RequestScreenshot(FString(), false, true);
 		// "face_other": apunta al pecho del otro jugador más cercano (pruebas en red: el cliente le dispara al del servidor).
@@ -442,7 +465,7 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 	if (Has(TEXT("walk_left"))) MoveInput.X -= 1.f;
 	if (!MoveInput.IsZero())
 	{
-		Input_Move(FInputActionValue(MoveInput));
+		Input_Move(MoveInput);
 	}
 	// Sprint: una pulsación al ya estar moviéndose; super sprint, una segunda un poco después.
 	if (bSprint && AutoTestStepElapsed - DeltaTime < 0.1f && AutoTestStepElapsed >= 0.1f) Input_SprintPressed();
@@ -479,25 +502,16 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 	if (Has(TEXT("turn_left"))) TurnDegPerSec.X -= Step.Rate;
 	if (Has(TEXT("look_up"))) TurnDegPerSec.Y += Step.Rate;
 	if (Has(TEXT("look_down"))) TurnDegPerSec.Y -= Step.Rate;
-	if (!TurnDegPerSec.IsZero())
+	if (!TurnDegPerSec.IsZero()) Input_Look(TurnDegPerSec * DeltaTime);
+
+	AutoTestAxes(Cast<APlayerController>(GetController()), Step.Actions, DeltaTime);
+	AutoTestTimedKeys(Cast<APlayerController>(GetController()), Step.Actions, AutoTestStepElapsed, DeltaTime);
+	// "looklog": hacia dónde se mira, por cuadro (respuesta del mouse y de la palanca).
+	if (Has(TEXT("looklog")))
 	{
-		float YawScale = 1.f, PitchScale = 1.f;
-		if (const APlayerController* PC = Cast<APlayerController>(GetController()))
-		{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			if (GetDefault<UInputSettings>()->bEnableLegacyInputScales)
-			{
-				YawScale = PC->InputYawScale_DEPRECATED;
-				PitchScale = PC->InputPitchScale_DEPRECATED;
-			}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
-		const float Sens = FMath::Max(LookSensitivity, KINDA_SMALL_NUMBER);
-		// Input_Look hace AddControllerYaw/PitchInput(input × sens) y el controller lo multiplica por su escala.
-		const FVector2D PerFrameDeg = TurnDegPerSec * DeltaTime;
-		Input_Look(FInputActionValue(FVector2D(
-			PerFrameDeg.X / (Sens * (FMath::IsNearlyZero(YawScale) ? 1.f : YawScale)),
-			PerFrameDeg.Y / (Sens * (FMath::IsNearlyZero(PitchScale) ? 1.f : PitchScale)))));
+		const FRotator R = GetControlRotation().GetNormalized();
+		UE_LOG(LogKeeper, Display, TEXT("[LOOKLOG] t=%.4f yaw=%.4f pitch=%.4f fov=%.2f ads=%.2f"), AutoTestStepElapsed, R.Yaw, R.Pitch, FirstPersonCamera ? FirstPersonCamera->FieldOfView : 0.f,
+			FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f);
 	}
 
 	// "sprintlog": estado de sprint (movimiento) y de locomoción (animación) por cuadro.
@@ -675,9 +689,27 @@ void AMW19Character::AutoTestKeys(const FMW19AutoTestStep& Step, bool bPressed)
 	if (!PC) return;
 	for (const FString& A : Step.Actions)
 	{
-		if (!A.StartsWith(TEXT("key="))) continue;
-		const FKey Key(*A.RightChop(4));
-		if (Key.IsValid()) PC->InputKey(FInputKeyParams(Key, bPressed ? IE_Pressed : IE_Released, bPressed ? 1.0 : 0.0, false));
+		if (!A.StartsWith(TEXT("key=")) || (bPressed && A.Contains(TEXT("@")))) continue;		// las que tienen hora van en AutoTestTimedKeys
+		FString Name = A.RightChop(4), Times;
+		Name.Split(TEXT("@"), &Name, &Times);
+		const FKey Key(*Name);
+		if (Key.IsValid() && (bPressed || PC->IsInputKeyDown(Key))) PC->InputKey(FInputKeyParams(Key, bPressed ? IE_Pressed : IE_Released, bPressed ? 1.0 : 0.0, false));
+	}
+}
+
+// "key=<Tecla>@0.8" la toca a los 0,8 s; "key=<Tecla>@0.8-1.5" la mantiene entre esos momentos.
+static void AutoTestTimedKeys(APlayerController* PC, const TArray<FString>& Actions, float Now, float DeltaTime)
+{
+	for (const FString& A : Actions)
+	{
+		FString Name, Times, From, To;
+		if (!PC || !A.StartsWith(TEXT("key=")) || !A.RightChop(4).Split(TEXT("@"), &Name, &Times)) continue;
+		if (!Times.Split(TEXT("-"), &From, &To)) From = Times;
+		const float T0 = FCString::Atof(*From), T1 = To.IsEmpty() ? T0 + 0.05f : FCString::Atof(*To);
+		const FKey Key(*Name);
+		if (!Key.IsValid()) continue;
+		if (Now - DeltaTime < T0 && Now >= T0) PC->InputKey(FInputKeyParams(Key, IE_Pressed, 1.0, false));
+		if (Now - DeltaTime < T1 && Now >= T1) PC->InputKey(FInputKeyParams(Key, IE_Released, 0.0, false));
 	}
 }
 

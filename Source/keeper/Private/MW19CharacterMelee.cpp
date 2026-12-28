@@ -397,6 +397,7 @@ void AMW19Character::DoMeleeHit()
 	if (HasAuthority()) Multicast_MeleeImpact(Hit.ImpactPoint, Hit.ImpactNormal, Surface, bFlesh, false);
 	else Server_MeleeWorldHit(Hit.ImpactPoint, Hit.ImpactNormal, Surface);
 	if (FirstPersonCamera && IsLocalHuman()) FirstPersonCamera->AddRecoilShake(0.7f, FMath::FRandRange(-0.4f, 0.4f), 0.7f, 0.f);
+	Rumble(0.6f, 0.4f, 0.14f);
 }
 
 // ---------------- Servidor ----------------

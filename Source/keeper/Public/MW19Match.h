@@ -100,6 +100,9 @@ public:
 	void SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout);
 	static FString GetLocalName();
 	static int16 GetLocalCard();
+	static void SetLocalProfile(const FString& Name, int16 InCard);
+	/** En la máquina del jugador: manda de nuevo lo guardado (nombre, tarjeta y armamento). El armamento vale desde la próxima aparición. */
+	void SendProfile();
 
 	// ---- Solo servidor ----
 	UPROPERTY(Transient) FMW19Loadout Loadout;
@@ -228,6 +231,8 @@ public:
 	void NotifyNoise(const FVector& Where, AActor* Maker, float ReachCm);
 	/** Otra partida igual, sin cargar el mapa de nuevo. */
 	void Rematch();
+	/** Cambia de lugar al jugador con un bot del otro equipo. Falso si no se puede (quedarían más de un lado). */
+	bool ChangeTeam(APlayerController* PC);
 	/** Lugares donde pasó algo hace poco (tiros, muertes): adonde va la mitad de las veces un bot. */
 	struct FHotSpot { FVector Where; double Time; };
 	const TArray<FHotSpot>& GetHotSpots() const { return HotSpots; }

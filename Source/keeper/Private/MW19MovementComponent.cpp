@@ -307,6 +307,8 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 	if (SlideExitGraceRemaining > 0.f)
 	{
 		SlideExitGraceRemaining -= DeltaTime;
+		// Se quedó agachado: para volver a correr hay que pedirlo (si no, pararse más tarde arrancaba a correr solo).
+		if (SlideExitGraceRemaining <= 0.f && bCrouchedFromSlide && bWantsToCrouch) StopSprint();
 	}
 	if (bCrouchedFromSlide && (CurrentState == EMW19MovementState::Prone || !(CharacterOwner && CharacterOwner->bIsCrouched)))
 	{
@@ -401,7 +403,9 @@ bool UMW19MovementComponent::CanSprintNow() const
 {
 	// Nunca mientras se apunta, y solo con input hacia adelante (W, W+A, W+D) — nunca de
 	// costado solo o hacia atrás.
-	return !bAimingBlocksSprint && !bMeleeBlocksSprint && StunAlpha < 0.25f && ForwardInputValue > KINDA_SMALL_NUMBER && !(bStandBlocked && CharacterOwner && CharacterOwner->bIsCrouched);
+	// Agachado tampoco: sin esto, al terminar un slide con W apretada quedaba "corriendo" agachado (sin retícula, y agacharse no lo paraba).
+	const bool bStaysCrouched = CharacterOwner && CharacterOwner->bIsCrouched && (bWantsToCrouch || bStandBlocked);
+	return !bAimingBlocksSprint && !bMeleeBlocksSprint && StunAlpha < 0.25f && ForwardInputValue > KINDA_SMALL_NUMBER && !bStaysCrouched;
 }
 
 void UMW19MovementComponent::RememberAllowedCap()
@@ -873,6 +877,7 @@ void UMW19MovementComponent::TryProne()
 	{
 		Owner->UnCrouch();
 	}
+	StopSprint(); // pararse después no retoma la carrera
 	CurrentState = EMW19MovementState::Prone;
 	// Ya NO seteamos MaxWalkSpeed acá — GetMaxSpeed() lo resuelve fresco cada frame mientras
 	// CurrentState sea Prone, sin dejar nada pisado de forma persistente.

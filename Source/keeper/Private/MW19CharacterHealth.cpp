@@ -184,6 +184,7 @@ void AMW19Character::OnLocalDamage(float Damage, const FVector& From, EMW19Damag
 		DamageMarks.Add({ From, Now, Damage });
 	}
 	if (AudioComponent) AudioComponent->PlayDamageTaken(Kind, Damage, bHead, bDeathsDoor);
+	if (Kind != EMW19DamageKind::Fall) Rumble(FMath::GetMappedRangeValueClamped(FVector2f(10.f, 60.f), FVector2f(0.4f, 0.9f), Damage), 0.3f, 0.16f);
 }
 
 void AMW19Character::ApplyFallDamage(float FallSpeed)
@@ -311,7 +312,6 @@ void AMW19Character::StartDeathCamera(const FVector& Eye)
 {
 	APlayerController* PC = Cast<APlayerController>(GetController());
 	if (!PC) return;
-	DisableInput(PC);
 	if (AudioComponent) AudioComponent->PlayOwnDeath();
 	if (UMW19LookSubsystem* Look = GetWorld()->GetSubsystem<UMW19LookSubsystem>()) Look->SetPain(0.f);
 	FActorSpawnParameters SP;
@@ -461,11 +461,6 @@ void AMW19Character::TickDeath(float DeltaTime)
 	}
 	TickDeathCamera(DeltaTime);
 	if (DeathCamera && DeathCamera->GetLifeSpan() < 5.f && IsMatchOver()) DeathCamera->SetLifeSpan(30.f);
-	// F (o el botón de interactuar del mando): reaparecer sin esperar.
-	if (const APlayerController* PC = IsLocalHuman() ? Cast<APlayerController>(GetController()) : nullptr)
-	{
-		if (CanSkipRespawn() && (PC->WasInputKeyJustPressed(EKeys::F) || PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Left))) Server_RequestRespawn();
-	}
 }
 
 bool AMW19Character::CanSkipRespawn() const

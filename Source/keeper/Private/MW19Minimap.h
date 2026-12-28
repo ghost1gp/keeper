@@ -17,10 +17,19 @@ public:
 	void Draw(UCanvas& C, const APawn* Viewer, float Yaw, float UIScale);
 	/** Hace todos los bloques en RadiusM metros alrededor del jugador y los guarda. */
 	bool Bake(const APawn* Viewer, float RadiusM);
+	/** El plano entero del nivel (norte de la textura = -Y), si está horneado; nulo si se arma al vuelo. */
+	UTexture2D* GetBaked(const UWorld& W);
+	/** Esquina del plano en el mundo; mide SizeCm de lado. */
+	const FVector2D& GetOrigin() const { return Origin; }
+	/** Flecha amarilla del jugador, apuntando hacia arriba. */
+	static UTexture2D* PlayerArrow();
 
 private:
 	static constexpr int32 Size = 1024, Chunk = 32, Chunks = Size / Chunk, Pad = 5, Side = Chunk + Pad * 2;
 	static constexpr float CellCm = 20.f;
+public:
+	static constexpr float SizeCm = Size * CellCm;
+private:
 	void Reset(const UWorld& W, const FVector& Center);
 	void BuildAround(const UWorld& W, const APawn* Viewer);
 	struct FCell { float Top = 0.f, Low = 0.f; uint8 Class = 0; bool bHit = false, bCover = false; TWeakObjectPtr<const class UPrimitiveComponent> Comp; int32 Face = -1; };

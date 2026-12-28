@@ -2,6 +2,7 @@
 // Lo que el HUD muestra siempre, con las medidas del video 2026-12-26 21-04-33 (1080p): brújula arriba, arma y munición abajo a la derecha,
 // aviso de recarga bajo la mira y nombre del enemigo que se está mirando. Ver Docs/HUD.md.
 #include "MW19HUD.h"
+#include "MW19Keys.h"
 #include "MW19Match.h"
 #include "MW19UIPaint.h"
 #include "MW19Character.h"
@@ -110,6 +111,27 @@ void AMW19HUD::DrawCompassShots(float CenterX, float UIScale)
 	}
 }
 
+bool AMW19HUD::IsRoundKey(const FString& Label) { return Label.Len() == 1 && MW19Keys::UsingPad(); }
+
+float AMW19HUD::MeasureKey(EMW19Key Key, float H, float UIScale) { return MeasureKey(MW19Keys::Label(Key), H, UIScale); }
+float AMW19HUD::DrawKey(EMW19Key Key, float X, float CenterY, float H, float UIScale, float Alpha, float Align) const { return DrawKey(MW19Keys::Label(Key), X, CenterY, H, UIScale, Alpha, Align); }
+
+float AMW19HUD::MeasureKey(const FString& Label, float H, float UIScale)
+{
+	if (Label.Len() <= 1) return (IsRoundKey(Label) ? H : FMath::RoundToFloat(H * 1.09f)) * UIScale;
+	return MeasureUIText(Label, H * 0.42f, UIScale, TEXT("Medium")) + H * 0.7f * UIScale;
+}
+
+float AMW19HUD::DrawKey(const FString& Label, float X, float CenterY, float H, float UIScale, float Alpha, float Align) const
+{
+	const float W = MeasureKey(Label, H, UIScale), Tall = H * UIScale;
+	X -= W * Align;
+	if (IsRoundKey(Label)) Tile(*Canvas, MW19UI::Disc(), X, CenterY - Tall * 0.5f, W, Tall, FLinearColor(1.f, 1.f, 1.f, Alpha));
+	else MW19UI::Cap(*Canvas, X, CenterY - Tall * 0.5f, W, Tall, FLinearColor(1.f, 1.f, 1.f, Alpha));
+	DrawUIText(Label, X + W * 0.5f, CenterY, H * (Label.Len() > 1 ? 0.42f : 0.5f), Col(18, 18, 20, Alpha), UIScale, TEXT("Medium"), 0.5f, 0.f, Label.Len() > 1 ? 1.f : 1.08f);
+	return W;
+}
+
 void AMW19HUD::DrawAmmo(float UIScale)
 {
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
@@ -132,21 +154,19 @@ void AMW19HUD::DrawAmmo(float UIScale)
 	DrawUIText(FString::FromInt(Mag), RX + 1748.f * S, 974.f * S, 26.f, bLow ? Col(218, 84, 48) : Col(236, 233, 228), S, TEXT("Bold"), 1.f, 0.5f, 1.2f);
 	DrawUIText(FString::FromInt(Reserve), RX + 1748.f * S, 1004.f * S, 18.f, Reserve > 0 ? Col(222, 220, 216, 0.72f) : Col(200, 58, 40), S, TEXT("Light"), 1.f, 0.4f, 1.1f);
 
-	// Modo de disparo: tecla B, cuatro balas (ráfaga) y una (tiro a tiro); el elegido va blanco y subrayado.
-	Tile(*Canvas, MW19UI::KeyCap(), RX + 1529.f * S, 1025.f * S, 27.f * S, 24.f * S, FLinearColor::White);
-	DrawUIText(TEXT("B"), RX + 1542.5f * S, 1037.f * S, 12.f, Col(18, 18, 20), S, TEXT("Default"), 0.5f, 0.f, 1.15f);
+	// Modo de disparo: su tecla, cuatro balas (ráfaga) y una (tiro a tiro); el elegido va blanco y subrayado.
+	DrawKey(EMW19Key::FireMode, RX + 1556.f * S - MeasureKey(EMW19Key::FireMode, 24.f, S), 1037.f * S, 24.f, S);
 	const bool bSemi = Weapon->IsSemiAuto();
 	const FLinearColor On = FLinearColor::White, Off = Col(205, 203, 200, 0.6f);
 	for (int32 i = 0; i < 4; ++i) Bar(*Canvas, RX + 1583.f * S, (1028.f + i * 5.4f) * S, 10.f * S, 3.1f * S, bSemi ? Off : On, S);
 	Bar(*Canvas, RX + 1614.f * S, 1036.2f * S, 13.f * S, 4.f * S, bSemi ? On : Off, S);
 	Bar(*Canvas, RX + (bSemi ? 1608.f : 1575.f) * S, 1053.f * S, 25.f * S, 1.5f * S, On, S);
 
-	// "R RECARGAR" bajo la mira cuando queda poco en el cargador.
+	// "R RECARGAR" (o la tecla que tenga) bajo la mira cuando queda poco en el cargador.
 	if (bLow && Reserve > 0 && !Weapon->IsReloading() && !Character->IsSwitchingWeapon())
 	{
 		const float CX = Canvas->ClipX * 0.5f, CY = Canvas->ClipY * 0.5f + 94.5f * S;
-		Tile(*Canvas, MW19UI::KeyCap(), CX - 99.f * S, CY - 11.f * S, 23.f * S, 22.f * S, FLinearColor::White);
-		DrawUIText(TEXT("R"), CX - 87.5f * S, CY, 11.5f, Col(18, 18, 20), S, TEXT("Medium"), 0.5f, 0.f);
+		DrawKey(EMW19Key::Reload, CX - 76.f * S - MeasureKey(EMW19Key::Reload, 22.f, S), CY, 22.f, S);
 		DrawUIText(TEXT("RECARGAR"), CX - 68.f * S, CY, 13.f, Col(238, 238, 236), S, TEXT("Default"), 0.f, 0.5f);
 	}
 }

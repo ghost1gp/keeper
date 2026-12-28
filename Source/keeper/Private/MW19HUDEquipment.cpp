@@ -2,6 +2,7 @@
 // Letal y táctica abajo a la derecha, aviso de granada viva alrededor de la mira y círculo de la mecha mientras se cocina.
 // Medidas del video 2026-12-26 22-41-39 (1080p, 145-148 s). Ver Docs/HUD.md.
 #include "MW19HUD.h"
+#include "MW19Keys.h"
 #include "MW19UIPaint.h"
 #include "MW19Character.h"
 #include "MW19Equipment.h"
@@ -37,8 +38,8 @@ void AMW19HUD::DrawEquipment(float UIScale) const
 	const float S = UIScale, RX = Canvas->ClipX - 1920.f * S;
 	// Las teclas solo al aparecer: MW19 no las muestra y MWII sí (y hay que aprenderlas).
 	const float Keys = 1.f - FMath::SmoothStep(5.5f, 6.5f, C->GetGameTimeSinceCreation());
-	struct FSlot { EMW19EquipmentSlot Slot; float Icon, Count; const TCHAR* Key; };
-	for (const FSlot& E : { FSlot{ EMW19EquipmentSlot::Tactical, 1776.3f, 1797.5f, TEXT("Q") }, FSlot{ EMW19EquipmentSlot::Lethal, 1849.f, 1870.f, TEXT("G") } })
+	struct FSlot { EMW19EquipmentSlot Slot; float Icon, Count; EMW19Key Key; };
+	for (const FSlot& E : { FSlot{ EMW19EquipmentSlot::Tactical, 1776.3f, 1797.5f, EMW19Key::Tactical }, FSlot{ EMW19EquipmentSlot::Lethal, 1849.f, 1870.f, EMW19Key::Lethal } })
 	{
 		const UMW19EquipmentDataAsset* D = C->GetEquipment(E.Slot);
 		UTexture2D* Icon = D ? D->Icon.Get() : nullptr;
@@ -55,11 +56,7 @@ void AMW19HUD::DrawEquipment(float UIScale) const
 		MW19UI::Tile(*Canvas, Icon, X + S, Y + S, Side, Side, FLinearColor(0.f, 0.f, 0.f, 0.4f));
 		MW19UI::Tile(*Canvas, Icon, X, Y, Side, Side, MW19UI::Col(226, 225, 223, 0.94f));
 		DrawUIText(FString::FromInt(N), RX + E.Count * S, 986.3f * S, 16.f, MW19UI::Col(236, 233, 228), S, TEXT("Light"), 0.f, 0.5f, 1.1f);
-		if (Keys > 0.01f)
-		{
-			MW19UI::Tile(*Canvas, MW19UI::KeyCap(), RX + (E.Icon - 12.f) * S, 1026.f * S, 24.f * S, 22.f * S, FLinearColor(1.f, 1.f, 1.f, Keys));
-			DrawUIText(E.Key, RX + E.Icon * S, 1037.f * S, 11.5f, MW19UI::Col(18, 18, 20, Keys), S, TEXT("Default"), 0.5f, 0.f, 1.1f);
-		}
+		if (Keys > 0.01f) DrawKey(E.Key, RX + E.Icon * S, 1037.f * S, 22.f, S, Keys, 0.5f);
 	}
 }
 

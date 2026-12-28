@@ -21,6 +21,8 @@ struct FMW19MatchHUD
 	static void DrawLoading(const AMW19HUD& HUD, UCanvas& Canvas, EMW19Mode Mode);
 	/** Tabla con Tab, encima de todo. */
 	void DrawBoard();
+	/** El cartel del modo, al comenzar: el aviso del armamento espera a que se vaya. */
+	static bool IsBannerUp(const AMW19GameState& Game);
 	/** Con la tabla abierta no van ni la mira ni los nombres: se verían a través. */
 	bool IsBoardOpen() const { return BoardAlpha > 0.5f; }
 

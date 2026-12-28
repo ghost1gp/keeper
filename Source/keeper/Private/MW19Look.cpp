@@ -15,6 +15,9 @@
 static TAutoConsoleVariable<int32> CVarLook(TEXT("cg_look"), 1,
 	TEXT("Gradación de imagen: 0 = sin (como estaba), 1 = MW19, 2 = MWII."), ECVF_Default);
 
+static TAutoConsoleVariable<int32> CVarMotionBlur(TEXT("cg_motionBlur"), 0, TEXT("1 = desenfoque de movimiento; 0 = no."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarFilmGrain(TEXT("cg_filmGrain"), 0.25f, TEXT("Grano de película: 0 a 1, como el deslizador de MW19 (0,25 = el de fábrica, el que se midió en los videos)."), ECVF_Default);
+
 namespace
 {
 	struct FLook
@@ -75,7 +78,14 @@ void UMW19LookSubsystem::Tick(float DeltaTime)
 {
 	Super::Tick(DeltaTime);
 	const int32 Look = FMath::Clamp(CVarLook.GetValueOnGameThread(), 0, 2);
-	if (bBegun && !bOff && Look != Applied) Apply(Look);
+	const float Grain = FMath::Clamp(CVarFilmGrain.GetValueOnGameThread(), 0.f, 1.f) / 0.25f;
+	const bool bBlur = CVarMotionBlur.GetValueOnGameThread() != 0;
+	if (bBegun && !bOff && (Look != Applied || Grain != GrainApplied || bBlur != bBlurApplied))
+	{
+		GrainApplied = Grain;
+		bBlurApplied = bBlur;
+		Apply(Look);
+	}
 	if (Volume && Look > 0 && !bOff && FMath::Abs(Pain - PainApplied) > 0.004f)
 	{
 		PainApplied = Pain;
@@ -130,7 +140,12 @@ void UMW19LookSubsystem::Apply(int32 Look)
 	SET(ColorOffsetShadows, FVector4(0, 0, 0, L.Lift));
 	SET(VignetteIntensity, L.Vignette);
 	SET(BloomIntensity, L.Bloom);
-	SET(FilmGrainIntensity, L.Grain);
+	SET(FilmGrainIntensity, L.Grain * GrainApplied);
+	if (bBlurApplied)
+	{
+		SET(MotionBlurAmount, 0.4f);
+		SET(MotionBlurMax, 4.f);
+	}
 #undef SET
 }
 
@@ -151,6 +166,23 @@ bool UMW19LookSubsystem::EnsureBlast()
 	BlastVolume->Priority = 100.f;
 	BlastVolume->Settings.AddBlendable(BlastMID, 1.f);
 	return true;
+}
+
+void UMW19LookSubsystem::SetMenuBlur(bool bOn)
+{
+	UWorld* W = GetWorld();
+	if (!MenuVolume && bOn && W)
+	{
+		FActorSpawnParameters P; P.ObjectFlags |= RF_Transient;
+		MenuVolume = W->SpawnActor<APostProcessVolume>(P);
+		if (!MenuVolume) return;
+		MenuVolume->bUnbound = true;
+		MenuVolume->Priority = 110.f;
+		// Dos pasadas, a lo ancho y a lo alto (Scripts/frontend/menu_blur.py).
+		for (const TCHAR* Path : { TEXT("/Game/_main/fx/M_PP_MenuBlurH.M_PP_MenuBlurH"), TEXT("/Game/_main/fx/M_PP_MenuBlurV.M_PP_MenuBlurV") })
+			if (UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, Path, nullptr, LOAD_NoWarn | LOAD_Quiet)) MenuVolume->Settings.AddBlendable(M, 1.f);
+	}
+	if (MenuVolume) MenuVolume->bEnabled = bOn;
 }
 
 void UMW19LookSubsystem::SetBlast(float White, float Ghost, float Blur, float Double, float Desat)

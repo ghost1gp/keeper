@@ -2,6 +2,7 @@
 // Sonidos del equipo arrojadizo (métodos de UMW19AudioComponent): piques por superficie, explosiones por capas y distancia, humo, y el
 // oído aturdido. Los reproduce el componente del jugador de esta máquina, que es el que oye. Ver Docs/EQUIPMENT.md.
 #include "MW19AudioComponent.h"
+#include "MW19Options.h"
 #include "keeper.h"
 #include "MW19BlastLimiter.h"
 #include "MW19Effects.h"
@@ -323,7 +324,7 @@ void UMW19AudioComponent::SetDeafness(float Amount, float Tone)
 			UAudioMixerBlueprintLibrary::RemoveSubmixEffect(this, Mix, DeafFilter);
 			bDeafFilterOn = false;
 		}
-		Mix->SetSubmixOutputVolume(this, FMath::Lerp(1.f, 0.4f, Amount));
+		Mix->SetSubmixOutputVolume(this, FMath::Lerp(1.f, 0.4f, Amount) * MW19Options::Gain(EMW19Opt::VolEffects));
 	}
 	if (Tone > 0.01f)
 	{
@@ -331,7 +332,7 @@ void UMW19AudioComponent::SetDeafness(float Amount, float Tone)
 		{
 			if (USoundBase* S = EquipmentSound(TEXT("weap_flashbang_tone"), 0)) DeafTone = UGameplayStatics::SpawnSound2D(World, S, 0.0001f, 1.f, 0.f, nullptr, false, false);
 		}
-		if (DeafTone) DeafTone->SetVolumeMultiplier(0.4f * Tone);
+		if (DeafTone) DeafTone->SetVolumeMultiplier((MW19Options::On(EMW19Opt::SoftTinnitus) ? 0.1f : 0.4f) * Tone);
 	}
 	else if (DeafTone) { DeafTone->FadeOut(0.15f, 0.f); DeafTone->bAutoDestroy = true; DeafTone = nullptr; }
 }

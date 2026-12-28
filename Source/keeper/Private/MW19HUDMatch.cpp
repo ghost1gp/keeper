@@ -4,6 +4,7 @@
 // la tabla, el final, la carga y el aviso de fuera de zona no salen en ningún video: están hechos con las texturas y los sonidos de MW19, y los
 // tiempos de sus scripts (gamelogic.gsc, outofbounds.gsc, deathicons.gsc). Ver Docs/MATCH.md.
 #include "MW19HUDMatch.h"
+#include "MW19Keys.h"
 #include "MW19MatchSetup.h"
 #include "MW19LoadingScreen.h"
 #include "MW19HUD.h"
@@ -455,7 +456,7 @@ void FMW19MatchHUD::Countdown() const
 {
 	using namespace MW19MatchUI;
 	const float Left = G->GetTimeLeft();
-	if (Left <= 0.f) return;
+	if (Left <= 0.f || BoardAlpha > 0.5f) return;		// la tabla de posiciones va en el mismo lugar
 	const int32 N = FMath::CeilToInt(Left);
 	const float Age = N - Left, Punch = 1.f - FMath::Clamp(Age / 0.15f, 0.f, 1.f), Y = 356.f;
 	Ribbon(*C, PX(640.f), 238.f * S, 640.f * S, 236.f * S, FLinearColor(0.f, 0.f, 0.f, 0.5f));
@@ -465,12 +466,14 @@ void FMW19MatchHUD::Countdown() const
 	if (G->IsTeamMode() && Me && Me->Team < 2) Text(G->TeamName(Me->Team), 960.f, 452.f, 11.5f, Mine(0.95f), 0.5f, TEXT("Medium"), 1.1f);
 }
 
+bool FMW19MatchHUD::IsBannerUp(const AMW19GameState& Game) { return Game.Phase == EMW19Phase::Playing && Game.GetPhaseTime() < MW19MatchUI::BannerLife; }
+
 void FMW19MatchHUD::Banner() const
 {
 	using namespace MW19MatchUI;
 	const float T = G->GetPhaseTime();
 	if (T > BannerLife) return;
-	const float A = FMath::Clamp(T / 0.12f, 0.f, 1.f) * (1.f - FMath::Clamp((T - BannerLife + 0.35f) / 0.35f, 0.f, 1.f)), Pop = 1.f + 0.35f * FMath::Square(1.f - FMath::Clamp(T / 0.18f, 0.f, 1.f));
+	const float A = (1.f - BoardAlpha) * FMath::Clamp(T / 0.12f, 0.f, 1.f) * (1.f - FMath::Clamp((T - BannerLife + 0.35f) / 0.35f, 0.f, 1.f)), Pop = 1.f + 0.35f * FMath::Square(1.f - FMath::Clamp(T / 0.18f, 0.f, 1.f));
 	Icon(*C, ModeBadge(G->Mode), CX, 244.f * S, 165.f * Pop * S, FLinearColor(1.f, 1.f, 1.f, A));
 	Tile(*C, Load(TEXT("/Game/_main/ui/match/hud_splash_gamemode_backing")), PX(683.f), 340.f * S, 554.f * S, 112.f * S, FLinearColor(1.f, 1.f, 1.f, 0.94f * A));
 	Text(G->GetModeName(), 960.f, 367.5f, G->IsTeamMode() ? 26.f : 24.f, Gold(A), 0.5f, TEXT("Medium"));
@@ -581,7 +584,7 @@ void FMW19MatchHUD::DrawBoard()
 {
 	using namespace MW19MatchUI;
 	const APlayerController* PC = H.GetOwningPlayerController();
-	const bool bWant = CVarShowBoard.GetValueOnGameThread() != 0 || (PC && (PC->IsInputKeyDown(EKeys::Tab) || PC->IsInputKeyDown(EKeys::Gamepad_Special_Left)));
+	const bool bWant = CVarShowBoard.GetValueOnGameThread() != 0 || (PC && !H.IsMenuOpen() && MW19Keys::IsDown(*PC, EMW19Key::Scoreboard));
 	BoardAlpha = FMath::FInterpConstantTo(BoardAlpha, bWant ? 1.f : 0.f, H.GetWorld()->GetDeltaSeconds(), 12.f);
 	if (BoardAlpha > 0.01f) Board(BoardAlpha, false);
 }

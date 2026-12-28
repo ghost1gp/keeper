@@ -225,8 +225,7 @@ for k, v in dict(fog_density=0.004, fog_height_falloff=0.02, fog_max_opacity=0.3
 for k in ('fog_inscattering_luminance', 'fog_inscattering_color'):
     try: fc.set_editor_property(k, LC(0, 0, 0, 1)); break
     except Exception: pass
-fr = eas.spawn_actor_from_class(unreal.MW19Frontend, V(0, 0, 0)); fr.set_editor_property('weapons', [unreal.load_asset('/Game/_main/DA_Weapon_' + w) for w in ('AR15', 'MP5', 'Kastov762')]); fr.set_editor_property('tags', ['MW19Look.Off']); UIS = '/Game/_main/audio/ui/iw8_'
-for k, v in dict(sound_select='general_select_v1', sound_equip='general_purchase_confirm_v1', sound_back='mainmenu_backoutsound_v1', sound_deny='mainmenu_deny_v1').items(): fr.set_editor_property(k, unreal.load_asset(UIS + v))
-fr.set_editor_property('sound_move', [unreal.load_asset(UIS + 'general_updownmovement%d_v1' % i) for i in range(1, 7)]); fr.set_editor_property('sound_tab', [unreal.load_asset(UIS + 'mpmenu_tabsmove%d_v1' % i) for i in range(1, 7)]); fr.set_actor_label('Frontend'); fr.set_folder_path('General')
+fr = eas.spawn_actor_from_class(unreal.MW19Frontend, V(0, 0, 0)); fr.set_editor_property('weapons', [unreal.load_asset('/Game/_main/DA_Weapon_' + w) for w in ('AR15', 'MP5', 'Kastov762')]); fr.set_editor_property('tags', ['MW19Look.Off'])
+fr.set_actor_label('Frontend'); fr.set_folder_path('General')
 ws = W.get_world_settings(); ws.set_editor_property('default_game_mode', unreal.load_class(None, '/Game/_main/BP_GameMode.BP_GameMode_C')); ws.set_editor_property('kill_z', -3000.0)
 L('guardado', unreal.EditorLoadingAndSavingUtils.save_map(W, LEVEL)); L('FIN')

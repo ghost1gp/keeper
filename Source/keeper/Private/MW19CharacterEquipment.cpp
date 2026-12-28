@@ -3,6 +3,7 @@
 // El que tira decide todo en su máquina y ve su granada al instante; el servidor valida y hace volar la que vale (MW19Grenade.cpp).
 // Ver Docs/EQUIPMENT.md.
 #include "MW19Character.h"
+#include "MW19Loadout.h"
 #include "keeper.h"
 #include "MW19AudioComponent.h"
 #include "MW19BurstFX.h"
@@ -88,6 +89,14 @@ void AMW19Character::Server_SetEquipment_Implementation(UMW19EquipmentDataAsset*
 	SetEquipment(Lethal, Tactical);
 }
 
+void AMW19Character::ApplyLoadout(const FMW19Loadout& L)
+{
+	if (!HasAuthority() || !L.IsSet()) return;
+	SetLoadout(L.Primary, L.PrimaryParts, L.Secondary, L.SecondaryParts, L.Melee);
+	SetEquipment(L.Lethal, L.Tactical);
+	if (!IsLocallyControlled()) Client_SetEquipCounts(LethalCount, TacticalCount);
+}
+
 void AMW19Character::RefillEquipment()
 {
 	if (HasAuthority()) SetEquipment(LethalItem, TacticalItem);
@@ -123,12 +132,8 @@ void AMW19Character::InitLocalEquipment()
 	AMW19BurstFX::Warmup(GetWorld());
 	if (UMW19LookSubsystem* Look = GetWorld()->GetSubsystem<UMW19LookSubsystem>()) Look->WarmBlast();
 	// Lo elegido en el menú (el mismo archivo que las armas).
-	FString Names[2];
-	GConfig->GetString(TEXT("MW19.Loadout"), TEXT("Letal"), Names[0], GGameUserSettingsIni);
-	GConfig->GetString(TEXT("MW19.Loadout"), TEXT("Tactica"), Names[1], GGameUserSettingsIni);
-	UMW19EquipmentDataAsset* L = FindEquipmentAsset(Names[0]);
-	UMW19EquipmentDataAsset* T = FindEquipmentAsset(Names[1]);
-	if (L || T) SetEquipment(L, T);
+	const FMW19Loadout L = FMW19Loadout::FromSettings();
+	SetEquipment(L.Lethal, L.Tactical);
 }
 
 // ---------------- Teclas ----------------
@@ -716,7 +721,11 @@ void AMW19Character::OnBurstNearby(EMW19EquipmentKind Kind, const FVector& Where
 	// El piso tiembla aunque haya una pared en el medio.
 	const bool bBlast = Kind == EMW19EquipmentKind::Frag || Kind == EMW19EquipmentKind::Semtex;
 	const float Reach = bBlast ? QuakeReachCm : QuakeReachCm * 0.5f, Near = 1.f - Dist / Reach;
-	if (Near > 0.f && Kind != EMW19EquipmentKind::Smoke && Kind != EMW19EquipmentKind::ThrowingKnife) FirstPersonCamera->AddQuake((bBlast ? QuakeScale : QuakeScale * 0.5f) * Near, bBlast ? QuakeTime : QuakeTime * 0.6f);
+	if (Near > 0.f && Kind != EMW19EquipmentKind::Smoke && Kind != EMW19EquipmentKind::ThrowingKnife)
+	{
+		FirstPersonCamera->AddQuake((bBlast ? QuakeScale : QuakeScale * 0.5f) * Near, bBlast ? QuakeTime : QuakeTime * 0.6f);
+		Rumble(Near, 0.5f * Near, bBlast ? 0.5f : 0.3f);
+	}
 }
 
 float AMW19Character::GetFlashView() const
@@ -766,12 +775,12 @@ void AMW19Character::ClearStun()
 	if (AudioComponent) AudioComponent->SetDeafness(0.f, 0.f);
 }
 
-FVector2D AMW19Character::ScaleStunLook(const FVector2D& Raw, const FVector2D& DegPerUnit)
+FVector2D AMW19Character::ScaleStunLook(const FVector2D& Degrees)
 {
 	const float Stun = GetStunView();
-	if (Stun <= 0.f) return Raw;
-	const FVector2D Want = Raw * FMath::Lerp(1.f, StunLookScale, Stun);
-	const float Deg = float((Want * DegPerUnit).Size());
+	if (Stun <= 0.f) return Degrees;
+	const FVector2D Want = Degrees * FMath::Lerp(1.f, StunLookScale, Stun);
+	const float Deg = float(Want.Size());
 	const float Keep = Deg > StunLookLeft ? StunLookLeft / FMath::Max(Deg, KINDA_SMALL_NUMBER) : 1.f;
 	StunLookLeft = FMath::Max(StunLookLeft - Deg * Keep, 0.f);
 	return Want * Keep;

@@ -1,10 +1,9 @@
 // MW19Character.h
-// Personaje base que junta Movement + Camera + Weapon component y expone los inputs (Enhanced Input).
+// Personaje base que junta Movement + Camera + Weapon component. Lo que hace la persona entra por las funciones Input_* (MW19CharacterInput.cpp).
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameFramework/Character.h"
-#include "InputActionValue.h"
 #include "WeaponStats.h"
 #include "MW19BodyAnimInstance.h"
 #include "MW19Ragdoll.h"
@@ -30,8 +29,6 @@ struct FMW19MantleRep
 };
 class UMW19CameraComponent;
 class UMW19WeaponComponent;
-class UInputMappingContext;
-class UInputAction;
 class USpringArmComponent;
 class USkeletalMeshComponent;
 class AMW19WeaponActor;
@@ -42,6 +39,8 @@ class UAnimSequence;
 
 class AMW19Character;
 class AMW19WeaponPickup;
+class APlayerController;
+enum class EMW19Key : uint8;
 
 // Un slot del inventario (primaria = 0, secundaria = 1): qué arma es y con cuánta munición quedó la última vez que se
 // guardó (al cambiar de arma o al soltarla). Serial cambia cada vez que entra un arma nueva al slot, para que los
@@ -390,6 +389,8 @@ public:
 	void SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts, UWeaponReceiverDataAsset* MeleeWeapon = nullptr);
 	/** Servidor, antes de BeginPlay: aparece con este equipo en vez del de fábrica (partidas). */
 	void SetSpawnLoadout(const FMW19Loadout& L) { SpawnLoadout = L; }
+	/** Servidor: cambia en el momento las armas y el equipo, con todo lleno. */
+	void ApplyLoadout(const FMW19Loadout& L);
 	/** Carga una vez por proceso todo lo que el juego usa de golpe (efectos, sonidos, animaciones). */
 	static void PreloadGameplayAssets();
 	// Prueba: el próximo arma que se saque usa raise_first (primer desenfunde), como al aparecer.
@@ -542,29 +543,6 @@ protected:
 	void Input_TacticalPressed();
 	void Input_TacticalReleased();
 
-	// Acciones de input creadas por código (no hace falta crear assets): F interactuar, rueda / Y cambiar de arma, 1 y 2.
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> InteractAction;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> SwitchWeaponAction;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> WeaponSlot1Action;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> WeaponSlot2Action;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> WeaponSlot3Action;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> WeaponSlot4Action;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> MeleeAction;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> LethalAction;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputAction> TacticalAction;
-	UPROPERTY(Transient)
-	TObjectPtr<UInputMappingContext> InventoryMappingContext;
-	void EnsureInventoryInput();
-
 	// Arma en las manos del cuerpo (la ven los demás jugadores). Solo si el cuerpo tiene malla con j_gun.
 	UPROPERTY(Transient)
 	TObjectPtr<AMW19WeaponActor> ThirdPersonWeapon;
@@ -643,60 +621,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "MW19|Weapon")
 	void RefreshWeaponStats();
 
-	// ---------------- ENHANCED INPUT ----------------
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputMappingContext> DefaultMappingContext;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> MoveAction;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> LookAction;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> SprintAction;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> SlideAction; // usa el mismo botón que crouch, en MW19 es un solo input contextual
-
-	// Tecla separada para Prone/tumbarse. En el MW19 real es "Z" por default en PC — hay que
-	// crear el Input Action y mapearlo a Z en el Input Mapping Context (no lo puedo crear yo,
-	// es un asset del editor).
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> ProneAction;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> JumpMantleAction; // salto normal o mantle automático si hay obstáculo
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> AimAction;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> FireAction;
-
-	// Asignar IA_Reload e IA_Inspect en BP_MW19Character (ya están mapeados en IMC_Default).
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> ReloadAction;
-
-	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> InspectAction;
-
-	// Selector de fuego (automático / tiro a tiro). Si está vacío se carga /Game/_main/inputs/IA_FireMode.
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Input")
-	TObjectPtr<UInputAction> FireModeAction;
-
-	// Sensibilidad general del mouse (multiplicador sobre el input crudo)
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Input")
-	float LookSensitivity = 1.0f;
-
-	// Suavizado de la cámara. 0 = sin suavizado (input crudo, más responsivo/competitivo).
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Input")
-	float LookSmoothingSpeed = 20.0f;
-
 	// ---------------- WEAPON SWAY (giro de cámara) ----------------
 	// El "balanceo" del arma al girar la cámara — el arma se atrasa un poco (inercia) y
-	// después vuelve sola a su lugar. Grados de rotación del arma por cada unidad de input
-	// crudo de mouse (X=yaw/horizontal, Y=pitch/vertical).
+	// después vuelve sola a su lugar. Grados de rotación del arma por cada SwayLookUnit grados
+	// de giro en un cuadro de 1/60 s (X=yaw/horizontal, Y=pitch/vertical).
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|Sway")
 	float SwayYawStrength = 1.5f;
 
@@ -747,12 +675,14 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void PawnClientRestart() override;
 	virtual void Tick(float DeltaTime) override;
-	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
-	void Input_Move(const FInputActionValue& Value);
+	// Lo que puede hacer una persona, un bot, una grabación o una prueba. X = derecha, Y = adelante.
+	void Input_Move(const FVector2D& Value);
 	void Input_MoveReleased();
-	void Input_Look(const FInputActionValue& Value);
+	/** Grados de giro de la vista: X = derecha, Y = arriba. */
+	void Input_Look(const FVector2D& Degrees);
 	void Input_SprintPressed();
+	void Input_SprintReleased();
 	void Input_SlideOrCrouch();
 	void Input_JumpOrMantle();
 	void Input_Prone();
@@ -920,7 +850,7 @@ private:
 	// Contra-sway de giro desde la culata (cadera): X = yaw, Y = cabeceo (grados, + = boca arriba).
 	FVector2D TurnStockSway = FVector2D::ZeroVector;
 	FVector2D TurnStockSwayVel = FVector2D::ZeroVector;
-	// Grados de giro del mouse pedidos desde el último Tick (para el contra-sway, fijo a los FPS).
+	// Grados de giro pedidos desde el último Tick (X = derecha, Y = arriba), sin el recoil: los suma Input_Look y los consume UpdateWeaponSway.
 	FVector2D LookDegThisFrame = FVector2D::ZeroVector;
 	float LastDamageDistanceCm = -1.f;
 	// Juego de la parte delantera (yaw, pitch en grados).
@@ -956,16 +886,43 @@ private:
 	FVector2D FireLogKick = FVector2D::ZeroVector;
 	void LogFireFrame(float DeltaTime);
 
-	FVector2D SmoothedLookInput = FVector2D::ZeroVector;
-
-	// Sway: el input crudo del frame actual (lo guarda Input_Look, lo consume y resetea
-	// UpdateWeaponSway en el Tick de este mismo frame — si no se refresca antes del próximo
-	// Tick, queda en cero, lo que hace que el sway vuelva solo a su lugar).
-	FVector2D LastRawLookInput = FVector2D::ZeroVector;
 	FVector2D CurrentSwayOffset = FVector2D::ZeroVector;
 	float CurrentSwayRoll = 0.f;
 
 	void UpdateWeaponSway(float DeltaTime);
+
+public:
+	// ---------------- Teclado, ratón y mando (MW19CharacterInput.cpp) ----------------
+	/** Lo llama AMW19PlayerController una vez por cuadro, justo antes de girar la vista: mira qué está apretado y llama a las Input_*. */
+	void TickInput(float DeltaTime);
+	/** Vibración del mando, de 0 a 1: motor grande (grave) y chico (agudo). Solo si se está usando el mando. */
+	void Rumble(float Big, float Small, float Seconds) const;
+
+private:
+	/** Agacharse en el mando es un solo botón: tocarlo o mantenerlo. Qué está esperando mientras sigue apretado. */
+	enum class EMW19StanceButton : uint8 { None, Sprinting, Crouched, Standing };
+	struct FMW19HeldInput
+	{
+		uint32 Keys = 0, Pad = 0;				// acciones apretadas (un bit por EMW19Key) y cuáles de ellas con el mando
+		bool bMoving = false;
+		bool bAimLatched = false;				// apuntando con la opción "alternar": nadie va a soltar la tecla
+		bool bStandUp = false;					// se soltó agacharse (opción "mantener"): se para apenas pueda
+		EMW19StanceButton Stance = EMW19StanceButton::None;
+		float StanceTime = 0.f, UseTime = -1.f, SprintWait = 0.f;
+		FVector2D Mouse = FVector2D::ZeroVector;		// grados que el filtro todavía no entregó
+		FVector2D PadRate = FVector2D::ZeroVector;		// °/s
+		TWeakObjectPtr<const AActor> AssistTarget;
+		FRotator AssistDir = FRotator::ZeroRotator;
+	};
+	FMW19HeldInput Held;
+	void ReleaseInput();
+	void PressKey(EMW19Key Key, bool bDown);
+	void TickMoveInput(const APlayerController& PC, const FVector2D& Stick, float DeltaTime);
+	void TickHeldKeys(float DeltaTime);
+	FVector2D MouseLook(const APlayerController& PC, float DeltaTime);
+	FVector2D PadLook(const FVector2D& Stick, const FVector2D& MoveStick, float DeltaTime);
+	/** Devuelve cuánto se frena el giro (1 = nada) y en OutTurn los grados que acompañan al enemigo. */
+	float AssistAim(bool bSticks, FVector2D& OutTurn);
 
 public:
 	// ---------------- Grabación y repetición de input (MW19InputRecorder.cpp) ----------------
@@ -977,7 +934,7 @@ public:
 	{
 		Move, Look, SprintPressed, SlideOrCrouch, Prone, JumpOrMantle, AimStart, AimStop, FireStarted, Fire, FireReleased,
 		Reload, Inspect, ToggleFireMode, InteractStarted, InteractReleased, SwitchWeapon, Slot1, Slot2,
-		Melee, Slot3, Slot4, LethalPressed, LethalReleased, TacticalPressed, TacticalReleased, Num // los nuevos van al final: el archivo guarda el nombre, pero las pruebas comparan el orden
+		Melee, Slot3, Slot4, LethalPressed, LethalReleased, TacticalPressed, TacticalReleased, SprintReleased, Num // los nuevos van al final: el archivo guarda el nombre, pero las pruebas comparan el orden
 	};
 	void StartInputRecording(const FString& Name);
 	void StopInputRecording();
@@ -1665,7 +1622,7 @@ private:
 	void TickStun(float DeltaTime);
 	void ClearStun();
 	/** Giro pedido con el mouse o el palanca, frenado mientras está aturdido (grados). */
-	FVector2D ScaleStunLook(const FVector2D& Raw, const FVector2D& DegPerUnit);
+	FVector2D ScaleStunLook(const FVector2D& Degrees);
 	float StunLookLeft = 0.f;
 };
 

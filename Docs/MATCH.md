@@ -76,6 +76,9 @@ Antes de ajustarlos, los regulares hacían 0,41-0,47 bajas por segundo con 24-26
 Medido en `2026-12-26 21-04-33.mp4`: marcador abajo a la izquierda, lista de bajas, «N.ª BAJA», franja y tarjeta del que cae, puntaje 0,2 s después del hitmarker, rombos rojos en la brújula.
 **Sin captura de referencia** (hechos con las texturas, los sonidos y los tiempos de los scripts): tabla (Tab), cuenta regresiva, final, pantalla de carga y aviso de fuera de zona.
 
+## Pausa en partida
+Esc o F3: armamentos (la clase nueva entra en la próxima aparición), cambio de equipo y opciones. La partida no se detiene. Detalles en `OPTIONS.md`.
+
 ## Pantalla de carga
 La primera parte la dibuja Slate en su hilo (MoviePlayer), porque el juego está detenido; la segunda, el HUD. Las dos usan `MW19Loading::Paint` y el mismo reloj.
 Los mapas con World Partition se cargan enteros ahí (`cg_loadWholeMap`): si no, faltaban zonas al empezar y un cliente quedaba congelado 8 s.

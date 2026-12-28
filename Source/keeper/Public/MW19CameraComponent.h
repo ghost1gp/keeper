@@ -119,6 +119,9 @@ public:
 	UFUNCTION(BlueprintPure, Category = "MW19|ADS")
 	float GetADSAlpha() const { return ADSAlpha; }
 
+	// FOV horizontal del mundo (a 16:9) con la mira del arma equipada puesta. El de cadera es GetCgFovEffective().
+	float GetADSWorldFov() const;
+
 	// ---------------- HEAD BOB ----------------
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "MW19|HeadBob")
 	bool bEnableHeadBob = true;

@@ -22,9 +22,6 @@
 #include "WeaponAnimSet.h"
 #include "GameFramework/SpringArmComponent.h"
 #include "Components/SkeletalMeshComponent.h"
-#include "EnhancedInputComponent.h"
-#include "EnhancedInputSubsystems.h"
-#include "InputMappingContext.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
@@ -36,7 +33,6 @@
 #include "Sound/SoundBase.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "DrawDebugHelpers.h"
-#include "GameFramework/InputSettings.h"
 #include "RenderCore.h"
 #include "HAL/IConsoleManager.h"
 #include "MW19HUD.h"
@@ -49,7 +45,6 @@
 #include "Engine/DirectionalLight.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Net/UnrealNetwork.h"
-#include "InputAction.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "UObject/UObjectIterator.h"
@@ -277,8 +272,6 @@ static FAutoConsoleCommandWithWorldAndArgs GTestFlinchCommand(
 			if (It->IsLocalHuman()) It->ApplyFlinch(Damage);
 		}
 	}));
-
-static void AddInventoryMappingContext(APawn* Pawn, UInputMappingContext* Context);
 
 // Registro por cuadro del disparo en el log (Saved/Logs/keeper.log), activo por defecto para analizar pruebas en el editor.
 // Los tres valores del kick (resorte, variación de ritmo, duración mínima) son del arma: FWeaponFeelStats::AimKickSpring /
@@ -579,17 +572,6 @@ void AMW19Character::BeginPlay()
 		if (SpawnLoadout.Tactical) TacticalItem = SpawnLoadout.Tactical;
 		SetEquipment(LethalItem ? LethalItem.Get() : DefaultLethal.LoadSynchronous(), TacticalItem ? TacticalItem.Get() : DefaultTactical.LoadSynchronous());
 	}
-	EnsureInventoryInput();
-	AddInventoryMappingContext(this, InventoryMappingContext);
-
-	// Consola de desarrollo estilo CoD en la tecla "¿" (teclado latinoamericano; en el de España
-	// esa misma tecla es "¡"). Windows nombra esas teclas por su carácter, así que agregamos los dos.
-	// La tecla por defecto (Tilde / º) sigue funcionando. No existe en builds Shipping.
-	if (UInputSettings* InputSettings = GetMutableDefault<UInputSettings>())
-	{
-		InputSettings->ConsoleKeys.AddUnique(FKey(TEXT("\u00BF"))); // ¿
-		InputSettings->ConsoleKeys.AddUnique(FKey(TEXT("\u00A1"))); // ¡
-	}
 
 	// HUD provisorio (retícula + munición). Solo si el GameMode no define un HUD propio, para no
 	// pisar uno que se arme más adelante.
@@ -619,24 +601,6 @@ void AMW19Character::BeginPlay()
 	}
 
 	ApplyViewmodelDepthScale();
-
-	if (APlayerController* PC = Cast<APlayerController>(GetController()))
-	{
-		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
-		{
-			if (DefaultMappingContext)
-			{
-				// Selector de fuego en la B (como en MW) si el contexto todavía no lo tiene.
-				if (FireModeAction)
-				{
-					bool bMapped = false;
-					for (const FEnhancedActionKeyMapping& M : DefaultMappingContext->GetMappings()) { bMapped |= (M.Action == FireModeAction); }
-					if (!bMapped) DefaultMappingContext->MapKey(FireModeAction, EKeys::B);
-				}
-				Subsystem->AddMappingContext(DefaultMappingContext, 0);
-			}
-		}
-	}
 
 	if (FirstPersonArmsMesh)
 	{
@@ -680,7 +644,7 @@ void AMW19Character::PawnClientRestart()
 void AMW19Character::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ShutdownInputRecorder();
-	if (GetWorld() && GetWorld()->bIsTearingDown) CarryAutoTest();		// el motor destruye primero el cuerpo del jugador: no llega como LevelTransition
+	CarryAutoTest();		// cambio de mapa o de equipo: lo que falta de la prueba sigue en el cuerpo que venga
 	PostArmsAnimTick.UnRegisterTickFunction();
 	PostArmsAnimTick.Target = nullptr;
 	FMW19Characters::All.RemoveAll([this](const TWeakObjectPtr<AMW19Character>& C) { return !C.IsValid() || C.Get() == this; });
@@ -1613,22 +1577,21 @@ void AMW19Character::UpdateWeaponSway(float DeltaTime)
 {
 	if (!FirstPersonArmsMesh)
 	{
-		LastRawLookInput = FVector2D::ZeroVector; // se acumula en Input_Look: sin brazos no se consume
-		LookDegThisFrame = FVector2D::ZeroVector;
+		LookDegThisFrame = FVector2D::ZeroVector; // se acumula en Input_Look: sin brazos no se consume
 		return;
 	}
 
 	const float ADSAlpha = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
 
-	// Target proporcional al input crudo de ESTE frame — invertido (el arma "se queda atrás"
-	// al girar, en vez de seguir 1:1 a la cámara). Si no hubo input nuevo desde el último
-	// Tick, LastRawLookInput ya está en cero (lo resetea el propio Tick anterior), así que el
-	// target naturalmente es (0,0) y el InterpTo de abajo hace que vuelva sola a su lugar.
+	// Target proporcional al giro de ESTE frame — invertido (el arma "se queda atrás"
+	// al girar, en vez de seguir 1:1 a la cámara). Si no hubo giro desde el último Tick,
+	// LookDegThisFrame está en cero y el resorte de abajo hace que vuelva sola a su lugar.
 	// En ADS el sway de giro baja a bg_weaponmotion_cinematicmotion_viewmodel_spring_ads_weight (0.1 en MW).
 	const float SpringWeight = FMath::Lerp(1.f, MW19WeaponMotion::GetSpringADSWeight(), ADSAlpha);
-	// El input crudo es el delta del mouse de ESTE cuadro: a más FPS, más chico (a 144 FPS el sway era 2,4 veces menor que a
-	// 60). Se lleva a su equivalente a 60 FPS, así las fuerzas del BP valen lo mismo a cualquier tasa de cuadros.
-	const FVector2D RawLook60 = LastRawLookInput * ((1.f / 60.f) / FMath::Max(DeltaTime, 1e-3f));
+	// El giro de un cuadro es más chico a más FPS (a 144 el sway era 2,4 veces menor que a 60). Se lleva a su equivalente a 60 FPS, así las
+	// fuerzas del BP valen lo mismo a cualquier tasa de cuadros. SwayLookUnit: los grados que valían 1 cuando se ajustaron esas fuerzas.
+	constexpr float SwayLookUnit = 1.68f;
+	const FVector2D RawLook60 = FVector2D(LookDegThisFrame.X, -LookDegThisFrame.Y) / SwayLookUnit * ((1.f / 60.f) / FMath::Max(DeltaTime, 1e-3f));
 	const FVector2D TargetSway = FVector2D(
 		FMath::Clamp(-RawLook60.X * SwayYawStrength, -MaxSwayAngle, MaxSwayAngle),
 		FMath::Clamp(-RawLook60.Y * SwayPitchStrength, -MaxSwayAngle, MaxSwayAngle)) * SpringWeight * (1.f - 0.5f * InspectProcWeight); // inspect: sway de giro a la mitad
@@ -1682,10 +1645,6 @@ void AMW19Character::UpdateWeaponSway(float DeltaTime)
 		}
 	}
 	LookDegThisFrame = FVector2D::ZeroVector;
-
-	// Consumido — si Input_Look no vuelve a llamarse antes del próximo Tick (mouse quieto),
-	// el target del próximo frame ya va a ser cero.
-	LastRawLookInput = FVector2D::ZeroVector;
 
 	// ---- Yaw/Pitch: pivote externo (blendea hacia la boca del cañón en ADS) ----
 	// cg_swayScale: escala la salida (el resorte sigue con su estado; así cambiar el valor en juego no da saltos de velocidad).
@@ -1817,6 +1776,7 @@ void AMW19Character::Landed(const FHitResult& Hit)
 
 	Super::Landed(Hit);
 	ApplyFallDamage(FallSpeed);
+	if (FallSpeed > 350.f) Rumble(FMath::GetMappedRangeValueClamped(FVector2f(350.f, 1000.f), FVector2f(0.2f, 0.8f), FallSpeed), 0.f, 0.12f);
 
 	if (UMW19MovementComponent* Move = GetMW19Movement())
 	{
@@ -1905,75 +1865,10 @@ void AMW19Character::RefreshWeaponStats()
 	}
 }
 
-void AMW19Character::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
+void AMW19Character::Input_Move(const FVector2D& Value)
 {
-	Super::SetupPlayerInputComponent(PlayerInputComponent);
-
-	if (UEnhancedInputComponent* EIC = Cast<UEnhancedInputComponent>(PlayerInputComponent))
-	{
-		if (MoveAction)
-		{
-			EIC->BindAction(MoveAction, ETriggerEvent::Triggered, this, &AMW19Character::Input_Move);
-			// Al soltar todo no hay más Triggered: sin esto el "adelante" quedaba en 1 y el sprint seguía estando quieto.
-			EIC->BindAction(MoveAction, ETriggerEvent::Completed, this, &AMW19Character::Input_MoveReleased);
-			EIC->BindAction(MoveAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_MoveReleased);
-		}
-		if (LookAction) EIC->BindAction(LookAction, ETriggerEvent::Triggered, this, &AMW19Character::Input_Look);
-
-		if (SprintAction)
-		{
-			EIC->BindAction(SprintAction, ETriggerEvent::Started, this, &AMW19Character::Input_SprintPressed);
-		}
-
-		if (SlideAction) EIC->BindAction(SlideAction, ETriggerEvent::Started, this, &AMW19Character::Input_SlideOrCrouch);
-		if (ProneAction) EIC->BindAction(ProneAction, ETriggerEvent::Started, this, &AMW19Character::Input_Prone);
-		if (JumpMantleAction) EIC->BindAction(JumpMantleAction, ETriggerEvent::Started, this, &AMW19Character::Input_JumpOrMantle);
-
-		if (AimAction)
-		{
-			EIC->BindAction(AimAction, ETriggerEvent::Started, this, &AMW19Character::Input_AimStart);
-			EIC->BindAction(AimAction, ETriggerEvent::Completed, this, &AMW19Character::Input_AimStop);
-			EIC->BindAction(AimAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_AimStop);
-		}
-
-		if (FireAction)
-		{
-			EIC->BindAction(FireAction, ETriggerEvent::Started, this, &AMW19Character::Input_FireStarted);
-			EIC->BindAction(FireAction, ETriggerEvent::Triggered, this, &AMW19Character::Input_Fire);
-			EIC->BindAction(FireAction, ETriggerEvent::Completed, this, &AMW19Character::Input_FireReleased);
-			EIC->BindAction(FireAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_FireReleased);
-		}
-
-		if (ReloadAction) EIC->BindAction(ReloadAction, ETriggerEvent::Started, this, &AMW19Character::Input_Reload);
-		if (InspectAction) EIC->BindAction(InspectAction, ETriggerEvent::Started, this, &AMW19Character::Input_Inspect);
-		if (!FireModeAction) FireModeAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/_main/inputs/IA_FireMode.IA_FireMode"), nullptr, LOAD_NoWarn | LOAD_Quiet);
-		if (FireModeAction) EIC->BindAction(FireModeAction, ETriggerEvent::Started, this, &AMW19Character::Input_ToggleFireMode);
-
-		// Inventario: F mantener = recoger arma del piso; rueda / Y = cambiar de arma; 1 y 2 = primaria / secundaria.
-		EnsureInventoryInput();
-		AddInventoryMappingContext(this, InventoryMappingContext);
-		EIC->BindAction(InteractAction, ETriggerEvent::Started, this, &AMW19Character::Input_InteractStarted);
-		EIC->BindAction(InteractAction, ETriggerEvent::Completed, this, &AMW19Character::Input_InteractReleased);
-		EIC->BindAction(InteractAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_InteractReleased);
-		EIC->BindAction(SwitchWeaponAction, ETriggerEvent::Started, this, &AMW19Character::Input_SwitchWeapon);
-		EIC->BindAction(WeaponSlot1Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot1);
-		EIC->BindAction(WeaponSlot2Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot2);
-		EIC->BindAction(WeaponSlot3Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot3);
-		EIC->BindAction(WeaponSlot4Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot4);
-		EIC->BindAction(MeleeAction, ETriggerEvent::Started, this, &AMW19Character::Input_Melee);
-		EIC->BindAction(LethalAction, ETriggerEvent::Started, this, &AMW19Character::Input_LethalPressed);
-		EIC->BindAction(LethalAction, ETriggerEvent::Completed, this, &AMW19Character::Input_LethalReleased);
-		EIC->BindAction(LethalAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_LethalReleased);
-		EIC->BindAction(TacticalAction, ETriggerEvent::Started, this, &AMW19Character::Input_TacticalPressed);
-		EIC->BindAction(TacticalAction, ETriggerEvent::Completed, this, &AMW19Character::Input_TacticalReleased);
-		EIC->BindAction(TacticalAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_TacticalReleased);
-	}
-}
-
-void AMW19Character::Input_Move(const FInputActionValue& Value)
-{
-	MW19_REC(Move, Value.Get<FVector2D>())
-	const FVector2D MoveInput = IsMatchFrozen() ? FVector2D::ZeroVector : Value.Get<FVector2D>();
+	MW19_REC(Move, Value)
+	const FVector2D MoveInput = IsMatchFrozen() ? FVector2D::ZeroVector : Value;
 
 	if (!Controller) return;
 
@@ -1994,49 +1889,29 @@ void AMW19Character::Input_Move(const FInputActionValue& Value)
 
 void AMW19Character::Input_MoveReleased()
 {
-	Input_Move(FInputActionValue(FVector2D::ZeroVector)); // pasa por Input_Move para que también quede grabado
+	Input_Move(FVector2D::ZeroVector); // pasa por Input_Move para que también quede grabado
 }
 
-void AMW19Character::Input_Look(const FInputActionValue& Value)
+void AMW19Character::Input_Look(const FVector2D& Degrees)
 {
-	MW19_REC(Look, Value.Get<FVector2D>())
+	MW19_REC(Look, Degrees)
 	if (IsMatchOver()) return;
-	FVector2D RawLookInput = Value.Get<FVector2D>();
-	float YawScale = 1.f, PitchScale = 1.f;
-	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
-	{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-		if (GetDefault<UInputSettings>()->bEnableLegacyInputScales)
-		{
-			YawScale = PC->InputYawScale_DEPRECATED;
-			PitchScale = PC->InputPitchScale_DEPRECATED;
-		}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-	}
-	RawLookInput = ScaleStunLook(RawLookInput, FVector2D(YawScale, PitchScale) * LookSensitivity); // aturdido gira más lento
+	const FVector2D Deg = ScaleStunLook(Degrees); // aturdido gira más lento
+	// Lo que se pidió girar, sin el recoil de la Control Rotation: el arma se atrasa por esto. Se acumula y lo consume cada uno en el Tick.
+	TurnGapLookDeg += Deg;
+	LookDegThisFrame += Deg;
+	AddControllerYawInput(Deg.X);
+	AddControllerPitchInput(Deg.Y);
+}
 
-	// Para el sway del arma, guardamos SIEMPRE el input crudo de este frame (sin importar si
-	// hay suavizado de cámara activo o no) — es intencional que el sway reaccione al
-	// movimiento real del mouse, no a la versión ya suavizada de la cámara.
-	// Se acumula (puede llegar más de un evento por cuadro) y lo consume UpdateWeaponSway.
-	LastRawLookInput += RawLookInput;
-
-	// Grados de giro pedidos (para el desfase de miras al girar en ADS): solo el mouse, sin el recoil de la Control Rotation.
-	TurnGapLookDeg += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
-	LookDegThisFrame += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
-
-	if (LookSmoothingSpeed <= 0.f)
-	{
-		AddControllerYawInput(RawLookInput.X * LookSensitivity);
-		AddControllerPitchInput(RawLookInput.Y * LookSensitivity);
-		return;
-	}
-
-	const float DeltaTime = GetWorld() ? GetWorld()->GetDeltaSeconds() : 0.016f;
-	SmoothedLookInput = FMath::Vector2DInterpTo(SmoothedLookInput, RawLookInput, DeltaTime, LookSmoothingSpeed);
-
-	AddControllerYawInput(SmoothedLookInput.X * LookSensitivity);
-	AddControllerPitchInput(SmoothedLookInput.Y * LookSensitivity);
+void AMW19Character::Input_SprintReleased()
+{
+	MW19_REC(SprintReleased, FVector2D::ZeroVector)
+	UMW19MovementComponent* Move = GetMW19Movement();
+	if (!Move) return;
+	const bool bWasSprinting = Move->GetMovementState() == EMW19MovementState::Sprinting;
+	Move->StopSprint();
+	if (bWasSprinting && WeaponComponent) WeaponComponent->NotifySprintEnded();
 }
 
 void AMW19Character::Input_SprintPressed()
@@ -2113,6 +1988,7 @@ void AMW19Character::Input_SlideOrCrouch()
 	}
 	else
 	{
+		Move->StopSprint(); // el pedido de correr puede estar esperando (apuntando, por ejemplo): agacharse lo borra
 		Crouch();
 	}
 }
@@ -2654,6 +2530,7 @@ void AMW19Character::Input_Fire()
 		}
 		AddGunKickImpulse(); // dentro del bloque: sus impulsos también pasan por el ataque
 	}
+	Rumble(0.35f, 0.55f, 0.07f);
 	FireLogTime = 0.f;
 	++FireLogShots;
 	if (CVarFireLog.GetValueOnGameThread() != 0)
@@ -4820,11 +4697,11 @@ void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentA
 		return;
 	}
 
-	FMW19WeaponSlot& Held = WeaponSlots[ActiveWeaponSlot];
-	if (Held.HasWeapon())
+	FMW19WeaponSlot& InHand = WeaponSlots[ActiveWeaponSlot];
+	if (InHand.HasWeapon())
 	{
-		Held.AmmoInMagazine = CurrentAmmoInMagazine;
-		Held.ReserveAmmo = CurrentReserveAmmo;
+		InHand.AmmoInMagazine = CurrentAmmoInMagazine;
+		InHand.ReserveAmmo = CurrentReserveAmmo;
 	}
 	if (bReplacingHeld)
 	{
@@ -4903,16 +4780,16 @@ AMW19WeaponPickup* AMW19Character::DropWeaponOnDeath(const FVector& ShotDir)
 {
 	const int32 Slot = GetGunSlot(); // con el cuchillo o los puños en la mano, la de fuego que llevaba
 	if (!HasAuthority() || !WeaponSlots.IsValidIndex(Slot)) return nullptr;
-	FMW19WeaponSlot& Held = WeaponSlots[Slot];
-	if (!Held.HasWeapon()) return nullptr;
+	FMW19WeaponSlot& Lost = WeaponSlots[Slot];
+	if (!Lost.HasWeapon()) return nullptr;
 	// Munición: la del componente si esta máquina la lleva (bot / jugador del servidor); si no, la última replicada del slot.
-	int32 Mag = Held.AmmoInMagazine, Reserve = Held.ReserveAmmo;
+	int32 Mag = Lost.AmmoInMagazine, Reserve = Lost.ReserveAmmo;
 	if (WeaponComponent && OwnsAmmoState() && Slot == ActiveWeaponSlot)
 	{
 		Mag = WeaponComponent->GetAmmoInMagazine();
 		Reserve = WeaponComponent->GetReserveAmmo();
 	}
-	AMW19WeaponPickup* P = SpawnDroppedWeaponWithParts(Held.Weapon, Held.Parts, Mag, Reserve); // -1 = lleno / reserva inicial (como en el slot)
+	AMW19WeaponPickup* P = SpawnDroppedWeaponWithParts(Lost.Weapon, Lost.Parts, Mag, Reserve); // -1 = lleno / reserva inicial (como en el slot)
 	if (P)
 	{
 		// Sale de donde estaba el arma en las manos (si hay arma TP), con la inercia del cuerpo y un empujón en la dirección del tiro.
@@ -4927,67 +4804,11 @@ AMW19WeaponPickup* AMW19Character::DropWeaponOnDeath(const FVector& ShotDir)
 		{
 			P->CollisionBox->SetPhysicsLinearVelocity(GetVelocity() + ShotDir.GetSafeNormal() * 120.f + FVector(0.f, 0.f, 60.f));
 		}
-		UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s suelta %s (balas %d + %d) en %s"), *GetName(), *Held.Weapon->WeaponName.ToString(), Mag, Reserve, *P->GetActorLocation().ToCompactString());
+		UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s suelta %s (balas %d + %d) en %s"), *GetName(), *Lost.Weapon->WeaponName.ToString(), Mag, Reserve, *P->GetActorLocation().ToCompactString());
 	}
 	// El slot queda vacío (el cuerpo ya no la tiene; nadie la puede duplicar).
-	Held = FMW19WeaponSlot();
+	Lost = FMW19WeaponSlot();
 	return P;
-}
-
-// ---------------- Input (creado por código) ----------------
-
-void AMW19Character::EnsureInventoryInput()
-{
-	if (InventoryMappingContext)
-	{
-		return;
-	}
-	auto MakeAction = [this](const TCHAR* Name)
-	{
-		UInputAction* A = NewObject<UInputAction>(this, Name);
-		A->ValueType = EInputActionValueType::Boolean;
-		return A;
-	};
-	InteractAction = MakeAction(TEXT("IA_Interact_Runtime"));
-	SwitchWeaponAction = MakeAction(TEXT("IA_SwitchWeapon_Runtime"));
-	WeaponSlot1Action = MakeAction(TEXT("IA_WeaponSlot1_Runtime"));
-	WeaponSlot2Action = MakeAction(TEXT("IA_WeaponSlot2_Runtime"));
-	WeaponSlot3Action = MakeAction(TEXT("IA_WeaponSlot3_Runtime"));
-	WeaponSlot4Action = MakeAction(TEXT("IA_WeaponSlot4_Runtime"));
-	MeleeAction = MakeAction(TEXT("IA_Melee_Runtime"));
-	LethalAction = MakeAction(TEXT("IA_Lethal_Runtime"));
-	TacticalAction = MakeAction(TEXT("IA_Tactical_Runtime"));
-	InventoryMappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Inventory_Runtime"));
-	InventoryMappingContext->MapKey(InteractAction, EKeys::F);
-	InventoryMappingContext->MapKey(InteractAction, EKeys::Gamepad_FaceButton_Left);
-	InventoryMappingContext->MapKey(SwitchWeaponAction, EKeys::MouseScrollUp);
-	InventoryMappingContext->MapKey(SwitchWeaponAction, EKeys::MouseScrollDown);
-	InventoryMappingContext->MapKey(SwitchWeaponAction, EKeys::Gamepad_FaceButton_Top);
-	InventoryMappingContext->MapKey(WeaponSlot1Action, EKeys::One);
-	InventoryMappingContext->MapKey(WeaponSlot2Action, EKeys::Two);
-	InventoryMappingContext->MapKey(WeaponSlot3Action, EKeys::Three);
-	InventoryMappingContext->MapKey(WeaponSlot4Action, EKeys::Four);
-	// Cuerpo a cuerpo: las teclas de MW19 en PC (E y el botón 5 del mouse), V por costumbre de otros CoD, y R3 en el control.
-	for (const FKey& K : { EKeys::E, EKeys::V, EKeys::ThumbMouseButton2, EKeys::Gamepad_RightThumbstick }) InventoryMappingContext->MapKey(MeleeAction, K);
-	// Equipo, también con las teclas de MW19 en PC: letal en G o apretando la rueda (R1 en el control), táctica en Q (L1).
-	for (const FKey& K : { EKeys::G, EKeys::MiddleMouseButton, EKeys::Gamepad_RightShoulder }) InventoryMappingContext->MapKey(LethalAction, K);
-	for (const FKey& K : { EKeys::Q, EKeys::Gamepad_LeftShoulder }) InventoryMappingContext->MapKey(TacticalAction, K);
-}
-
-static void AddInventoryMappingContext(APawn* Pawn, UInputMappingContext* Context)
-{
-	APlayerController* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
-	if (!PC || !Context || !PC->GetLocalPlayer())
-	{
-		return;
-	}
-	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(PC->GetLocalPlayer()))
-	{
-		if (!Subsystem->HasMappingContext(Context))
-		{
-			Subsystem->AddMappingContext(Context, 1);
-		}
-	}
 }
 
 // ---------------- Prueba sin jugador: arma en el piso delante ----------------

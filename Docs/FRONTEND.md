@@ -19,12 +19,18 @@ Referencias: las 4 capturas de Ghost (loadout, PRIMARY WEAPON SELECT, variantes,
 - `MW19MatchSetup.{h,cpp}`: los valores de la página «Partida con bots» (mapa, jugadores, nivel, límites).
 
 ## Páginas
-- **JUGAR** (la primera): Duelo por equipos, Todos contra todos, Campo de tiro, Salir. Esc pregunta antes de cerrar.
+- **JUGAR** (la primera): Duelo por equipos, Todos contra todos, Campo de tiro, Opciones, Salir. Esc pregunta antes de cerrar. El juego arranca acá (`GameDefaultMap`).
+- **OPCIONES:** la misma página que en la pausa (`OPTIONS.md`), sobre la escena desenfocada.
 - **PARTIDA CON BOTS:** cinco filas y COMENZAR; Tab cambia de modo. Sale a negro en 0,3 s y abre el mapa con su pantalla de carga (`MATCH.md`).
 - `MW19WeaponActor`: piezas por ranura (`SetPartOverrides`); `AMW19Character::SetLoadout / GiveWeaponWithParts` (replicado); el arma del piso conserva sus piezas.
 
+- **Aviso de conexión:** si el anfitrión se va o la red se corta, se vuelve acá con «SE PERDIÓ LA CONEXIÓN» (`AMW19Frontend::Register`).
+
+## Manejo
+Ratón, teclado (flechas o WASD, con repetición) y mando; el pie muestra las teclas de lo último que se usó. Volver: Esc, F3 o B. En el armero, arrastrar o la palanca derecha gira el arma. En el campo de tiro, Esc abre la pausa, que tiene «Volver al menú».
+
 ## Consola
-`cg_menu 0-3 | equipo | arma [0|1] | armero [0|1] | partida [tdm|ffa] | comenzar | arriba|abajo|izq|der|ok|atras|tab | foco n | clase n | pieza DA_wp_… | quitar | quitartodo | jugar | raton x y | clic | arrastrar dx dy | reset`
+`cg_menu 0-3 | equipo | arma [0|1] | armero [0|1] | opciones | partida [tdm|ffa] | comenzar | arriba|abajo|izq|der|ok|atras|tab | foco n | clase n | pieza DA_wp_… | quitar | quitartodo | jugar | reset`; el puntero de prueba es `cg_menuMouse` (`OPTIONS.md`).
 `cg_giveWeapon AR15|Kastov762|MP5 [DA_wp_… …]` entrega el arma con esas piezas.
 
 ## Los cuadraditos y el óvalo (medido en las capturas)

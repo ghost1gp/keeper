@@ -1,5 +1,8 @@
 // MW19HUD.cpp
 #include "MW19HUD.h"
+#include "MW19Pause.h"
+#include "MW19Options.h"
+#include "MW19Keys.h"
 #include "MW19Match.h"
 #include "MW19HUDMatch.h"
 #include "Misc/ScopeExit.h"
@@ -38,6 +41,8 @@ static TAutoConsoleVariable<int32> CVarDebugSpread(
 // ---- Hitmarker (estilo MW19) ----
 static TAutoConsoleVariable<int32> CVarScoreFeed(TEXT("cg_scoreFeed"), 1, TEXT("1 = aviso de puntaje de MW19 al costado de la mira al dar de baja; 0 = no."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarScoreKill(TEXT("cg_scoreKill"), 125.f, TEXT("Puntos por baja del aviso (en el video, todos contra todos: +125)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarCrosshair(TEXT("cg_crosshair"), 1, TEXT("1 = las cuatro rayas de la retícula en cadera; 0 = no."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarCenterDot(TEXT("cg_centerDot"), 1, TEXT("1 = punto en el centro de la pantalla en cadera; 0 = no."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarHitMarkers(TEXT("cg_hitmarkers"), 1, TEXT("1 = dibuja el hitmarker al pegarle a un jugador o al dummy; 0 = no."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerSize(TEXT("cg_hitmarkerSize"), 1.f, TEXT("Escala global del hitmarker (1 = medidas de 1080p)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHitMarkerTime(TEXT("cg_hitmarkerTime"), 0.42f, TEXT("Hitmarker normal: vida total (s): golpe, contracción y cola tenue (medido: ~0,42 s)."), ECVF_Default);
@@ -68,9 +73,19 @@ static TAutoConsoleVariable<float> CVarHM19Spread(TEXT("cg_hm19Spread"), 0.18f, 
 static TAutoConsoleVariable<float> CVarHM19Len(TEXT("cg_hm19Len"), 13.3f, TEXT("Hitmarker MW19: largo del trazo ya asentado (px a 1080p)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarHM19Tail(TEXT("cg_hm19Tail"), 0.2f, TEXT("Hitmarker MW19: largo de la cola fina en cadera, fracción del hueco de la cruz (0 = sin cola)."), ECVF_Default);
 
+void AMW19HUD::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+	if (Pause.IsValid()) Pause->Tick(DeltaSeconds);
+	const AMW19Frontend* Frontend = AMW19Frontend::Get(GetWorld());
+	MW19Options::TickFrameLimit(Frontend && Frontend->IsInMenu());
+}
+
 void AMW19HUD::BeginPlay()
 {
 	Super::BeginPlay();
+	MW19Options::ApplyToWorld(GetWorld());
+	Pause = MakeShared<FMW19Pause>(*this);
 	if (!CrossHalfHorizontal)
 	{
 		CrossHalfHorizontal = LoadObject<UTexture2D>(nullptr, TEXT("/Game/_main/ui/hud/hud_icon_cross_half.hud_icon_cross_half"));
@@ -81,6 +96,12 @@ void AMW19HUD::BeginPlay()
 	}
 }
 
+bool AMW19HUD::IsMenuOpen() const
+{
+	const AMW19Frontend* Frontend = AMW19Frontend::Get(GetWorld());
+	return (Frontend && Frontend->IsInMenu()) || (Pause.IsValid() && Pause->IsOpen());
+}
+
 void AMW19HUD::DrawHUD()
 {
 	Super::DrawHUD();
@@ -88,6 +109,8 @@ void AMW19HUD::DrawHUD()
 	{
 		return;
 	}
+
+	ON_SCOPE_EXIT { if (Pause.IsValid()) Pause->DrawTelemetry(*Canvas); };
 
 	// En el menú del nivel frontend solo va el menú.
 	if (const AMW19Frontend* Frontend = AMW19Frontend::Get(GetWorld()))
@@ -117,6 +140,11 @@ void AMW19HUD::DrawHUD()
 		// Cargando y al final no hay nada más que lo de la partida.
 		if (!Match->Begin(*Game)) return;
 	}
+	if (Pause.IsValid() && Pause->IsOpen())
+	{
+		Pause->Draw(*Canvas);
+		return;
+	}
 	if (Character && Character->IsDead())
 	{
 		DrawDeath(CenterX, CenterY, UIScale);		// muerto no hay mira, munición ni brújula
@@ -131,6 +159,7 @@ void AMW19HUD::DrawHUD()
 	}
 	ON_SCOPE_EXIT		// encima de todo el HUD
 	{
+		if (Pause.IsValid()) Pause->DrawNotice(*Canvas);
 		DrawSpawnFade();
 		if (Match.IsValid()) Match->DrawBoard();
 	};
@@ -161,14 +190,14 @@ void AMW19HUD::DrawHUD()
 	const bool bSprintOrSlide = Move && (Move->GetMovementState() == EMW19MovementState::Sprinting || Move->GetMovementState() == EMW19MovementState::Sliding);
 	const bool bBoard = Match.IsValid() && Match->IsBoardOpen();
 	const float CrosshairAlpha = (bReloading || bSprintOrSlide || bBoard) ? 0.f : FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
-	if (CrosshairAlpha > 0.f)
+	if (CrosshairAlpha > 0.f && CVarCrosshair.GetValueOnGameThread() != 0)
 	{
 		DrawCrosshair(CenterX, CenterY, UIScale, GapPx, CrosshairAlpha);
 	}
 
 	// Punto central: solo en cadera (Ghost 2026-11-29: en ADS no); se desvanece al apuntar, como la cruz.
 	const float DotAlpha = bEquip || bBoard ? 0.f : FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
-	if (bShowCenterDot && DotAlpha > 0.f)
+	if (bShowCenterDot && DotAlpha > 0.f && CVarCenterDot.GetValueOnGameThread() != 0)
 	{
 		const float S = FMath::Max(CenterDotSize * UIScale, 1.f);
 		FLinearColor DotColor = CrosshairColor;
@@ -197,8 +226,8 @@ void AMW19HUD::DrawHUD()
 	{
 		if (CVarHitMarkerStyle.GetValueOnGameThread() == 0) DrawHitMarkerMW19(CenterX, CenterY, UIScale, GapPx * DotAlpha);
 		else DrawHitMarker(CenterX, CenterY, UIScale);
-		if (CVarScoreFeed.GetValueOnGameThread() != 0) DrawScoreFeed(CenterX, CenterY, UIScale);
 	}
+	DrawScoreFeed(CenterX, CenterY, UIScale);
 
 	if ((bDebugSpread || CVarDebugSpread.GetValueOnGameThread() != 0) && Weapon)
 	{
@@ -293,16 +322,13 @@ void AMW19HUD::DrawWeaponPickupPrompt(float CenterX, float CenterY, float UIScal
 	// "Mantén [F] para cambiar por M4" (o "para recoger" si hay un slot libre), con la misma tecla blanca del resto del HUD.
 	const FString Before = TEXT("Mantén"), After = FString::Printf(TEXT("%s %s"), Character->HasEmptyWeaponSlot() ? TEXT("para recoger") : TEXT("para cambiar por"), *Data->WeaponName.ToString());
 	constexpr float Cap = 14.f;
-	const float Gap = 9.f * UIScale, KeyW = 27.f * UIScale, KeyH = 24.f * UIScale, BW = MeasureUIText(Before, Cap, UIScale), AW = MeasureUIText(After, Cap, UIScale);
+	const float Gap = 9.f * UIScale, KeyW = MeasureKey(EMW19Key::Use, 24.f, UIScale), BW = MeasureUIText(Before, Cap, UIScale), AW = MeasureUIText(After, Cap, UIScale);
 	float X = CenterX - (BW + AW + KeyW + 2.f * Gap) * 0.5f;
 	Y += 12.f * UIScale;
 	const FLinearColor White = MW19UI::Col(238, 238, 236);
 	DrawUIText(Before, X, Y, Cap, White, UIScale);
 	X += BW + Gap;
-	FCanvasTileItem Key(FVector2D(X, Y - KeyH * 0.5f), MW19UI::KeyCap()->GetResource(), FVector2D(KeyW, KeyH), FLinearColor::White);
-	Key.BlendMode = SE_BLEND_Translucent;
-	Canvas->DrawItem(Key);
-	DrawUIText(TEXT("F"), X + KeyW * 0.5f, Y, 12.f, MW19UI::Col(18, 18, 20), UIScale, TEXT("Medium"), 0.5f, 0.f);
+	DrawKey(EMW19Key::Use, X, Y, 24.f, UIScale);
 	DrawUIText(After, X + KeyW + Gap, Y, Cap, White, UIScale);
 }
 
@@ -534,7 +560,7 @@ void AMW19HUD::DrawFeedText(const FString& Text, float X, float CenterY, float C
 void AMW19HUD::DrawScoreFeed(float CenterX, float CenterY, float UIScale)
 {
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
-	if (!Character || !GetWorld() || !Canvas) return;
+	if (!Character || !GetWorld() || !Canvas || CVarScoreFeed.GetValueOnGameThread() == 0) return;
 	const float Now = GetWorld()->GetTimeSeconds();
 	const bool bHead = Character->HitMarkerType == EMW19HitMarker::KillHeadshot;
 	constexpr float LineLife = 1.25f, Fade = 0.15f, SecondDelay = 0.5f, Late = 0.2f;

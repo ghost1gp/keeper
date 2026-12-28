@@ -772,7 +772,7 @@ void AMW19BotController::Move(float Dt)
 	}
 	bMoving = true;
 	const FVector L = FRotator(0.f, GetControlRotation().Yaw, 0.f).UnrotateVector(Dir);
-	C->Input_Move(FInputActionValue(FVector2D(L.Y, L.X)));
+	C->Input_Move(FVector2D(L.Y, L.X));
 
 	// Esprinta en los tramos largos, mirando para donde va y sin nadie a la vista.
 	const float Left = HasPath() ? static_cast<float>(FVector::Dist2D(Path.Last(), Here)) : 0.f;
