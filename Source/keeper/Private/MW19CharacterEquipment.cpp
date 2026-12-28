@@ -35,7 +35,9 @@ static TAutoConsoleVariable<int32> CVarEquipLog(TEXT("cg_equipLog"), 0, TEXT("1 
 namespace
 {
 	/** Dos manos: lo que tarda en bajar el arma, el máximo que tarda en volver y cuánto antes del final ya se puede usar (s). */
-	constexpr float EquipStowTime = 0.12f, EquipReturnMax = 0.32f, EquipReturnLead = 0.1f;
+	constexpr float EquipStowTime = 0.12f, EquipReturnMax = 0.42f, EquipReturnLead = 0.1f;
+	/** El arma empieza a subir antes de que termine el gesto: en el video asoma 0,44 s después de soltar y está en su lugar a los 0,6. */
+	constexpr float EquipReturnEarly = 0.06f;
 	/** Una mano: entrada del gesto del brazo izquierdo (s). */
 	constexpr float EquipGestureIn = 0.12f;
 	/** Alcances de cegadora y aturdidora (cm): 540 y 512 unidades de IW; las propias cuentan solo hasta 256. */
@@ -81,7 +83,7 @@ void AMW19Character::SetEquipment(UMW19EquipmentDataAsset* Lethal, UMW19Equipmen
 void AMW19Character::Server_SetEquipment_Implementation(UMW19EquipmentDataAsset* Lethal, UMW19EquipmentDataAsset* Tactical)
 {
 	// Una vez por vida: volver a elegir no puede ser una forma de rellenar.
-	if (bDead || bEquipChosen) { Client_SetEquipCounts(LethalCount, TacticalCount); return; }
+	if (bDead || (bEquipChosen && CVarEquipInfinite.GetValueOnGameThread() == 0)) { Client_SetEquipCounts(LethalCount, TacticalCount); return; }
 	bEquipChosen = true;
 	SetEquipment(Lethal, Tactical);
 }
@@ -98,6 +100,7 @@ bool AMW19Character::Auth_GiveEquipment(UMW19EquipmentDataAsset* Item)
 	if (Count >= Item->MaxCount) return false;
 	++Count;
 	ForceNetUpdate();
+	UE_LOG(LogKeeper, Display, TEXT("[EQUIP] %s junta %s"), *GetName(), *Item->GetName());
 	if (IsLocalHuman()) Client_EquipmentPickup_Implementation(Item->Kind);
 	else if (IsPlayerControlled()) Client_EquipmentPickup(Item->Kind);
 	return true;
@@ -256,7 +259,7 @@ void AMW19Character::TickEquipment(float DeltaTime)
 		if (!Equip.bThrown && Equip.Time >= D->ReleaseTime) ThrowEquipment(false);
 		if (D->bTwoHanded)
 		{
-			if (Equip.Time >= D->RecoverTime) { TakeGunBack(true); return; }
+			if (Equip.Time >= D->RecoverTime - EquipReturnEarly) { TakeGunBack(true); return; }
 		}
 		else if (Equip.Time >= FMath::Max(D->ThrowBlendOut.Y, D->RecoverTime)) { EndEquipment(); return; }
 		else if (Equip.Time >= D->RecoverTime) FreeHands();

@@ -476,7 +476,7 @@ void AMW19Grenade::Auth_ThrowerHit(AActor* Victim, const FVector& Point, FName B
 		Hit.BoneName = Bone;
 		Hit.TraceStart = ThrowStart;
 		Hit.TraceEnd = Point;
-		const float Applied = Victim->TakeDamage(Item->InnerDamage, FPointDamageEvent(Item->InnerDamage, Hit, Dir, UMW19DamageMelee::StaticClass()), ThrowerController.Get(), this);
+		const float Applied = Victim->TakeDamage(Item->ImpactDamage, FPointDamageEvent(Item->ImpactDamage, Hit, Dir, UMW19DamageMelee::StaticClass()), ThrowerController.Get(), this);
 		Marker = T ? T->ComputeHitMarker(Victim, NAME_None, Applied) : EMW19HitMarker::None;
 	}
 	if (T) T->NotifyHitConfirmed(Marker, Point);
@@ -571,7 +571,7 @@ void AMW19Grenade::Explode()
 {
 	if (!IsServer() || Burst.bDone) return;
 	// Contra qué: el piso cercano o la pared donde está pegada. En el aire no hay superficie (sin marca ni escombros).
-	const FVector Wall = Rest.State == FMW19GrenadeRest::Stuck && !Rest.Actor ? RestNormal : FVector::UpVector;
+	const FVector Wall = Rest.State == FMW19GrenadeRest::Stuck && !IsPerson(Rest.Actor) ? RestNormal : FVector::UpVector;
 	FHitResult H;
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19GrenadeBurst), true, this);
 	Q.bReturnFaceIndex = true;

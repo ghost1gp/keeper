@@ -98,8 +98,10 @@ float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 	}
 	UE_LOG(LogKeeper, Display, TEXT("[LIFE] %s: -%.1f -> vida %.1f/%.0f (%s)"), *GetName(), Applied, Health, MaxHealth, *StaticEnum<EMW19DamageKind>()->GetNameStringByValue((int64)Kind));
 
-	if (IsLocalHuman()) OnLocalDamage(Applied, From, Kind, bHead);
-	else if (Cast<APlayerController>(GetController())) Client_DamageFeedback(Applied, From, Kind, bHead);
+	// Un cascotazo o un cuchillo tirado se sienten como una bala: el sacudón de la vista es solo del culatazo.
+	const EMW19DamageKind Felt = Kind == EMW19DamageKind::Melee && Cast<AMW19Grenade>(DamageCauser) ? EMW19DamageKind::Bullet : Kind;
+	if (IsLocalHuman()) OnLocalDamage(Applied, From, Felt, bHead);
+	else if (Cast<APlayerController>(GetController())) Client_DamageFeedback(Applied, From, Felt, bHead);
 
 	// Con 0,01 de margen (dos tiros de 50 tienen que matar, ver el dummy).
 	if (Health <= 0.01f)

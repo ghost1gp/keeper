@@ -1,6 +1,6 @@
 # Equipo arrojadizo (letal y táctica)
 
-**Estado al 2026-12-28: a medias.** Compila y se tiran la de fragmentación y la semtex jugando solo. Lo que falta está al final.
+**Estado al 2026-12-28: terminado.** Las seis andan jugando solo y en red (servidor + cliente). Lo aceptado como está figura al final.
 
 ## Cómo anda
 
@@ -47,7 +47,8 @@ Imagen (el sonido de la captura va 0,12 s atrasado respecto de la imagen):
 |---|---|---|
 | tecla → suelta | 0,83 s | 0,82 s |
 | suelta → vuelve la retícula | 0,435 s | 0,45 s |
-| suelta → arma en su lugar | 0,76 s | sin medir |
+| suelta → asoma el arma | 0,44 s | 0,39–0,46 s |
+| suelta → arma en su lugar | 0,54–0,60 s | 0,56–0,60 s |
 | suelta → explota | 1,94 s | 2,00 s |
 
 - Titila en rojo: 33 ms cada 0,15 s, desde 0,17 s después de soltar.
@@ -56,6 +57,15 @@ Imagen (el sonido de la captura va 0,12 s atrasado respecto de la imagen):
 - Explosión a 8 m: fogonazo un cuadro, naranja a 0,07 s, solo humo a 0,13 s, gris claro a 0,4 s, nada a 0,7 s.
 - Muerte propia: cámara fija 7–8 m atrás y a ras del piso, tinte rojo 0,2 s, tarjeta "Ejecutor" con tu nombre, 1,76 s.
 - Sonidos ubicados por correlación con sus archivos: anilla en el cuadro 1 del clip a −6,3 dB (coincidencia 0,68), tiro en el cuadro 9 a −11,8 dB (0,38), titilar a −19 dB (0,78).
+
+## Sonido
+
+- Explosión por capas según la distancia (`UMW19AudioComponent::PlayExplosion`): transitorio, cuerpo, chasquido, graves y soplido hasta 35–85 m; medio, lejos y muy lejos después. Llega con la velocidad del sonido.
+- Sale por su propio bus, `SMX_Blast`, con limitador (`MW19BlastLimiter`: techo 0,95, ataque 2 ms, vuelta 80 ms). Sin él recortaba.
+- Contra la captura, por banda de octava: −2,0 / −1,2 / −1,1 / −0,9 / +2,0 / +2,6 / −5,5 dB.
+- **Un bus apagado es mudo y no avisa.** Los sonidos de clase Master van a `AudioSettings.EQSubmix`, no a `BaseDefaultSubmix`; por eso los dos apuntan a `SMX_World`. Y `SMX_World` tiene `auto_disable = False`: apagado no engancha a los hijos que se registran después. `snd_dumpBuses` los lista: uno con «padre -» no se oye.
+- Para mandar un sonido a un bus hay que poner **las dos** cosas: `bEnableBaseSubmix = true` y `SoundSubmixObject`.
+- `au.streamcache.SoundWaveDefaultLoadingBehavior=1`: los sonidos quedan cargados. Sin eso las capas de la primera explosión salían desparramadas.
 
 ## Rehacer los assets
 
@@ -67,12 +77,13 @@ Imagen (el sonido de la captura va 0,12 s atrasado respecto de la imagen):
 - Registros: `cg_equipLog 1`, `cg_grenadeDebug 1`, `snd_explosionLog 1`.
 - En `cg_autoTest`: `lethal` / `tactical` mantienen la tecla todo el paso; `lethal@0.3` es un toque.
 
-## Falta
+## Probado en red (dos instancias)
 
-Fallas vistas en la primera prueba:
+Semtex pegada a un jugador (1 cm de diferencia entre las dos copias) y mata; cuchillo directo 150; cegadora y aturdidora a otro jugador; humo en las dos pantallas; fragmentación que se le cae al que muere con ella en la mano, con lo que le quedaba de mecha.
 
-1. El cuerpo sale **hacia** la explosión en vez de alejarse: `PickDeathClip` usa `HitNumpad` (de dónde vino) y esos clips van numerados por hacia dónde salen, o sea `10 - HitNumpad`. En los de corriendo es al revés.
-2. Al morir con la propia no aparecen ni la vista de atrás ni la tarjeta: `TakeDamage` deja `K.Killer` vacío cuando el atacante es uno mismo (`MW19CharacterHealth.cpp`).
-3. El polvo de la explosión queda más marrón y dura más que en la captura (a 1,1 s sigue denso; en MW19 ya no está).
+## Aceptado como está
 
-Sin probar todavía: las tres tácticas y el cuchillo en la mano, cegado y aturdido, el humo jugando, todo en red (dos instancias), lo que ven los demás, el nivel de las explosiones contra los disparos, marcas en paredes, y las suites de movimiento, postura y armas con estos cambios.
+- La copia del cliente de la de fragmentación no choca con personas: puede quedar corrida hasta que llega el lugar final del servidor.
+- El aro de cocinar, la pantalla blanca y el aturdimiento no tienen captura para comparar; tampoco el nivel de la cegadora, la aturdidora y el humo.
+- La onda de refracción del primer cuadro de la explosión no está.
+- El cuchillo se clava en cualquier superficie.

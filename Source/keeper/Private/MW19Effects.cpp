@@ -95,7 +95,8 @@ void MW19Effects::SpawnBulletHole(UWorld* World, const FHitResult& Hit, EMW19Sur
 void MW19Effects::SpawnScorch(UWorld* World, const FVector& At, const FVector& Normal, EMW19Surface Surface)
 {
 	if (Surface == EMW19Surface::Flesh || Surface == EMW19Surface::Glass) return;
-	SpawnMark(World, TEXT("scorch"), 3, At, Normal, FMath::FRandRange(300.f, 360.f), 45.f, nullptr, NAME_None);
+	// En una pared, poca profundidad: si no, la mancha se estira por el piso de abajo.
+	SpawnMark(World, TEXT("scorch"), 3, At, Normal, FMath::FRandRange(300.f, 360.f), FMath::Abs(Normal.Z) > 0.6f ? 45.f : 12.f, nullptr, NAME_None);
 }
 
 EMW19Surface MW19Effects::GetSurface(const FHitResult& Hit)

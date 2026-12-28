@@ -82,6 +82,8 @@ reflexiones (PlayReflectionAt), cola Distant, atmo ─────────�
 Shot (y FirstShot a la mitad) ── envío según la sala ─> SMX_WeaponReverb: pasa-altos -> reverb ─┘ (su padre es SMX_WeaponFire)
 ```
 
+**Árbol de buses:** Master ← `SMX_World` ← {`SMX_WeaponFire` ← `SMX_WeaponReverb`, `SMX_IWWeaponFire`, `SM_WeaponTail`, `SMX_Blast`}. Si un arma suena casi muda, correr `snd_dumpBuses` y leer «Sonido» en `EQUIPMENT.md`: un bus sin padre no se oye y no avisa.
+
 Las cadenas DSP se arman en tiempo de ejecución (`UAudioMixerBlueprintLibrary::AddSubmixEffect`, una vez por dispositivo,
 log `[WPNMIX]`): los assets de submezcla quedan vacíos y los parámetros se cambian en vivo por consola.
 

@@ -33,5 +33,8 @@ El óvalo está hecho de los mismos cuadraditos de 3 px que las fichas del menú
 ## Muerte
 El HUD entero se esconde en la cámara de muerte. Esa cámara busca un lado libre (`FindDeathCameraSpot`): antes, contra un mueble, quedaba adentro del cuerpo.
 
+## Letal, táctica y aviso de granada (`cg_grenadeIndicator`)
+Táctica en (1776, 984), letal en (1849, 984). Aviso rojo a 112,5 px del centro, con flecha a 153,5 px, late cada 0,6 s. Medidas en `EQUIPMENT.md`.
+
 ## Lo que falta porque no existe el sistema
-Granadas, marcador de la partida, medidor de mejora de campo, zonas con nombre.
+Marcador de la partida, medidor de mejora de campo, zonas con nombre.

@@ -128,6 +128,19 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		GPendingAutoTest.Reset();
 	}
 	if (AutoTestQueue.Num() == 0) return;
+	// En un cliente, lo que falta sigue en el cuerpo nuevo al reaparecer (en el servidor lo pasa Respawn).
+	if (bDead && !HasAuthority() && !IsLocalHuman())
+	{
+		for (TActorIterator<AMW19Character> It(GetWorld()); It; ++It)
+		{
+			if (*It == this || !It->IsLocalHuman() || It->IsDead()) continue;
+			AutoTestQueue.RemoveAt(0);
+			It->AutoTestQueue = MoveTemp(AutoTestQueue);
+			AutoTestQueue.Reset();
+			break;
+		}
+		return;
+	}
 	GAutoTestLastTick = FPlatformTime::Seconds();
 
 	const FMW19AutoTestStep& Step = AutoTestQueue[0];
