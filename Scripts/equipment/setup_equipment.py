@@ -1,5 +1,5 @@
 """Arma el equipo arrojadizo: DA_Equip_<Nombre> (fragmentacion, semtex, cuchillo, cegadora, aturdidora, humo), los juegos de clips de las que van
-con las dos manos (DA_Anims_Equip_<Nombre>) y las submezclas SMX_World / SMX_Direct del oido aturdido.
+con las dos manos (DA_Anims_Equip_<Nombre>) y las submezclas SMX_World / SMX_Direct (oido aturdido) y SMX_Blast (explosiones).
 Commandlet (con -AllowCommandletAudio); antes, equip_stage.py y equip_import.py. Config/DefaultEngine.ini tiene que decir
 [/Script/Engine.AudioSettings] BaseDefaultSubmix=/Game/_main/audio/mix/SMX_World.SMX_World
 
@@ -158,12 +158,18 @@ def submix(name):
     return s
 
 
-world, direct = submix('SMX_World'), submix('SMX_Direct')
+world, direct, blast = submix('SMX_World'), submix('SMX_Direct'), submix('SMX_Blast')
+if world.get_editor_property('auto_disable'):
+    # Dormida no engancha a sus hijas: los buses de las armas y de las explosiones quedaban mudos hasta que sonara algo directo en ella.
+    world.set_editor_property('auto_disable', False); EAL.save_loaded_asset(world, False)
 MASTER = '/Engine/EngineSounds/Submixes/MasterSubmixDefault.MasterSubmixDefault'
 if direct.get_editor_property('parent_submix') != unreal.load_asset(MASTER):
     # ParentSubmix es de solo lectura desde Python: lo cambia el comando del juego.
     unreal.SystemLibrary.execute_console_command(None, 'snd_setSubmixParent %s %s' % (direct.get_path_name(), MASTER))
     EAL.save_loaded_asset(direct, False)
+if blast.get_editor_property('parent_submix') != world:
+    unreal.SystemLibrary.execute_console_command(None, 'snd_setSubmixParent %s %s' % (blast.get_path_name(), world.get_path_name()))
+    EAL.save_loaded_asset(blast, False)
 tone = get(AUDIO + '/weap_flashbang_tone')
 if tone and tone.get_editor_property('sound_submix_object') != direct:
     tone.set_editor_property('sound_submix_object', direct)

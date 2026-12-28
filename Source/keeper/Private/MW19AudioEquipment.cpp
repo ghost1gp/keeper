@@ -3,9 +3,13 @@
 // oído aturdido. Los reproduce el componente del jugador de esta máquina, que es el que oye. Ver Docs/EQUIPMENT.md.
 #include "MW19AudioComponent.h"
 #include "keeper.h"
+#include "MW19BlastLimiter.h"
 #include "MW19Effects.h"
 #include "MW19Equipment.h"
+#include "AudioDevice.h"
 #include "AudioMixerBlueprintLibrary.h"
+#include "AudioMixerDevice.h"
+#include "AudioMixerSubmix.h"
 #include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -17,6 +21,7 @@
 #include "Sound/SoundSubmix.h"
 #include "SubmixEffects/SubmixEffectFilter.h"
 #include "TimerManager.h"
+#include "UObject/UObjectIterator.h"
 
 static TAutoConsoleVariable<float> CVarExplosionVolume(TEXT("snd_explosionVolume"), 1.f, TEXT("Volumen de las explosiones (todas las capas)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarBounceVolume(TEXT("snd_grenadeBounceVolume"), 1.f, TEXT("Volumen de los piques de granadas y cuchillos."), ECVF_Default);
@@ -153,6 +158,23 @@ void UMW19AudioComponent::PlayEquipmentCue(USoundBase* Sound, const FVector& Whe
 }
 
 // ---------------- Explosiones ----------------
+USoundSubmix* UMW19AudioComponent::GetBlastBus()
+{
+	UWorld* World = GetWorld();
+	static TWeakObjectPtr<USoundSubmix> Bus;
+	if (!Bus.IsValid()) Bus = LoadObject<USoundSubmix>(nullptr, TEXT("/Game/_main/audio/mix/SMX_Blast.SMX_Blast"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	const FAudioDeviceHandle Device = World ? World->GetAudioDevice() : FAudioDeviceHandle();
+	if (!Bus.IsValid() || !Device.IsValid()) return nullptr;
+	if (BlastBusDevice != (int32)Device.GetDeviceID())
+	{
+		BlastBusDevice = (int32)Device.GetDeviceID();
+		if (!BlastLimiter) BlastLimiter = NewObject<UMW19BlastLimiterPreset>(this);
+		UAudioMixerBlueprintLibrary::ClearSubmixEffects(this, Bus.Get());
+		UAudioMixerBlueprintLibrary::AddSubmixEffect(this, Bus.Get(), BlastLimiter);
+	}
+	return Bus.Get();
+}
+
 void UMW19AudioComponent::PlayExplosion(EMW19EquipmentKind Kind, const FVector& Where, EMW19Surface Surface, float Late)
 {
 	UWorld* World = GetWorld();
@@ -163,7 +185,9 @@ void UMW19AudioComponent::PlayExplosion(EMW19EquipmentKind Kind, const FVector& 
 		BlastNearAttenuation = CreateLogAttenuation(600.f, 9400.f, 2500.f, 9000.f, 20000.f, 2500.f);
 		BlastFarAttenuation = CreateLogAttenuation(3500.f, 46000.f, 9000.f, 40000.f, 20000.f, 3000.f);
 	}
-	const float D = float(FVector::Dist(GetListenerLocation(), Where)), M = D / 100.f, Travel = D / 34300.f;
+	// Los archivos de IW traen ~22 ms antes del golpe: se descuentan de lo que tarda el sonido en llegar.
+	const float D = float(FVector::Dist(GetListenerLocation(), Where)), M = D / 100.f, Travel = FMath::Max(D / 34300.f - 0.022f, 0.f);
+	USoundSubmix* Bus = GetBlastBus();
 	float Gain = 1.f, Lpf = 0.f;
 	ComputeAcousticObstruction(Where + FVector(0, 0, 40.f), Gain, Lpf);
 	const FMW19AcousticEnv Env = QueryAcousticEnvironment(Where + FVector(0, 0, 60.f), true);
@@ -174,26 +198,30 @@ void UMW19AudioComponent::PlayExplosion(EMW19EquipmentKind Kind, const FVector& 
 		const float V = Vol * Master * FMath::Lerp(Gain, 1.f, Through);
 		if (V < 0.02f) return;
 		if (CVarExplosionLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[BLAST] %s vol %.2f a los %.0f ms (%.0f m, obstrucción %.2f, techo %d)"), Group, V, (Travel + Extra) * 1000.f, M, Gain, Env.bIndoor ? 1 : 0);
-		SpawnWorldSound(EquipmentSound(Group, Max), Where, V, Pitch, Travel + Extra, bFar ? BlastFarAttenuation : BlastNearAttenuation, Through > 0.6f ? 0.f : Lpf);
+		USoundBase* S = EquipmentSound(Group, Max);
+		if (S && Bus) { S->bEnableBaseSubmix = true; S->SoundSubmixObject = Bus; }
+		SpawnWorldSound(S, Where, V, Pitch, Travel + Extra, bFar ? BlastFarAttenuation : BlastNearAttenuation, Through > 0.6f ? 0.f : Lpf);
 	};
 	const bool bSmoke = Kind == EMW19EquipmentKind::Smoke;
 	if (!bSmoke || Late < 0.5f)
 	{
-		const float Near = 1.f - FMath::SmoothStep(35.f, 85.f, M);
+		// Volúmenes ajustados contra la semtex de la captura de Ghost (blsim: error de 40 a 9). Suman mucho más que la escala a propósito:
+		// el limitador del bus los aplasta como MW19. Por eso la distancia tiene que bajarlos rápido o de lejos sonaría igual de fuerte.
+		const float Air = FMath::Min(1.f, FMath::Pow(8.f / FMath::Max(M, 0.5f), 0.9f)), Near = (1.f - FMath::SmoothStep(35.f, 85.f, M)) * Air;
 		if (Kind == EMW19EquipmentKind::Frag || Kind == EMW19EquipmentKind::Semtex)
 		{
 			const bool bMetal = Surface == EMW19Surface::Metal || Surface == EMW19Surface::MetalThin;
 			const bool bGround = Surface == EMW19Surface::Dirt || Surface == EMW19Surface::Sand || Surface == EMW19Surface::Gravel || Surface == EMW19Surface::Grass;
-			Layer(TEXT("frag_expl_trans"), 7, 0.6f * Near, false);
-			Layer(bMetal ? TEXT("frag_expl_body_mtl") : bGround ? TEXT("frag_expl_body_sand") : TEXT("frag_expl_body"), 8, 0.85f * Near, false);
-			Layer(TEXT("frag_expl_crack"), 6, 0.5f * Near, false);
-			Layer(TEXT("frag_expl_lfe"), 5, 0.75f * Near, false, 0.f, 0.7f);
-			Layer(TEXT("frag_expl_swt"), 7, 0.35f * (1.f - FMath::SmoothStep(12.f, 40.f, M)), false);
-			if (const TCHAR* Debris = DebrisName(Surface)) Layer(Debris, 6, 0.8f * (1.f - FMath::SmoothStep(15.f, 45.f, M)), false, 0.18f);
-			if (Env.bIndoor) Layer(TEXT("frag_expl_env_int"), 4, 0.5f * (1.f - FMath::SmoothStep(50.f, 110.f, M)), false, 0.02f, 0.5f);
-			else Layer(TEXT("frag_expl_env_ext"), 7, 0.45f * (1.f - FMath::SmoothStep(60.f, 140.f, M)) * (0.4f + 0.6f * Env.Openness), true, 0.02f, 0.8f);
-			Layer(TEXT("frag_expl_med_dist"), 8, 0.75f * Window(M, 22.f, 45.f, 75.f, 130.f), true, 0.f, 0.6f);
-			Layer(TEXT("frag_expl_dist"), 4, 0.8f * Window(M, 60.f, 110.f, 170.f, 300.f), true, 0.f, 0.7f);
+			Layer(TEXT("frag_expl_trans"), 7, 0.5f * Near, false);
+			Layer(bMetal ? TEXT("frag_expl_body_mtl") : bGround ? TEXT("frag_expl_body_sand") : TEXT("frag_expl_body"), 8, 3.2f * Near, false);
+			Layer(TEXT("frag_expl_crack"), 6, 3.1f * Near, false);
+			Layer(TEXT("frag_expl_lfe"), 5, 2.5f * Near, false, 0.f, 0.7f);
+			Layer(TEXT("frag_expl_swt"), 7, 3.7f * Near * (1.f - FMath::SmoothStep(12.f, 40.f, M)), false);
+			if (const TCHAR* Debris = DebrisName(Surface)) Layer(Debris, 6, 0.3f * (1.f - FMath::SmoothStep(15.f, 45.f, M)), false, 0.2f);
+			if (Env.bIndoor) Layer(TEXT("frag_expl_env_int"), 4, 2.6f * Air * (1.f - FMath::SmoothStep(50.f, 110.f, M)), false, 0.f, 0.5f);
+			else Layer(TEXT("frag_expl_env_ext"), 7, 2.6f * Air * (1.f - FMath::SmoothStep(60.f, 140.f, M)) * (0.4f + 0.6f * Env.Openness), true, 0.f, 0.8f);
+			Layer(TEXT("frag_expl_med_dist"), 8, 1.3f * Window(M, 22.f, 45.f, 75.f, 130.f), true, 0.f, 0.6f);
+			Layer(TEXT("frag_expl_dist"), 4, 1.1f * Window(M, 60.f, 110.f, 170.f, 300.f), true, 0.f, 0.7f);
 			Layer(TEXT("frag_expl_far_dist"), 7, 0.8f * FMath::SmoothStep(140.f, 240.f, M), true, 0.f, 0.8f);
 		}
 		else if (bSmoke)
@@ -209,10 +237,10 @@ void UMW19AudioComponent::PlayExplosion(EMW19EquipmentKind Kind, const FVector& 
 		else
 		{
 			const bool bStun = Kind == EMW19EquipmentKind::Stun;
-			Layer(bStun ? TEXT("concussion_expl_trans") : TEXT("flash_expl_trans"), 4, 0.55f * Near, false);
-			Layer(bStun ? TEXT("concussion_expl_body") : TEXT("flash_expl_body"), 4, 0.8f * Near, false);
-			Layer(bStun ? TEXT("concussion_expl_lfe") : TEXT("flash_expl_lfe"), 0, 0.7f * Near, false, 0.f, 0.7f);
-			if (Env.bIndoor) Layer(TEXT("flash_expl_env_int"), 4, 0.4f * Near, false, 0.02f, 0.5f);
+			Layer(bStun ? TEXT("concussion_expl_trans") : TEXT("flash_expl_trans"), 4, 1.1f * Near, false);
+			Layer(bStun ? TEXT("concussion_expl_body") : TEXT("flash_expl_body"), 4, 1.7f * Near, false);
+			Layer(bStun ? TEXT("concussion_expl_lfe") : TEXT("flash_expl_lfe"), 0, 1.4f * Near, false, 0.f, 0.7f);
+			if (Env.bIndoor) Layer(TEXT("flash_expl_env_int"), 4, 0.8f * Near, false, 0.02f, 0.5f);
 			Layer(bStun ? TEXT("concussion_expl_dist") : TEXT("flash_expl_dist"), 5, 0.75f * FMath::SmoothStep(35.f, 80.f, M), true, 0.f, 0.6f);
 		}
 	}
@@ -228,6 +256,33 @@ void UMW19AudioComponent::PlayExplosion(EMW19EquipmentKind Kind, const FVector& 
 		SpawnWorldSound(EquipmentSound(TEXT("smoke_grenade_smoke_tail"), 0), Where, 0.6f * Master * Gain, 1.f, FMath::Max(Left - 0.1f, 0.f), FootstepSprintAttenuation, Lpf);
 	}
 }
+
+// snd_testExplosion <frag|semtex|flash|stun|smoke> <m>: solo el sonido, arriba de la cámara (sin paredes en el medio), para medir niveles.
+static FAutoConsoleCommandWithWorldAndArgs GTestExplosionCommand(TEXT("snd_testExplosion"), TEXT("Solo el sonido de una explosión a esa distancia: snd_testExplosion <frag|semtex|flash|stun|smoke> <m>."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		UMW19AudioComponent* A = UMW19AudioComponent::Local(World);
+		if (!PC || !PC->PlayerCameraManager || !A || Args.Num() < 2) return;
+		const FString& K = Args[0];
+		const EMW19EquipmentKind Kind = K == TEXT("smoke") ? EMW19EquipmentKind::Smoke : K == TEXT("flash") ? EMW19EquipmentKind::Flash : K == TEXT("stun") ? EMW19EquipmentKind::Stun : EMW19EquipmentKind::Frag;
+		A->PlayExplosion(Kind, PC->PlayerCameraManager->GetCameraLocation() + FVector(0, 0, FCString::Atof(*Args[1]) * 100.f), EMW19Surface::Concrete, 0.f);
+	}));
+
+// snd_dumpBuses: cada submezcla del proyecto, de quién cuelga y si está sonando. Un bus sin padre no se oye.
+static FAutoConsoleCommandWithWorldAndArgs GDumpBusesCommand(TEXT("snd_dumpBuses"), TEXT("Lista las submezclas: padre, hijas, voces, efectos y si suenan."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>&, UWorld* World)
+	{
+		Audio::FMixerDevice* Device = World ? static_cast<Audio::FMixerDevice*>(World->GetAudioDeviceRaw()) : nullptr;
+		if (!Device) return;
+		for (TObjectIterator<USoundSubmixBase> It; It; ++It)
+		{
+			const Audio::FMixerSubmixPtr M = Device->GetSubmixInstance(*It).Pin();
+			if (!M) { UE_LOG(LogKeeper, Display, TEXT("[BUS] %s sin instancia"), *It->GetPathName()); continue; }
+			const Audio::FMixerSubmixPtr P = M->GetParentSubmix().Pin();
+			UE_LOG(LogKeeper, Display, TEXT("[BUS] %s id %u padre %s (%u) hijas %d voces %d cadenas %d suena %d"), *It->GetPathName(), M->GetId(), P ? *P->GetName() : TEXT("-"), P ? P->GetId() : 0u, M->GetChildren().Num(), M->GetNumSourceVoices(), M->GetNumChainEffects(), M->IsRenderingAudio() ? 1 : 0);
+		}
+	}));
 
 // ---------------- Oído aturdido ----------------
 void UMW19AudioComponent::SetDeafness(float Amount, float Tone)

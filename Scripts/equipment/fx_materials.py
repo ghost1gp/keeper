@@ -89,7 +89,7 @@ def add(name):
 
 
 def fog(name):
-    """Bola de humo pareja: cuanto humo cruza el rayo de cada pixel hasta lo que hay detras, con densidad (1 - r2/R2). UV0 = radio y densidad (1/cm), UV1.x = aplastado en Z."""
+    """Bola de humo pareja: cuanto humo cruza el rayo de cada pixel hasta lo que hay detras, con densidad (1 - r2/R2). UV0 = radio y densidad (1/cm), UV1 = aplastado en Z y sol que devuelve."""
     m = Mat(name, blend_mode=BM.BLEND_TRANSLUCENT, translucency_lighting_mode=TL.TLM_VOLUMETRIC_NON_DIRECTIONAL, two_sided=True, disable_depth_test=True)
     pos = m.n('WorldPosition', world_position_shader_offset=U.WorldPositionIncludedOffsets.WPT_CAMERA_RELATIVE)
     cen = m.n('ActorPositionWS', origin_type=U.PositionOrigin.CAMERA_RELATIVE); sd, pd = m.n('SceneDepth'), m.n('PixelDepth')
@@ -101,6 +101,8 @@ float h = sqrt(h2); float t0 = max(-h, -tc); float t1 = min(h, back * s - tc); i
 float I = (1 - b2 / (R * R)) * (t1 - t0) - (t1 * t1 * t1 - t0 * t0 * t0) / (3 * R * R);
 return (1 - exp(-RD.y * max(I, 0) / s)) * V;''', 1, X=(pos, ''), C=(cen, ''), SD=(sd, ''), PD=(pd, ''), RD=(u0, ''), Z=(u1, ''), V=(v, 'A'))
     one, zero = m.n('Constant', r=1.0), m.n('Constant', r=0.0)
+    em = m.code('return V.rgb * Z.y;', 3, V=(v, ''), Z=(u1, ''))   # UV1.y = sol que devuelve
+    m.out(em, P.MP_EMISSIVE_COLOR)
     m.out(v, P.MP_BASE_COLOR); m.out(al, P.MP_OPACITY); m.out(one, P.MP_ROUGHNESS); m.out(zero, P.MP_SPECULAR); m.save(); return m.m
 
 

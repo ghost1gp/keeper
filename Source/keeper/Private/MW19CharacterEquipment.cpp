@@ -35,7 +35,7 @@ static TAutoConsoleVariable<int32> CVarEquipLog(TEXT("cg_equipLog"), 0, TEXT("1 
 namespace
 {
 	/** Dos manos: lo que tarda en bajar el arma, el máximo que tarda en volver y cuánto antes del final ya se puede usar (s). */
-	constexpr float EquipStowTime = 0.12f, EquipReturnMax = 0.45f, EquipReturnLead = 0.1f;
+	constexpr float EquipStowTime = 0.12f, EquipReturnMax = 0.32f, EquipReturnLead = 0.1f;
 	/** Una mano: entrada del gesto del brazo izquierdo (s). */
 	constexpr float EquipGestureIn = 0.12f;
 	/** Alcances de cegadora y aturdidora (cm): 540 y 512 unidades de IW; las propias cuentan solo hasta 256. */

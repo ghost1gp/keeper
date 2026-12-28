@@ -38,6 +38,7 @@ void UMW19AudioComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 		SlideLoopComponent->Stop();
 	}
 	if (DeathsDoorLoop) DeathsDoorLoop->Stop();
+	if (LastDeafness > 0.f || LastDeafTone > 0.f) SetDeafness(0.f, 0.f); // el filtro es de la salida, no de este personaje: no puede quedar puesto
 	Super::EndPlay(EndPlayReason);
 }
 

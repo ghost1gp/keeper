@@ -39,6 +39,8 @@ class USoundAttenuation;
 class UAudioComponent;
 class USceneComponent;
 class USubmixEffectFilterPreset;
+class UMW19BlastLimiterPreset;
+class USoundSubmix;
 enum class EMW19EquipmentKind : uint8;
 enum class EMW19Surface : uint8;
 
@@ -316,6 +318,11 @@ private:
 	TObjectPtr<USoundAttenuation> BlastNearAttenuation;
 	UPROPERTY(Transient)
 	TObjectPtr<USoundAttenuation> BlastFarAttenuation;
+	UPROPERTY(Transient)
+	TObjectPtr<UMW19BlastLimiterPreset> BlastLimiter;
+	int32 BlastBusDevice = INDEX_NONE;
+	/** SMX_Blast con su limitador puesto. Todas las capas de las explosiones salen por ahí. */
+	USoundSubmix* GetBlastBus();
 	UPROPERTY(Transient)
 	TObjectPtr<USubmixEffectFilterPreset> DeafFilter;
 	UPROPERTY(Transient)

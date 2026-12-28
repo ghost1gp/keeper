@@ -42,6 +42,8 @@ namespace
 	constexpr float DeathsDoorEnter = 0.55f, DeathsDoorExit = 0.8f;
 	/** La vista de muerte cae hasta acá sobre el piso (cm), en este tiempo (s). Medido en el video. */
 	constexpr float DeathEyeHeight = 37.f, DeathFallTime = 0.2f;
+	/** Lo que dura la vista fija de atrás al morir con la propia granada (s). Medido en el video 2026-12-26 22-41-39. */
+	constexpr float DeathFarTime = 1.76f;
 	/** Desde cuándo se puede pedir la reaparición (s después de morir). */
 	constexpr float RespawnSkipTime = 1.f;
 }
@@ -103,7 +105,8 @@ float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 	if (Health <= 0.01f)
 	{
 		FMW19KillInfo K;
-		K.Killer = Attacker == this ? nullptr : Attacker;
+		// Con la propia granada uno es su ejecutor (tarjeta y vista de atrás, como MW19); una caída no tiene ninguno.
+		K.Killer = Attacker == this && Kind != EMW19DamageKind::Explosive ? nullptr : Attacker;
 		K.Kind = Kind;
 		K.bHeadshot = bHead && Kind == EMW19DamageKind::Bullet;
 		K.Weapon = Shooter ? Shooter->GetDamageItem(Kind, DamageCauser) : nullptr;
@@ -295,7 +298,7 @@ void AMW19Character::StartDeathCamera(const FVector& Eye)
 	FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19DeathEye), false, this);
 	DeathFloorZ = GetWorld()->LineTraceSingleByChannel(Floor, Eye, Eye - FVector(0.f, 0.f, 2000.f), ECC_Visibility, Q) ? Floor.ImpactPoint.Z : Eye.Z - 160.f;
 	const AActor* Killer = DeathInfo.Kill.Killer;
-	DeathLookAt = (Killer ? Killer->GetActorLocation() : FVector(DeathInfo.Kill.From)) + FVector(0.f, 0.f, 20.f);
+	DeathLookAt = (Killer && Killer != this ? Killer->GetActorLocation() : FVector(DeathInfo.Kill.From)) + FVector(0.f, 0.f, 20.f);
 	DeathCamera->GetCameraComponent()->SetFieldOfView(FirstPersonCamera ? FirstPersonCamera->ToCurrentAspect(UMW19CameraComponent::GetCgFovEffective()) : 80.f);
 	if (bDeathFar)
 	{
@@ -303,7 +306,7 @@ void AMW19Character::StartDeathCamera(const FVector& Eye)
 		const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
 		const FVector Mid(Eye.X, Eye.Y, FMath::Min(DeathFloorZ + 75.f, Eye.Z));
 		FHitResult Wall;
-		const FVector Want = Mid - Yaw.Vector() * 700.f;
+		const FVector Want = Mid - Yaw.Vector() * (700.f + 250.f * FMath::Max(-float(FVector::DotProduct(FVector(DeathInfo.ShotDir), Yaw.Vector())), 0.f)); // si el cuerpo sale para acá, más atrás
 		const FVector Loc = GetWorld()->SweepSingleByChannel(Wall, Mid, Want, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(14.f), Q) && !Wall.bStartPenetrating ? FVector(Wall.Location) : Want;
 		if (FVector::Dist(Loc, Mid) > 250.f)
 		{
@@ -323,7 +326,7 @@ void AMW19Character::TickDeathCamera(float DeltaTime)
 	if (!DeathCamera) return;
 	if (bDeathFirstPerson)
 	{
-		if (DeathTimer < CVarDeathViewTime.GetValueOnGameThread())
+		if (DeathTimer < (bDeathFar ? DeathFarTime : CVarDeathViewTime.GetValueOnGameThread()))
 		{
 			if (bDeathFar) return;
 			const float A = FMath::Square(FMath::Clamp(DeathTimer / DeathFallTime, 0.f, 1.f));

@@ -797,10 +797,12 @@ const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo&
 	const FMW19BakedClip* Clip = nullptr;
 	if (Info.Kill.Kind == EMW19DamageKind::Explosive)
 	{
-		// El número de estos clips es hacia dónde sale el cuerpo (como HitNumpad); en los de corriendo, de dónde vino el estallido.
+		// El número de estos clips es hacia dónde sale el cuerpo (8 = adelante: el estallido fue atrás), al revés que HitNumpad.
+		// En los de corriendo (sdr_mp_strafe_jog_8_..._explode_D) es de dónde vino, igual que HitNumpad. Medido con tag_origin.
+		const int32 Away = 10 - HitNumpad;
 		auto Blast = [&](const FString& Prefix, int32 Variants) -> const FMW19BakedClip*
 		{
-			for (const int32 D : DirOrder(HitNumpad))
+			for (const int32 D : DirOrder(Away))
 			{
 				TArray<const FMW19BakedClip*> Found;
 				if (Variants == 0) { if (const FMW19BakedClip* C = FindClip({ FString::Printf(TEXT("%s_%d"), *Prefix, D) })) Found.Add(C); }
@@ -811,11 +813,11 @@ const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo&
 		};
 		if (Info.bInAir) Clip = Blast(TEXT("sdr_mp_death_inair_explosion"), 0);
 		else if (Info.Stance == EMW19TPStance::Prone) Clip = Blast(TEXT("sdr_com_exposed_prone_death_explode"), 2);
-		else if (Info.Stance == EMW19TPStance::Crouch && HitNumpad == 8) Clip = Blast(TEXT("sdr_com_exposed_crouch_death_explode"), 2);
+		else if (Info.Stance == EMW19TPStance::Crouch && Away == 8) Clip = Blast(TEXT("sdr_com_exposed_crouch_death_explode"), 2);
 		else if (RunNumpad == 8)
 		{
 			TArray<const FMW19BakedClip*> Found;
-			for (int32 V = 1; V <= 3; ++V) if (const FMW19BakedClip* C = FindClip({ FString::Printf(TEXT("sdr_mp_strafe_jog_8_death%02d_explode_%d"), V, 10 - HitNumpad) })) Found.Add(C);
+			for (int32 V = 1; V <= 3; ++V) if (const FMW19BakedClip* C = FindClip({ FString::Printf(TEXT("sdr_mp_strafe_jog_8_death%02d_explode_%d"), V, HitNumpad) })) Found.Add(C);
 			if (Found.Num() > 0) Clip = Found[Info.Variant % Found.Num()];
 		}
 		if (!Clip) Clip = Blast(TEXT("sdr_com_exposed_stand_death_explode"), 2);

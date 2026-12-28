@@ -36,6 +36,7 @@ struct FMW19BatchFog
 {
 	FVector3f Center = FVector3f::ZeroVector;
 	float Radius = 0.f, Density = 0.f, Flatten = 1.f, Alpha = 0.f;
+	float Glow = 0.f;	// luz del sol que devuelve (la luz volumétrica del motor deja el humo al sol a un cuarto de lo que es)
 	FLinearColor Color = FLinearColor::White;
 	/** Cuánta luz llega de A a B (0 = tapado). */
 	float Transmittance(const FVector3f& A, const FVector3f& B) const;
@@ -104,7 +105,8 @@ public:
 		FLinearColor Color0 = FLinearColor::White, Color1 = FLinearColor::White;
 		float Alpha = 1.f, FadeIn = 0.02f, FadeOut = 0.5f;	// FadeIn en segundos; FadeOut = parte de la vida en que empieza a irse
 		float Frame0 = 0.f, Frames = 0.f, FrameEase = 1.f;	// cuadros que recorre en su vida
-		float Glow = 0.f, GlowTime = 0.1f;					// luz propia, se apaga en GlowTime
+		float Glow = 0.f, GlowTime = 0.1f;					// luz propia, se apaga en GlowTime (0 = no se apaga)
+		float Sun = 0.f;									// sol que devuelve el humo (fijo; se suma a Glow)
 		float Soft = 40.f, Stretch = 0.f;					// Stretch: segundos de velocidad que mide de largo (modo Along)
 		uint8 Mode = FMW19BatchSprite::Camera;
 		bool bBounce = false, bAtRest = false;				// escombros: integran y rebotan en el piso
@@ -118,6 +120,7 @@ private:
 	float Age = 0.f, Life = 5.f, FloorZ = -100000.f;
 	float LightPeak = 0.f, LightLife = 0.1f;
 	float FogRadius = 0.f, FogDensity = 0.f;
+	float SunGlow = 0.f;	// luminancia de algo blanco al sol en este lugar; 0 a la sombra
 	int32 WarmFrames = 0;
 	bool bHasFog = false;
 

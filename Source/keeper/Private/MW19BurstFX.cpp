@@ -1,10 +1,15 @@
 // MW19BurstFX.cpp
 #include "MW19BurstFX.h"
+#include "MW19AudioComponent.h"
+#include "MW19Equipment.h"
 #include "Camera/PlayerCameraManager.h"
+#include "Components/DirectionalLightComponent.h"
 #include "Components/PointLightComponent.h"
 #include "DynamicMeshBuilder.h"
+#include "Engine/DirectionalLight.h"
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "MaterialShared.h"
@@ -18,6 +23,7 @@
 #include "SceneView.h"
 
 static TAutoConsoleVariable<float> CVarBurstLight(TEXT("cg_burstLight"), 1.f, TEXT("Luz de las explosiones y los destellos (0 = apagada)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarSmokeSun(TEXT("cg_smokeSun"), 1.f, TEXT("Cuánto se aclara al sol el humo de las granadas (0 = solo la luz volumétrica del motor)."), ECVF_Default);
 
 // ---------------- Niebla ----------------
 float FMW19BatchFog::Transmittance(const FVector3f& A, const FVector3f& B) const
@@ -145,7 +151,7 @@ private:
 		FLinearColor C = F.Color; C.A = F.Alpha;
 		// La posición del actor que ve el material es el centro de la bola.
 		FDynamicMeshBuilder B(View.GetFeatureLevel(), 4, 0, false);
-		const FVector4f Shape(R, F.Density, R, F.Density), Flat(F.Flatten, 0.f, F.Flatten, 0.f);
+		const FVector4f Shape(R, F.Density, R, F.Density), Flat(F.Flatten, F.Glow, F.Flatten, F.Glow);
 		Quad(B, Cam + Dir * Dq - F.Center, Ax, Ay, -Dir, HalfW, HalfH, Shape, Flat, FVector2f::ZeroVector, C.ToFColor(false));
 		B.GetMesh(FTranslationMatrix(Origin + FVector(F.Center)), Data.FogMaterial, SDPG_World, true, false, V, Collector);
 	}
@@ -259,21 +265,36 @@ namespace
 	/** Dirección al azar alrededor de N, a no más de MaxDeg grados. */
 	FVector3f Cone(const FVector3f& N, float MaxDeg) { return FVector3f(FMath::VRandCone(FVector(N), FMath::DegreesToRadians(MaxDeg))); }
 
-	struct FBurstDust { FLinearColor Dust; const TCHAR* Chips; int32 Cols, Rows; FLinearColor ChipTint; };
-	/** Polvo y escombros de cada superficie. */
+	/** Luminancia de una pared blanca de frente al sol en este punto; 0 si algo le hace sombra o no hay sol. */
+	float SunLuminance(const UWorld* World, const FVector& At)
+	{
+		const UDirectionalLightComponent* Sun = nullptr;
+		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
+		{
+			const UDirectionalLightComponent* L = It->GetComponent();
+			if (L && L->IsVisible() && L->bAffectsWorld && (!Sun || L->Intensity > Sun->Intensity)) Sun = L;
+		}
+		if (!Sun) return 0.f;
+		FCollisionQueryParams Q(SCENE_QUERY_STAT(MW19SmokeSun), false);
+		if (World->LineTraceTestByObjectType(At, At - Sun->GetComponentRotation().Vector() * 30000.f, FCollisionObjectQueryParams(ECC_WorldStatic), Q)) return 0.f;
+		return Sun->GetColoredLightBrightness().GetLuminance() / PI;
+	}
+
+	struct FBurstDust { FLinearColor Dust; const TCHAR* Chips; int32 Cols, Rows; FLinearColor ChipTint; float Linger; };
+	/** Polvo y escombros de cada superficie; Linger = cuánto polvo queda flotando (0 a 1). El humo es casi gris: el piso apenas lo tiñe. */
 	FBurstDust BurstDust(EMW19Surface S)
 	{
 		switch (S)
 		{
-		case EMW19Surface::Dirt:	return { FLinearColor(0.21f, 0.155f, 0.105f), TEXT("debris_dirt"), 2, 2, FLinearColor(0.9f, 0.75f, 0.6f) };
-		case EMW19Surface::Grass:	return { FLinearColor(0.2f, 0.16f, 0.105f), TEXT("debris_dirt"), 2, 2, FLinearColor(0.8f, 0.7f, 0.5f) };
-		case EMW19Surface::Sand:	return { FLinearColor(0.42f, 0.33f, 0.22f), TEXT("debris_dirt"), 2, 2, FLinearColor(3.f, 2.4f, 1.7f) };
-		case EMW19Surface::Gravel:	return { FLinearColor(0.3f, 0.27f, 0.235f), TEXT("debris_rocks"), 2, 2, FLinearColor::White };
-		case EMW19Surface::Wood:	return { FLinearColor(0.34f, 0.27f, 0.19f), TEXT("debris_wood"), 2, 2, FLinearColor::White };
+		case EMW19Surface::Dirt:	return { FLinearColor(0.2f, 0.182f, 0.16f), TEXT("debris_dirt"), 2, 2, FLinearColor(0.9f, 0.75f, 0.6f), 0.45f };
+		case EMW19Surface::Grass:	return { FLinearColor(0.19f, 0.183f, 0.165f), TEXT("debris_dirt"), 2, 2, FLinearColor(0.8f, 0.7f, 0.5f), 0.1f };
+		case EMW19Surface::Sand:	return { FLinearColor(0.4f, 0.35f, 0.28f), TEXT("debris_dirt"), 2, 2, FLinearColor(3.f, 2.4f, 1.7f), 0.6f };
+		case EMW19Surface::Gravel:	return { FLinearColor(0.28f, 0.27f, 0.255f), TEXT("debris_rocks"), 2, 2, FLinearColor::White, 0.45f };
+		case EMW19Surface::Wood:	return { FLinearColor(0.3f, 0.28f, 0.25f), TEXT("debris_wood"), 2, 2, FLinearColor::White, 0.3f };
 		case EMW19Surface::Metal:
-		case EMW19Surface::MetalThin: return { FLinearColor(0.2f, 0.19f, 0.18f), TEXT("debris_metal"), 4, 4, FLinearColor::White };
-		case EMW19Surface::Plaster:	return { FLinearColor(0.5f, 0.47f, 0.43f), TEXT("debris_plaster"), 2, 2, FLinearColor::White };
-		default:					return { FLinearColor(0.32f, 0.29f, 0.25f), TEXT("debris_concrete"), 2, 2, FLinearColor::White };
+		case EMW19Surface::MetalThin: return { FLinearColor(0.2f, 0.2f, 0.2f), TEXT("debris_metal"), 4, 4, FLinearColor::White, 0.2f };
+		case EMW19Surface::Plaster:	return { FLinearColor(0.48f, 0.47f, 0.455f), TEXT("debris_plaster"), 2, 2, FLinearColor::White, 0.7f };
+		default:					return { FLinearColor(0.285f, 0.283f, 0.28f), TEXT("debris_concrete"), 2, 2, FLinearColor::White, 0.55f };
 		}
 	}
 }
@@ -308,14 +329,15 @@ void AMW19BurstFX::SetLight(const FLinearColor& Color, float Peak, float Radius,
 	LightPeak = Peak; LightLife = Seconds;
 }
 
-// Fragmentación (MW19/MWII): el fuego se ve ~4 cuadros de 30; a los 0,1 s ya es humo gris y las columnas de polvo crecen medio segundo y se van en ~3,5 s.
-// Semtex: destello más grande y blanco, bola de chispas que cae 0,2 s y una nube de polvo clara y ancha.
+// Medido en MW19 (video 2026-12-26 22-41-39, semtex a 7 m, a 60 cuadros): fuego naranja hasta 0,08 s; a 0,1 s ya es una nube gris oscura de ~7 m;
+// a 0,2 s se abre y se aclara, a 0,4 s queda un velo y a 0,5 s se ve a través. Sobre piso duro (MWII) queda polvo flotando un rato más: Linger.
 void AMW19BurstFX::BuildBlast(const FVector& Normal, EMW19Surface Surface, bool bSemtex)
 {
 	const FVector3f N(Normal), Z = FVector3f::UpVector, Up = (N + Z * 0.6f).GetSafeNormal();
 	const FBurstDust G = BurstDust(Surface);
-	const FLinearColor Dust = bSemtex ? G.Dust * 1.25f : G.Dust, Soot(0.07f, 0.064f, 0.058f);
-	const FLinearColor Mix = Dust * 0.55f + Soot * 0.45f;
+	const FLinearColor Dust = G.Dust, Soot(0.062f, 0.061f, 0.06f);
+	const FLinearColor Mix = Dust * 0.6f + Soot * 0.4f;
+	const float Lit = 0.42f * SunGlow;
 
 	const int32 LRing = Sheet(TEXT("radial"), 8, 8), LDust = Sheet(TEXT("dust_ball"), 8, 4), LWisp = Sheet(TEXT("wispy"), 8, 8), LBill = Sheet(TEXT("billow"), 8, 8),
 		LFlack = Sheet(TEXT("flack"), 8, 4), LFire = Sheet(TEXT("fireball"), 8, 8), LTend = Sheet(TEXT("tendril"), 8, 4), LChip = Sheet(G.Chips, G.Cols, G.Rows),
@@ -324,71 +346,74 @@ void AMW19BurstFX::BuildBlast(const FVector& Normal, EMW19Surface Surface, bool 
 
 	// Destello: uno o dos cuadros.
 	{
-		FPuff& P = Add(LFlash); P.Pos = N * 60.f; P.Life = bSemtex ? 0.075f : 0.055f; P.Size0 = 210.f * K; P.Size1 = 300.f * K; P.Frame0 = FMath::RandRange(0, 7); P.Glow = bSemtex ? 60.f : 34.f; P.GlowTime = 0.f;
-		P.Color0 = P.Color1 = bSemtex ? FLinearColor(1.f, 0.93f, 0.78f) : FLinearColor(1.f, 0.82f, 0.6f); P.Angle = Rnd(0.f, 6.28f); P.Soft = 90.f; P.FadeIn = 0.f; P.FadeOut = 0.4f;
+		FPuff& P = Add(LFlash); P.Pos = N * 60.f; P.Life = bSemtex ? 0.055f : 0.05f; P.Size0 = 110.f * K; P.Size1 = 190.f * K; P.Frame0 = FMath::RandRange(0, 7); P.Glow = bSemtex ? 24.f : 20.f; P.GlowTime = 0.f;
+		P.Color0 = P.Color1 = bSemtex ? FLinearColor(1.f, 0.72f, 0.4f) : FLinearColor(1.f, 0.68f, 0.38f); P.Angle = Rnd(0.f, 6.28f); P.Soft = 90.f; P.FadeIn = 0.f; P.FadeOut = 0.4f;
 	}
 	for (int32 i = 0; i < 2; ++i)
 	{
-		FPuff& P = Add(LBright); P.Pos = N * 70.f + Cone(N, 80.f) * 35.f; P.Life = 0.12f; P.Size0 = 150.f * K; P.Size1 = 235.f * K; P.Frame0 = FMath::RandRange(0, 3); P.Glow = 16.f; P.GlowTime = 0.f;
-		P.Angle = Rnd(0.f, 6.28f); P.Soft = 80.f; P.FadeIn = 0.f; P.FadeOut = 0.35f;
+		FPuff& P = Add(LBright); P.Pos = N * 70.f + Cone(N, 80.f) * 35.f; P.Life = 0.08f; P.Size0 = 100.f * K; P.Size1 = 160.f * K; P.Frame0 = FMath::RandRange(0, 3); P.Glow = 7.f; P.GlowTime = 0.f;
+		P.Color0 = P.Color1 = FLinearColor(1.f, 0.62f, 0.3f); P.Angle = Rnd(0.f, 6.28f); P.Soft = 80.f; P.FadeIn = 0.f; P.FadeOut = 0.35f;
 	}
 	// Bola de fuego que se vuelve humo.
 	for (int32 i = 0; i < 2; ++i)
 	{
 		const FVector3f At = N * 75.f + Cone(N, 85.f) * (i * 70.f);
 		const float A = Rnd(0.f, 6.28f);
-		FPuff& P = Add(LFire); P.Pos = At; P.Vel = Up * 160.f; P.Drag = 3.f; P.Life = Rnd(1.3f, 1.7f); P.Size0 = 150.f * K; P.Size1 = 300.f * K; P.SizeEase = 0.35f; P.Frame0 = 6.f; P.Frames = 57.f; P.FrameEase = 0.8f;
-		P.Color0 = Soot; P.Color1 = Mix; P.Alpha = 0.95f; P.FadeIn = 0.f; P.FadeOut = 0.45f; P.Angle = A; P.Soft = 90.f;
-		FPuff& E = Add(LFireE); E.Pos = At; E.Vel = Up * 160.f; E.Drag = 3.f; E.Life = 0.17f; E.Size0 = 150.f * K; E.Size1 = 215.f * K; E.Frame0 = 6.f; E.Frames = 20.f; E.Glow = 14.f; E.GlowTime = 0.f; E.Angle = A; E.Soft = 60.f; E.FadeIn = 0.f; E.FadeOut = 0.45f;
+		FPuff& P = Add(LFire); P.Pos = At; P.Vel = Up * 420.f; P.Drag = 6.f; P.Life = Rnd(0.46f, 0.6f); P.Size0 = 150.f * K; P.Size1 = 290.f * K; P.SizeEase = 0.3f; P.Frame0 = 6.f; P.Frames = 57.f; P.FrameEase = 0.75f;
+		P.Color0 = Soot; P.Color1 = Mix; P.Sun = Lit; P.Alpha = 0.95f; P.FadeIn = 0.f; P.FadeOut = 0.35f; P.Angle = A; P.Soft = 90.f;
+		FPuff& E = Add(LFireE); E.Pos = At; E.Vel = Up * 420.f; E.Drag = 6.f; E.Life = 0.13f; E.Size0 = 150.f * K; E.Size1 = 215.f * K; E.Frame0 = 6.f; E.Frames = 20.f; E.Glow = 6.5f; E.GlowTime = 0.f; E.Color0 = E.Color1 = FLinearColor(1.f, 0.8f, 0.6f); E.Angle = A; E.Soft = 60.f; E.FadeIn = 0.f; E.FadeOut = 0.45f;
 	}
 	// Estallido de polvo en puntas.
 	for (int32 i = 0; i < 2; ++i)
 	{
-		FPuff& P = Add(LFlack); P.Pos = N * (60.f + 50.f * i); P.Vel = Up * 90.f; P.Drag = 2.5f; P.Life = i ? 1.25f : 0.95f; P.Size0 = 290.f * K; P.Size1 = 400.f * K; P.Frames = 31.f; P.FrameEase = 0.6f;
-		P.Color0 = Mix; P.Color1 = Dust; P.Alpha = 0.9f; P.Angle = Rnd(0.f, 6.28f); P.Soft = 120.f; P.FadeIn = 0.f; P.FadeOut = 0.35f;
+		FPuff& P = Add(LFlack); P.Pos = N * (60.f + 50.f * i); P.Vel = Up * 200.f; P.Drag = 5.f; P.Life = i ? 0.5f : 0.38f; P.Size0 = 290.f * K; P.Size1 = 420.f * K; P.SizeEase = 0.35f; P.Frames = 31.f; P.FrameEase = 0.65f;
+		P.Color0 = Mix; P.Color1 = Dust; P.Sun = Lit; P.Alpha = 0.85f; P.Angle = Rnd(0.f, 6.28f); P.Soft = 120.f; P.FadeIn = 0.f; P.FadeOut = 0.3f;
 	}
 	{
-		FPuff& P = Add(LTend); P.Pos = N * 60.f; P.Vel = Up * 60.f; P.Drag = 1.5f; P.Life = 1.35f; P.Size0 = 330.f * K; P.Size1 = 430.f * K; P.Frames = 31.f; P.FrameEase = 0.55f; P.Color0 = Mix * 0.8f; P.Color1 = Dust; P.Alpha = 0.75f;
-		P.Angle = PI + Rnd(-0.35f, 0.35f); P.Soft = 40.f; P.FadeIn = 0.f; P.FadeOut = 0.4f;
+		FPuff& P = Add(LTend); P.Pos = N * 60.f; P.Vel = Up * 160.f; P.Drag = 4.f; P.Life = 0.55f; P.Size0 = 330.f * K; P.Size1 = 440.f * K; P.SizeEase = 0.35f; P.Frames = 31.f; P.FrameEase = 0.6f; P.Color0 = Mix; P.Color1 = Dust; P.Sun = Lit; P.Alpha = 0.7f;
+		P.Angle = PI + Rnd(-0.35f, 0.35f); P.Soft = 40.f; P.FadeIn = 0.f; P.FadeOut = 0.35f;
 	}
-	// Onda de polvo al ras del piso.
+	// Onda de polvo al ras del piso: es lo último que queda.
 	{
-		FPuff& P = Add(LRing); P.Pos = N * 14.f; P.Axis = N; P.Mode = FMW19BatchSprite::Flat; P.Life = 1.3f; P.Size0 = 420.f * K; P.Size1 = 620.f * K; P.Frames = 60.f; P.FrameEase = 0.5f; P.Color0 = P.Color1 = Dust; P.Alpha = 0.6f; P.Soft = 14.f; P.FadeIn = 0.f; P.FadeOut = 0.4f; P.Angle = Rnd(0.f, 6.28f);
+		FPuff& P = Add(LRing); P.Pos = N * 14.f; P.Axis = N; P.Mode = FMW19BatchSprite::Flat; P.Life = 0.85f + 0.4f * G.Linger; P.Size0 = 420.f * K; P.Size1 = 640.f * K; P.Frames = 60.f; P.FrameEase = 0.5f; P.Color0 = P.Color1 = Dust; P.Sun = Lit; P.Alpha = 0.5f; P.Soft = 14.f; P.FadeIn = 0.f; P.FadeOut = 0.35f; P.Angle = Rnd(0.f, 6.28f);
 	}
-	// Columnas de polvo.
-	for (int32 i = 0; i < 9; ++i)
+	// Nube: llega de golpe hasta donde va a estar (en ~0,1 s) y después sube despacio mientras se abre.
+	for (int32 i = 0; i < 11; ++i)
 	{
-		const FVector3f Dir = Cone(Up, 58.f);
-		FPuff& P = Add(i % 2 ? LBill : LWisp); P.Pos = N * 25.f + Dir * 40.f; P.Vel = Dir * Rnd(500.f, 1250.f) * K; P.Drag = Rnd(3.4f, 5.f); P.Gravity = 40.f; P.Life = Rnd(2.f, 3.7f); P.FrameEase = 1.35f; P.Size0 = Rnd(35.f, 60.f); P.Size1 = Rnd(150.f, 230.f) * K; P.SizeEase = 0.42f;
-		P.Frame0 = i % 2 ? 14.f : 0.f; P.Frames = i % 2 ? 48.f : 62.f; P.Color0 = Mix; P.Color1 = Dust; P.Alpha = 0.85f; P.FadeIn = 0.03f; P.FadeOut = 0.35f; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.35f, 0.35f); P.Soft = 90.f; P.Glow = 1.2f; P.GlowTime = 0.12f;
+		const FVector3f Dir = Cone(Up, 66.f);
+		const float Reach = Rnd(110.f, 330.f) * K, Drag = Rnd(13.f, 18.f);
+		FPuff& P = Add(i % 2 ? LBill : LWisp); P.Pos = N * 40.f + Dir * 40.f; P.Vel = Dir * Reach * Drag; P.Drag = Drag; P.Gravity = -Rnd(900.f, 2000.f); P.Life = Rnd(0.42f, 0.8f); P.Size0 = Rnd(70.f, 100.f); P.Size1 = Rnd(150.f, 235.f) * K; P.SizeEase = 0.32f;
+		P.Frame0 = i % 2 ? 14.f : 4.f; P.Frames = i % 2 ? 48.f : 58.f; P.Color0 = Mix; P.Color1 = Dust; P.Sun = Lit; P.Alpha = 0.85f; P.FadeIn = 0.02f; P.FadeOut = 0.3f; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.4f, 0.4f); P.Soft = 90.f; P.Glow = 1.2f; P.GlowTime = 0.1f;
 	}
-	// Lo que queda flotando.
-	for (int32 i = 0; i < (bSemtex ? 8 : 6); ++i)
+	// Lo que queda flotando: un velo, más o menos según el piso.
+	for (int32 i = 0; i < 7; ++i)
 	{
-		const FVector3f Dir = (Cone(N, 88.f) + Z * 0.15f).GetSafeNormal();
-		FPuff& P = Add(i % 2 ? LDust : LWisp); P.Delay = Rnd(0.f, 0.08f); P.Pos = N * 40.f + Dir * 60.f; P.Vel = Dir * Rnd(260.f, 620.f) * K; P.Drag = 2.6f; P.Life = Rnd(3.4f, 4.7f); P.FrameEase = 1.5f; P.Size0 = 90.f; P.Size1 = Rnd(270.f, 380.f) * K; P.SizeEase = 0.38f;
-		P.Frames = i % 2 ? 27.f : 60.f; P.Color0 = P.Color1 = Dust; P.Alpha = bSemtex ? 0.7f : 0.6f; P.FadeIn = 0.12f; P.FadeOut = 0.35f; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.15f, 0.15f); P.Soft = 130.f;
+		const FVector3f Dir = (Cone(N, 86.f) + Z * 0.15f).GetSafeNormal();
+		const float Drag = Rnd(7.f, 10.f);
+		FPuff& P = Add(i % 2 ? LDust : LWisp); P.Pos = N * 40.f + Dir * 60.f; P.Vel = Dir * Rnd(130.f, 340.f) * K * Drag; P.Drag = Drag; P.Gravity = -Rnd(60.f, 260.f); P.Life = Rnd(0.8f, 1.15f) * (1.f + 1.1f * G.Linger); P.FrameEase = 1.2f; P.Size0 = 110.f; P.Size1 = Rnd(260.f, 370.f) * K; P.SizeEase = 0.35f;
+		P.Frames = i % 2 ? 27.f : 60.f; P.Color0 = P.Color1 = Dust; P.Alpha = 0.14f + 0.24f * G.Linger; P.Sun = Lit; P.FadeIn = 0.1f; P.FadeOut = 0.25f; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.15f, 0.15f); P.Soft = 130.f;
 	}
-	// Chispas.
+	// Chispas: muchas finas y unas pocas largas que se ven volar hasta ~0,3 s.
 	for (int32 i = 0; i < 2; ++i)
 	{
-		FPuff& P = Add(LBurst); P.Pos = N * 70.f; P.Delay = i * 0.035f; P.Life = bSemtex ? 0.24f : 0.12f; P.Size0 = 130.f * K; P.Size1 = 300.f * K; P.SizeEase = 0.6f; P.Gravity = bSemtex ? 900.f : 0.f; P.Frame0 = FMath::RandRange(0, 7); P.Glow = 9.f; P.GlowTime = 0.f; P.Angle = Rnd(0.f, 6.28f); P.FadeIn = 0.f; P.FadeOut = 0.3f;
+		FPuff& P = Add(LBurst); P.Pos = N * 70.f; P.Delay = i * 0.035f; P.Life = bSemtex ? 0.2f : 0.12f; P.Size0 = 130.f * K; P.Size1 = 300.f * K; P.SizeEase = 0.6f; P.Gravity = bSemtex ? 900.f : 0.f; P.Frame0 = FMath::RandRange(0, 7); P.Color0 = P.Color1 = FLinearColor(1.f, 0.78f, 0.5f); P.Glow = 5.5f; P.GlowTime = 0.f; P.Angle = Rnd(0.f, 6.28f); P.FadeIn = 0.f; P.FadeOut = 0.3f;
 	}
 	for (int32 i = 0; i < (bSemtex ? 46 : 26); ++i)
 	{
+		const bool bBig = i % 6 == 0;
 		const FVector3f Dir = Cone(Up, 82.f);
-		FPuff& P = Add(LLong); P.Pos = N * 30.f; P.Vel = Dir * Rnd(1100.f, 2900.f); P.Drag = 3.f; P.Gravity = 1100.f; P.Life = Rnd(0.16f, bSemtex ? 0.55f : 0.4f); P.Mode = FMW19BatchSprite::Along; P.Size0 = P.Size1 = Rnd(2.2f, 5.f); P.Stretch = Rnd(0.02f, 0.038f);
-		P.Frame0 = FMath::RandRange(0, 15); P.Glow = Rnd(8.f, 18.f); P.GlowTime = 0.f; P.FadeIn = 0.f; P.FadeOut = 0.6f; P.Soft = 6.f;
+		FPuff& P = Add(LLong); P.Pos = N * 30.f; P.Vel = Dir * Rnd(bBig ? 1900.f : 1100.f, bBig ? 3600.f : 2900.f); P.Drag = 3.f; P.Gravity = 1100.f; P.Life = bBig ? Rnd(0.2f, 0.36f) : Rnd(0.14f, bSemtex ? 0.42f : 0.34f); P.Mode = FMW19BatchSprite::Along; P.Size0 = P.Size1 = bBig ? Rnd(4.5f, 7.f) : Rnd(2.2f, 4.5f); P.Stretch = bBig ? 0.042f : Rnd(0.02f, 0.034f);
+		P.Color0 = P.Color1 = FLinearColor(1.f, 0.78f, 0.5f); P.Frame0 = FMath::RandRange(0, 15); P.Glow = Rnd(8.f, 18.f); P.GlowTime = 0.f; P.FadeIn = 0.f; P.FadeOut = 0.6f; P.Soft = 6.f;
 	}
-	// Escombros.
-	for (int32 i = 0; i < 22; ++i)
+	// Escombros: pasan volando más de un segundo después de que se fue el humo.
+	for (int32 i = 0; i < 34; ++i)
 	{
-		const FVector3f Dir = Cone(Up, 68.f);
-		FPuff& P = Add(LChip); P.Pos = N * 15.f + Dir * 15.f; P.Vel = Dir * Rnd(420.f, 1350.f); P.Gravity = 980.f; P.Drag = 0.25f; P.Life = Rnd(1.5f, 2.6f); P.Size0 = P.Size1 = FMath::Pow(FMath::FRand(), 2.f) * 5.5f + 1.3f; P.Frame0 = FMath::RandRange(0, G.Cols * G.Rows - 1);
+		const FVector3f Dir = Cone(Up, 62.f);
+		FPuff& P = Add(LChip); P.Pos = N * 15.f + Dir * 15.f; P.Vel = Dir * Rnd(420.f, 1350.f); P.Gravity = 980.f; P.Drag = 0.25f; P.Life = Rnd(1.6f, 2.8f); P.Size0 = P.Size1 = FMath::Pow(FMath::FRand(), 2.f) * 6.5f + 1.4f; P.Frame0 = FMath::RandRange(0, G.Cols * G.Rows - 1);
 		P.Color0 = P.Color1 = G.ChipTint; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-14.f, 14.f); P.Soft = 1.f; P.FadeIn = 0.f; P.FadeOut = 0.85f; P.bBounce = true;
 	}
-	SetLight(bSemtex ? FLinearColor(1.f, 0.83f, 0.58f) : FLinearColor(1.f, 0.6f, 0.3f), bSemtex ? 3600.f : 1700.f, bSemtex ? 1900.f : 1500.f, bSemtex ? 0.17f : 0.14f);
-	Life = 4.9f;
+	SetLight(bSemtex ? FLinearColor(1.f, 0.66f, 0.36f) : FLinearColor(1.f, 0.6f, 0.3f), bSemtex ? 1700.f : 1400.f, bSemtex ? 1700.f : 1500.f, 0.13f);
+	Life = 3.2f;
 }
 
 // Aturdidora y cegadora: un destello blanco y un poco de humo.
@@ -407,7 +432,7 @@ void AMW19BurstFX::BuildPop(const FVector& Normal, bool bStun)
 	for (int32 i = 0; i < (bStun ? 3 : 7); ++i)
 	{
 		const FVector3f Dir = (Cone(N, 85.f) + Z * 0.3f).GetSafeNormal();
-		FPuff& P = Add(LWisp); P.Pos = N * 20.f + Dir * 20.f; P.Vel = Dir * Rnd(120.f, 330.f) + Z * 25.f; P.Drag = 2.8f; P.Life = bStun ? Rnd(0.5f, 0.9f) : Rnd(2.3f, 3.4f); P.FrameEase = 1.4f; P.Size0 = 35.f; P.Size1 = Rnd(130.f, 210.f); P.SizeEase = 0.45f; P.Frames = 60.f; P.Color0 = P.Color1 = Grey; P.Alpha = bStun ? 0.4f : 0.65f; P.FadeIn = 0.04f; P.FadeOut = 0.3f; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.3f, 0.3f); P.Soft = 60.f;
+		FPuff& P = Add(LWisp); P.Pos = N * 20.f + Dir * 20.f; P.Vel = Dir * Rnd(120.f, 330.f) + Z * 25.f; P.Drag = 2.8f; P.Life = bStun ? Rnd(0.5f, 0.9f) : Rnd(2.3f, 3.4f); P.FrameEase = 1.4f; P.Size0 = 35.f; P.Size1 = Rnd(130.f, 210.f); P.SizeEase = 0.45f; P.Frames = 60.f; P.Color0 = P.Color1 = Grey; P.Alpha = bStun ? 0.4f : 0.65f; P.Sun = 0.4f * SunGlow; P.FadeIn = 0.04f; P.FadeOut = 0.3f; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.3f, 0.3f); P.Soft = 60.f;
 	}
 	{
 		FPuff& P = Add(LBurst); P.Pos = N * 25.f; P.Life = 0.1f; P.Size0 = 60.f; P.Size1 = 170.f; P.Frame0 = FMath::RandRange(0, 7); P.Glow = 12.f; P.GlowTime = 0.f; P.Color0 = P.Color1 = FLinearColor(1.f, 0.95f, 0.85f); P.Angle = Rnd(0.f, 6.28f); P.FadeIn = 0.f;
@@ -450,7 +475,7 @@ void AMW19BurstFX::BuildSmoke()
 		P.Pos = FVector3f(0, 0, 60); P.Drag = Rnd(11.f, 15.f); P.Vel = Dir.GetSafeNormal() * D * P.Drag;	// llega con el frenado justo donde tiene que quedar
 		P.Life = SmokeLife - Rnd(0.f, 1.6f); P.Size0 = 60.f; P.Size1 = Rnd(210.f, 330.f) * FMath::Clamp(D / 380.f, 0.45f, 1.f); P.SizeEase = 0.1f;
 		P.Color0 = P.Color1 = Grey * (bDetail ? Rnd(1.04f, 1.14f) : Rnd(0.94f, 1.06f)); P.Color0.A = P.Color1.A = 1.f; P.Alpha = bDetail ? 0.45f : 0.95f; P.FadeIn = 0.05f; P.FadeOut = SmokeFadeStart / SmokeLife * Rnd(0.92f, 1.04f);
-		P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.06f, 0.06f); P.Soft = 160.f; P.Frame0 = bDetail ? Rnd(8.f, 16.f) : Rnd(0.f, 31.f); P.Frames = bDetail ? 30.f : Rnd(60.f, 100.f);
+		P.Sun = 0.45f * SunGlow; P.Angle = Rnd(0.f, 6.28f); P.Spin = Rnd(-0.06f, 0.06f); P.Soft = 160.f; P.Frame0 = bDetail ? Rnd(8.f, 16.f) : Rnd(0.f, 31.f); P.Frames = bDetail ? 30.f : Rnd(60.f, 100.f);
 	}
 	bHasFog = true;
 	FogRadius = FMath::Clamp(Sum / Count * 1.12f, 260.f, SmokeRadius * 0.96f);
@@ -459,6 +484,7 @@ void AMW19BurstFX::BuildSmoke()
 	Batch->Fog.Center = FVector3f(Mean.X * 0.8f, Mean.Y * 0.8f, 90.f);
 	Batch->Fog.Color = Grey;
 	Batch->Fog.Flatten = 1.55f;
+	Batch->Fog.Glow = 0.45f * SunGlow;
 	Life = SmokeLife + 0.2f;
 }
 
@@ -474,6 +500,7 @@ AMW19BurstFX* AMW19BurstFX::Spawn(UWorld* World, const FVector& Location, EMW19B
 	FX->Age = Skip;
 	FHitResult Floor;
 	if (World->LineTraceSingleByObjectType(Floor, Location + Normal * 10.f, Location + Normal * 10.f - FVector(0, 0, 900), FCollisionObjectQueryParams(ECC_WorldStatic), FCollisionQueryParams(SCENE_QUERY_STAT(MW19BurstFloor), false))) FX->FloorZ = Floor.ImpactPoint.Z - Location.Z;
+	FX->SunGlow = SunLuminance(World, Location + Normal * 150.f) * CVarSmokeSun.GetValueOnGameThread();
 	switch (InKind)
 	{
 	case EMW19Burst::Frag: case EMW19Burst::Semtex: FX->BuildBlast(Normal, Surface, InKind == EMW19Burst::Semtex); break;
@@ -562,7 +589,7 @@ void AMW19BurstFX::Evaluate(float Dt)
 		S.Color = FMath::Lerp(P.Color0, P.Color1, K);
 		S.Color.A = P.Alpha * (P.FadeIn > 0.f ? FMath::Min(T / P.FadeIn, 1.f) : 1.f) * (P.FadeOut < 1.f ? 1.f - FMath::SmoothStep(P.FadeOut, 1.f, K) : 1.f);
 		S.Frame = P.Frame0 + P.Frames * FMath::Pow(K, P.FrameEase);
-		S.Glow = P.GlowTime > 0.f ? P.Glow * FMath::Square(FMath::Max(1.f - T / P.GlowTime, 0.f)) : P.Glow;
+		S.Glow = P.Sun + (P.GlowTime > 0.f ? P.Glow * FMath::Square(FMath::Max(1.f - T / P.GlowTime, 0.f)) : P.Glow);
 		S.Soft = P.Soft;
 	}
 	if (bHasFog)
@@ -600,5 +627,7 @@ static FAutoConsoleCommandWithWorldAndArgs GBurstCommand(TEXT("cg_fx"), TEXT("Pr
 			if (!H.bBlockingHit) return;
 		}
 		AMW19BurstFX::Spawn(World, H.ImpactPoint, static_cast<EMW19Burst>(K), H.ImpactNormal, MW19Effects::GetSurface(H));
-		UE_LOG(LogTemp, Display, TEXT("[FX] %s en %s a %.1f m"), Names[K], *H.ImpactPoint.ToCompactString(), FVector::Dist(H.ImpactPoint, From) / 100.f);
+		static const EMW19EquipmentKind Kinds[] = { EMW19EquipmentKind::Frag, EMW19EquipmentKind::Semtex, EMW19EquipmentKind::Flash, EMW19EquipmentKind::Stun, EMW19EquipmentKind::Smoke };
+		if (UMW19AudioComponent* A = UMW19AudioComponent::Local(World)) A->PlayExplosion(Kinds[K], H.ImpactPoint, MW19Effects::GetSurface(H), 0.f);
+		UE_LOG(LogTemp, Display, TEXT("[FX] %s en %s a %.1f m, sol %.2f"), Names[K], *H.ImpactPoint.ToCompactString(), FVector::Dist(H.ImpactPoint, From) / 100.f, SunLuminance(World, H.ImpactPoint + H.ImpactNormal * 150.f));
 	}));

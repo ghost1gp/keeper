@@ -175,7 +175,7 @@ void AMW19HUD::DrawDeath(float CenterX, float CenterY, float UIScale)
 	if (K.Killer)
 	{
 		DrawCard(TEXT("Ejecutor"), NameOf(K.Killer), CenterX, S, FMath::Clamp(T / 0.05f, 0.f, 1.f));
-		DrawAttackers(K, S, 1.f);
+		if (K.Killer != C) DrawAttackers(K, S, 1.f);
 	}
 	// Cuenta para reaparecer (caja azul de puntos) y la tecla para no esperar.
 	if (!bFirst)
