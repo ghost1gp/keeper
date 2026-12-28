@@ -1,4 +1,4 @@
-# Nivel frontend: inicio, operadores, armería y campo de tiro (2026-12-27)
+# Nivel frontend: inicio, operadores, armería y campo de tiro (2026-12-28)
 
 Mapa: `/Game/Maps/frontend/L_Frontend`. Un solo nivel con cinco zonas separadas por oscuridad; la cámara salta de una a otra.
 Referencias: las 4 capturas de Ghost (loadout, PRIMARY WEAPON SELECT, variantes, M4A1 GUNSMITH) y el menú real de MW19 (`mp_frontend10`).
@@ -15,10 +15,16 @@ Referencias: las 4 capturas de Ghost (loadout, PRIMARY WEAPON SELECT, variantes,
 - `MW19Frontend.{h,cpp}`: estados, foco, cámaras, arma expuesta, equipo guardado, entrada al campo de tiro.
 - `MW19FrontendDraw.cpp`: todo el dibujo (Canvas). `MW19FrontendShared.h`: tarjetas y medidas del armero.
 - `MW19UIPaint.h`: piezas compartidas con el HUD: rejilla de cuadraditos, óvalo de luz, filetes, tecla, disco.
+- `MW19MenuPaint.h`: piezas de cualquier página del menú: ficha, foto, fila con flechas (`Row`), cartel de dos botones (`Dialog`).
+- `MW19MatchSetup.{h,cpp}`: los valores de la página «Partida con bots» (mapa, jugadores, nivel, límites).
+
+## Páginas
+- **JUGAR** (la primera): Duelo por equipos, Todos contra todos, Campo de tiro, Salir. Esc pregunta antes de cerrar.
+- **PARTIDA CON BOTS:** cinco filas y COMENZAR; Tab cambia de modo. Sale a negro en 0,3 s y abre el mapa con su pantalla de carga (`MATCH.md`).
 - `MW19WeaponActor`: piezas por ranura (`SetPartOverrides`); `AMW19Character::SetLoadout / GiveWeaponWithParts` (replicado); el arma del piso conserva sus piezas.
 
 ## Consola
-`cg_menu 0-3 | equipo | arma [0|1] | armero [0|1] | arriba|abajo|izq|der|ok|atras|tab | foco n | clase n | pieza DA_wp_… | quitar | quitartodo | jugar | reset`
+`cg_menu 0-3 | equipo | arma [0|1] | armero [0|1] | partida [tdm|ffa] | comenzar | arriba|abajo|izq|der|ok|atras|tab | foco n | clase n | pieza DA_wp_… | quitar | quitartodo | jugar | raton x y | clic | arrastrar dx dy | reset`
 `cg_giveWeapon AR15|Kastov762|MP5 [DA_wp_… …]` entrega el arma con esas piezas.
 
 ## Los cuadraditos y el óvalo (medido en las capturas)

@@ -108,6 +108,10 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
 	TObjectPtr<class UIWWeaponSoundBank> IWSoundBank;
 
+	// Cómo la oyen los demás: grupo de /Game/_main/audio/npcfire (<grupo>_{cls,mech,med,far,dist}_NN). Vacío = el de su clase.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
+	FString RemoteFireSounds;
+
 	// Foley sincronizado con las animaciones (recarga, inspect, raise, drop, selector...).
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Weapon|Audio")
 	TArray<FMW19ActionSoundCue> ActionSounds;

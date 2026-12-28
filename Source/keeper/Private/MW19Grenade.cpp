@@ -6,6 +6,7 @@
 #include "MW19Character.h"
 #include "MW19Combat.h"
 #include "MW19Effects.h"
+#include "MW19Match.h"
 #include "MW19TargetDummy.h"
 #include "Components/AudioComponent.h"
 #include "Components/PointLightComponent.h"
@@ -86,6 +87,7 @@ AMW19Grenade::AMW19Grenade()
 	Mesh->SetupAttachment(Root);
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Mesh->SetGenerateOverlapEvents(false);
+	Mesh->SetCanEverAffectNavigation(false);
 	Mesh->SetReceivesDecals(false);
 	Mesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::OnlyTickPoseWhenRendered;
 }
@@ -479,7 +481,7 @@ void AMW19Grenade::Auth_ThrowerHit(AActor* Victim, const FVector& Point, FName B
 		const float Applied = Victim->TakeDamage(Item->ImpactDamage, FPointDamageEvent(Item->ImpactDamage, Hit, Dir, UMW19DamageMelee::StaticClass()), ThrowerController.Get(), this);
 		Marker = T ? T->ComputeHitMarker(Victim, NAME_None, Applied) : EMW19HitMarker::None;
 	}
-	if (T) T->NotifyHitConfirmed(Marker, Point);
+	if (T && AMW19GameState::AreEnemies(T, Victim)) T->NotifyHitConfirmed(Marker, Point);
 	UE_LOG(LogKeeper, Display, TEXT("[GRENADE] %s: %s a %s en %s"), *GetNameSafe(GetInstigator()), *Item->GetName(), *GetNameSafe(Victim), *Bone.ToString());
 }
 
@@ -557,7 +559,7 @@ void AMW19Grenade::TryPickUp()
 {
 	if (RestAge > KnifeLife) { Destroy(); return; }
 	if (RestAge < 0.35f) return;
-	for (TActorIterator<AMW19Character> It(GetWorld()); It; ++It)
+	for (FMW19Characters It(GetWorld()); It; ++It)
 	{
 		if (It->IsDead() || AMW19Character::MeleeDistance(*It, Pos) > KnifePickupRadius - 20.f) continue;
 		if (!It->Auth_GiveEquipment(Item)) continue; // ya lleva uno
@@ -589,6 +591,7 @@ void AMW19Grenade::Explode()
 			FVector::Dist(Pos, ThrowStart) / 100.f, Bounces, Burst.Surface);
 	}
 	DealDamage();
+	if (AMW19GameMode* G = AMW19GameMode::Get(this)) G->NotifyNoise(Pos, nullptr, Item->Kind == EMW19EquipmentKind::Smoke ? 1500.f : 7000.f);
 	ShowBurst();
 	SetLifeSpan(Item->Kind == EMW19EquipmentKind::Smoke ? AMW19BurstFX::SmokeLife + 0.5f : 2.f);
 	ForceNetUpdate();
@@ -607,14 +610,15 @@ void AMW19Grenade::DealDamage()
 		return !GetWorld()->LineTraceSingleByObjectType(H, Origin, P, OnlyMap, FCollisionQueryParams(SCENE_QUERY_STAT(MW19BlastLOS), true, this));
 	};
 	TArray<AActor*> Targets;
-	for (TActorIterator<AMW19Character> It(GetWorld()); It; ++It) if (!It->IsDead()) Targets.Add(*It);
+	for (FMW19Characters It(GetWorld()); It; ++It) if (!It->IsDead()) Targets.Add(*It);
 	for (TActorIterator<AMW19TargetDummy> It(GetWorld()); It; ++It) if (!It->IsDown()) Targets.Add(*It);
 	for (AActor* A : Targets)
 	{
 		const AMW19Character* C = Cast<AMW19Character>(A);
 		if (Item->StunRadius > 0.f)
 		{
-			// Cegadora y aturdidora: cada máquina se ciega sola (ShowBurst); acá, el aviso para el que la tiró.
+			// Cegadora y aturdidora: cada máquina se ciega sola (ShowBurst); acá, el aviso para el que la tiró. A los compañeros no les hace nada.
+			if (T && C && A != T && !AMW19GameState::AreEnemies(T, C)) continue;
 			const float Seconds = C ? AMW19Character::StunSecondsFor(Item->Kind, Origin, C, A == T) : FVector::Dist(A->GetActorLocation(), Origin) < Item->StunRadius && Visible(A->GetActorLocation() + FVector(0, 0, 60)) ? 1.f : 0.f;
 			if (Seconds > 0.f && T && A != T) T->NotifyHitConfirmed(EMW19HitMarker::Normal, A->GetActorLocation());
 			if (Seconds > 0.f && CVarGrenadeDebug.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[GRENADE]   %s: %.2f s"), *GetNameSafe(A), Seconds);
@@ -671,7 +675,13 @@ void AMW19Grenade::ShowBurst()
 	// Temblor, ceguera y aturdimiento: cada uno en su máquina (y los bots en el servidor).
 	if (Late < 1.f)
 	{
-		for (TActorIterator<AMW19Character> It(W); It; ++It) if (It->IsLocallyControlled() && !It->IsDead()) It->OnBurstNearby(Item->Kind, At + N * 10.f, *It == GetThrower());
+		AMW19Character* T = GetThrower();
+		for (FMW19Characters It(W); It; ++It)
+		{
+			if (!It->IsLocallyControlled() || It->IsDead()) continue;
+			if (Item->StunRadius > 0.f && T && *It != T && !AMW19GameState::AreEnemies(T, *It)) continue;
+			It->OnBurstNearby(Item->Kind, At + N * 10.f, *It == T);
+		}
 	}
 }
 

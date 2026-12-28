@@ -2,6 +2,7 @@
 // Lo que el HUD muestra siempre, con las medidas del video 2026-12-26 21-04-33 (1080p): brújula arriba, arma y munición abajo a la derecha,
 // aviso de recarga bajo la mira y nombre del enemigo que se está mirando. Ver Docs/HUD.md.
 #include "MW19HUD.h"
+#include "MW19Match.h"
 #include "MW19UIPaint.h"
 #include "MW19Character.h"
 #include "MW19CameraComponent.h"
@@ -12,6 +13,7 @@
 #include "CanvasItem.h"
 #include "Engine/Canvas.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "GameFramework/PlayerController.h"
 #include "GameFramework/PlayerState.h"
@@ -71,6 +73,43 @@ void AMW19HUD::DrawCompass(float CenterX, float UIScale) const
 	if (!Place.IsEmpty()) DrawUIText(Place, CenterX, 68.f * S, 12.6f, Orange, S, TEXT("Default"), 0.5f, 0.5f, 1.14f);
 }
 
+// Cada enemigo que dispara es un rombo rojo sobre la brújula: salta a 40 px, se asienta en 24 a los 0,18 s y sigue mientras siga disparando
+// (video 2026-12-26 21-04-33, 49,58-50,18 s). Cuánto queda después del último tiro no se ve en el video: acá, un segundo.
+void AMW19HUD::DrawCompassShots(float CenterX, float UIScale)
+{
+	const APlayerController* PC = GetOwningPlayerController();
+	const APawn* Me = GetOwningPawn();
+	if (CVarCompass.GetValueOnGameThread() == 0 || !PC || !PC->PlayerCameraManager || !Me) return;
+	const float S = UIScale, Now = GetWorld()->GetTimeSeconds(), Yaw = PC->PlayerCameraManager->GetCameraRotation().Yaw;
+	const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
+	for (FMW19Characters It(GetWorld()); It; ++It)
+	{
+		const AMW19Character* E = *It;
+		if (E == Me || E->IsDead() || !AMW19GameState::AreEnemies(Me, E)) { CompassShots.Remove(E); continue; }
+		const uint8 Fire = E->GetTPAnimState().FireCount;
+		FCompassShot* F = CompassShots.Find(E);
+		if (!F) { F = &CompassShots.Add(E); F->Fire = Fire; }
+		if (F->Fire != Fire)
+		{
+			F->Fire = Fire;
+			if (Now - F->Last > 1.5f) F->Since = Now;
+			F->Last = Now;
+		}
+		const FVector To = E->GetActorLocation() - Eye;
+		const float A = 1.f - FMath::Clamp((Now - F->Last - 1.f) / 0.5f, 0.f, 1.f), D = FMath::FindDeltaAngleDegrees(Yaw, static_cast<float>(To.Rotation().Yaw));
+		if (A <= 0.f || To.Size2D() > 9000.f || FMath::Abs(D) > 95.f) continue;
+		static const float At[] = { 0.f, 0.017f, 0.05f, 0.083f, 0.117f, 0.15f, 0.184f }, Px[] = { 23.f, 28.f, 36.f, 40.f, 38.f, 30.f, 24.f };
+		const float T = Now - F->Since;
+		float Size = 24.f;
+		for (int32 i = 1; i < 7; ++i) if (T < At[i]) { Size = FMath::Lerp(Px[i - 1], Px[i], (T - At[i - 1]) / (At[i] - At[i - 1])); break; }
+		const float X = CenterX + 470.f * FMath::Sin(FMath::DegreesToRadians(D * 0.5185f)) * S, Y = 17.f * S;
+		auto Mark = [&](float Side, const FLinearColor& K) { const float W = Side * S * 48.f / 44.f; Tile(*Canvas, Diamond(), X - W * 0.5f, Y - W * 0.5f, W, W, K); };
+		Mark(Size + 1.5f, FLinearColor(0.f, 0.f, 0.f, 0.35f * A));
+		if (Size > 24.5f) Mark(Size, Col(126, 26, 20, 0.85f * A));		// el borde oscuro del salto
+		Mark(FMath::Min(Size, 24.f + (Size - 24.f) * 0.45f), Col(253, 25, 20, A));
+	}
+}
+
 void AMW19HUD::DrawAmmo(float UIScale)
 {
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
@@ -125,7 +164,8 @@ void AMW19HUD::DrawEnemyName(float CenterX, float CenterY, float UIScale)
 	{
 		const AMW19TargetDummy* Dummy = Cast<AMW19TargetDummy>(Hit.GetActor());
 		const AMW19Character* Other = Cast<AMW19Character>(Hit.GetActor());
-		if ((Dummy && !Dummy->IsDown()) || (Other && !Other->IsDead())) { NamedEnemy = Hit.GetActor(); NamedTime = Now; }
+		// Los compañeros llevan su nombre siempre (MW19HUDMatch.cpp).
+		if ((Dummy && !Dummy->IsDown()) || (Other && !Other->IsDead() && AMW19GameState::AreEnemies(Pawn, Other))) { NamedEnemy = Hit.GetActor(); NamedTime = Now; }
 	}
 	const AActor* Enemy = NamedEnemy.Get();
 	const float A = 1.f - FMath::Clamp((Now - NamedTime - 0.1f) / 0.25f, 0.f, 1.f);

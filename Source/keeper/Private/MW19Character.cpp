@@ -1,5 +1,6 @@
 // MW19Character.cpp
 #include "MW19Character.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UnrealClient.h"
 #include "Misc/ScopeExit.h"
 #include "GameFramework/WorldSettings.h"
@@ -39,6 +40,7 @@
 #include "RenderCore.h"
 #include "HAL/IConsoleManager.h"
 #include "MW19HUD.h"
+#include "MW19Match.h"
 #include "MW19WeaponMotion.h"
 #include "MW19TargetDummy.h"
 #include "GameFramework/HUD.h"
@@ -446,10 +448,7 @@ UMW19MovementComponent* AMW19Character::GetMW19Movement() const
 static TAutoConsoleVariable<float> CVarMaxFrameTime(TEXT("cg_maxFrameTime"), 0.05f,
 	TEXT("Tope (s) del tiempo que avanza el mundo en un cuadro (WorldSettings MaxUndilatedFrameTime). Un cuadro lento (carga de una zona del mapa: 100-240 ms) ya no termina de golpe las mezclas de animación. 0 = el del motor (0,4 s)."), ECVF_Default);
 
-static TAutoConsoleVariable<int32> CVarLoadWholeMap(TEXT("cg_loadWholeMap"), 1,
-	TEXT("1 = en mapas con World Partition se cargan todas las zonas al empezar (sin tirones al llegar a una zona nueva). 0 = streaming normal."), ECVF_Default);
-
-static void PreloadGameplayAssets()
+void AMW19Character::PreloadGameplayAssets()
 {
 	// Una vez por proceso: carga en memoria todo lo que el juego pide por ruta o recién al usarlo (efectos, sonidos, gestos y
 	// animaciones de las armas). Antes se cargaba en el cuadro en que se usaba cada cosa por primera vez y el juego se
@@ -459,7 +458,7 @@ static void PreloadGameplayAssets()
 	if (bDone) return;
 	bDone = true;
 	const double T0 = FPlatformTime::Seconds();
-	const TCHAR* Folders[] = { TEXT("/Game/_main/fx"), TEXT("/Game/_main/audio"), TEXT("/Game/_main/placeholder/anim/gesture"), TEXT("/Game/_main/placeholder/anim/wp"), TEXT("/Game/_main/placeholder/weapon/equip") };
+	const TCHAR* Folders[] = { TEXT("/Game/_main/fx"), TEXT("/Game/_main/audio"), TEXT("/Game/_main/placeholder/anim/gesture"), TEXT("/Game/_main/placeholder/anim/wp"), TEXT("/Game/_main/placeholder/weapon/equip"), TEXT("/Game/_main/ui") };
 	// Fuera de un juego empaquetado (modo juego desde el editor) el registro todavía se está escaneando al empezar la
 	// partida: sin esto encontraba 2 assets de unos 1500.
 	{
@@ -478,6 +477,7 @@ static void PreloadGameplayAssets()
 		}
 	}
 	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] %d assets de efectos, sonido y animaciones cargados en %.2f s"), N, FPlatformTime::Seconds() - T0);
+	UMW19BodyAnimInstance::LoadClips();
 }
 
 static TAutoConsoleVariable<int32> CVarTPBodyAnim(TEXT("cg_tpBodyAnim"), 1,
@@ -485,8 +485,23 @@ static TAutoConsoleVariable<int32> CVarTPBodyAnim(TEXT("cg_tpBodyAnim"), 1,
 static TAutoConsoleVariable<int32> CVarOwnerBodyShadow(TEXT("cg_ownerBodyShadow"), 1,
 	TEXT("1 = el cuerpo y la cabeza propios (ocultos para el dueño) proyectan sombra; 0 = la cabeza hace lo que diga el BP para el cuerpo (CastHiddenShadow)."), ECVF_Default);
 
+TArray<TWeakObjectPtr<AMW19Character>> FMW19Characters::All;
+
+FMW19Characters& FMW19Characters::operator++()
+{
+	Now = nullptr;
+	while (!Now && Next < All.Num())
+	{
+		AMW19Character* C = All[Next++].Get();
+		if (C && C->GetWorld() == World) Now = C;
+	}
+	return *this;
+}
+
 void AMW19Character::BeginPlay()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_BeginPlay);
+	FMW19Characters::All.AddUnique(this);
 	Super::BeginPlay();
 	// Sistema de alias de IW: el componente (y su bus) se crea al empezar, no en el primer disparo.
 	if (!IWWeaponAudio)
@@ -536,13 +551,6 @@ void AMW19Character::BeginPlay()
 	{
 		UE_LOG(LogKeeper, Warning, TEXT("[HITZONE] FireTraceChannel = %d, no Bullet: los tiros no van a traer el hueso de los cuerpos"), (int32)FireTraceChannel.GetValue());
 	}
-	// Mapas con World Partition (proto): todas las zonas cargadas desde el principio. Si no, cada zona nueva frenaba el juego
-	// 120-550 ms esperando sus texturas (grabación de Ghost 2026-11-29). cg_loadWholeMap 0 = streaming normal (mapas grandes).
-	if (CVarLoadWholeMap.GetValueOnGameThread() != 0 && GetWorld() && GetWorld()->GetWorldPartition() && GEngine)
-	{
-		GEngine->Exec(GetWorld(), TEXT("wp.Runtime.OverrideRuntimeSpatialHashLoadingRange -grid=0 -range=200000"));
-	}
-
 	// Tope del tiempo de cuadro: con un cuadro de 190 ms la transición sprint -> slide de los brazos se hacía entera de golpe
 	// (mano y arma saltaban 15-22 cm). Con 50 ms el juego va un poco lento en ese cuadro en vez de saltar.
 	if (IsLocalHuman())
@@ -560,12 +568,15 @@ void AMW19Character::BeginPlay()
 		EnsureWeaponSlots();
 		if (!WeaponSlots[1].HasWeapon())
 		{
-			if (UWeaponReceiverDataAsset* Secondary = DefaultSecondaryWeapon.LoadSynchronous())
+			if (SpawnLoadout.IsSet()) GiveWeaponWithParts(SpawnLoadout.Secondary, SpawnLoadout.SecondaryParts, 1);
+			else if (UWeaponReceiverDataAsset* Secondary = DefaultSecondaryWeapon.LoadSynchronous())
 			{
 				GiveWeapon(Secondary, 1, -1, -1);
 			}
 		}
-		GiveMeleeSlots(nullptr);
+		GiveMeleeSlots(SpawnLoadout.Melee);
+		if (SpawnLoadout.Lethal) LethalItem = SpawnLoadout.Lethal;
+		if (SpawnLoadout.Tactical) TacticalItem = SpawnLoadout.Tactical;
 		SetEquipment(LethalItem ? LethalItem.Get() : DefaultLethal.LoadSynchronous(), TacticalItem ? TacticalItem.Get() : DefaultTactical.LoadSynchronous());
 	}
 	EnsureInventoryInput();
@@ -656,11 +667,23 @@ void AMW19Character::BeginPlay()
 	}
 }
 
+// Cada aparición de la persona de esta máquina arranca en negro, como en MW19 (AMW19HUD::DrawSpawnFade). Es el mejor momento para juntar la basura de
+// objetos: ese cuadro largo (~0,1 s) no se ve, y así no cae en medio de un tiroteo (la partida estira el plazo automático).
+void AMW19Character::PawnClientRestart()
+{
+	Super::PawnClientRestart();
+	if (!IsLocalHuman()) return;
+	SpawnFadeStart = GetWorld()->GetTimeSeconds();
+	if (GEngine) GEngine->ForceGarbageCollection(true);
+}
+
 void AMW19Character::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	ShutdownInputRecorder();
+	if (GetWorld() && GetWorld()->bIsTearingDown) CarryAutoTest();		// el motor destruye primero el cuerpo del jugador: no llega como LevelTransition
 	PostArmsAnimTick.UnRegisterTickFunction();
 	PostArmsAnimTick.Target = nullptr;
+	FMW19Characters::All.RemoveAll([this](const TWeakObjectPtr<AMW19Character>& C) { return !C.IsValid() || C.Get() == this; });
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -703,6 +726,7 @@ void AMW19Character::UpdateWeaponTickOrder()
 
 void AMW19Character::PostArmsAnimationUpdate(float DeltaTime)
 {
+	if (!bFirstPersonLive) return;
 	UpdateWeaponTickOrder();
 	UpdateArmsADSAlignment(DeltaTime);
 	ApplySlideWeaponDelta();
@@ -753,6 +777,25 @@ void AMW19Character::ReleaseKickAttacks(float DeltaTime)
 		AimKickVelocity += K.Aim * F; GunKickVel += K.Gun * F; VmKickPosVel += K.Pos * F; HipWristVel += K.Wrist * F; VmKickRollVel += K.Roll * F;
 		if (A >= 1.f) KickAttacks.RemoveAtSwap(i);
 	}
+}
+
+// Los brazos y el arma de primera persona solo los ve quien mira por esos ojos. En los demás personajes quedan sueltos de la cámara, ocultos y sin
+// tick: con 11 bots eran ~2800 transformaciones por cuadro de cartuchos y piezas que nadie ve. La animación de los brazos sigue corriendo: de ella
+// salen los tiempos de recarga, cambio de arma y golpes.
+void AMW19Character::UpdateFirstPersonLive()
+{
+	if (!FirstPersonArmsMesh || !FirstPersonCamera) return;
+	const APlayerController* PC = GetWorld()->GetFirstPlayerController();
+	const bool bLive = IsLocalHuman() || (PC && PC->IsLocalController() && PC->GetViewTarget() == this);
+	const bool bChanged = bLive != bFirstPersonLive;
+	if (!bChanged && (bLive || CurrentWeapon == FirstPersonOffWeapon.Get())) return;
+	bFirstPersonLive = bLive;
+	FirstPersonOffWeapon = bLive ? nullptr : CurrentWeapon.Get();
+	if (bChanged && bLive) FirstPersonArmsMesh->AttachToComponent(FirstPersonCamera, FAttachmentTransformRules::KeepRelativeTransform);
+	else if (bChanged) FirstPersonArmsMesh->DetachFromComponent(FDetachmentTransformRules::KeepRelativeTransform);
+	FirstPersonArmsMesh->SetHiddenInGame(!bLive, /*bPropagateToChildren*/ true);
+	if (!CurrentWeapon) return;
+	for (USkeletalMeshComponent* M : CurrentWeapon->GetAllMeshComponents()) if (M) M->SetComponentTickEnabled(bLive);
 }
 
 void AMW19Character::Tick(float DeltaTime)
@@ -813,10 +856,11 @@ void AMW19Character::Tick(float DeltaTime)
 		if (IsLocalHuman()) TickAutoTest(DeltaTime);
 		return;
 	}
+	UpdateFirstPersonLive();
 	TickHealth(DeltaTime);
 	UpdateWeaponFeel(DeltaTime);
 	// Balas del cargador visibles = munición del HUD.
-	if (CurrentWeapon && WeaponComponent)
+	if (CurrentWeapon && WeaponComponent && bFirstPersonLive)
 	{
 		CurrentWeapon->SetVisibleRounds(WeaponComponent->GetAmmoInMagazine());
 	}
@@ -827,6 +871,7 @@ void AMW19Character::Tick(float DeltaTime)
 	TickEquipment(DeltaTime);
 	UpdateActionCamera();
 	UpdateTPAnimState(DeltaTime);
+	TickRemoteFire(DeltaTime);
 	TickMantleNet(DeltaTime);
 	// Trepando no se apunta (vuelve solo al terminar si se sigue apretando: el bloque de ADS de abajo lo reaplica).
 	if (IsMantling() && bCommittedAimState) CommitAimState(false);
@@ -838,7 +883,7 @@ void AMW19Character::Tick(float DeltaTime)
 
 	// Los brazos arrancan cada frame en su transform base; el sway y la pared se suman abajo y la
 	// alineación de ADS se aplica DESPUÉS de la animación (PostArmsAnimTick → UpdateArmsADSAlignment).
-	if (FirstPersonArmsMesh)
+	if (FirstPersonArmsMesh && bFirstPersonLive)
 	{
 		FirstPersonArmsMesh->SetRelativeTransform(ArmsBaseRelativeTransform);
 	}
@@ -998,8 +1043,11 @@ void AMW19Character::Tick(float DeltaTime)
 			CommitAimState(bAimHeld);
 		}
 	}
-	UpdateWeaponSway(DeltaTime);
-	UpdateWeaponBob(DeltaTime);
+	if (bFirstPersonLive)
+	{
+		UpdateWeaponSway(DeltaTime);
+		UpdateWeaponBob(DeltaTime);
+	}
 	UpdateWallObstruction(DeltaTime);
 	if (FirstPersonArmsMesh)
 	{
@@ -1677,11 +1725,18 @@ void AMW19Character::EquipWeapon(UWeaponReceiverDataAsset* ReceiverData)
 	{
 		return;
 	}
+	// En una partida la primaria que da el Blueprint se cambia por la elegida (llega acá una sola vez, al aparecer).
+	if (SpawnLoadout.IsSet() && !WeaponSlots.IsValidIndex(0))
+	{
+		GiveWeaponWithParts(SpawnLoadout.Primary, SpawnLoadout.PrimaryParts, 0);
+		return;
+	}
 	GiveWeapon(ReceiverData, -1, -1, -1);
 }
 
 void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, bool bPlayRaise)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_SpawnViewmodelWeapon);
 	if (!ReceiverData)
 	{
 		return;
@@ -1832,10 +1887,12 @@ void AMW19Character::RefreshWeaponStats()
 				FScriptArrayHelper Arr(*It, It->ContainerPtrToValuePtr<void>(Data));
 				for (int32 i = 0; i < Arr.Num(); ++i)
 				{
-					if (USoundBase* Snd = Cast<USoundBase>(Inner->GetObjectPropertyValue(Arr.GetRawPtr(i))))
-					{
-						UGameplayStatics::PrimeSound(Snd);
-					}
+					// Una vez cada uno: quedan en memoria, y con 12 jugadores repetirlo en cada aparición costaba 4 ms.
+					static TSet<TObjectKey<USoundBase>> Primed;
+					USoundBase* Snd = Cast<USoundBase>(Inner->GetObjectPropertyValue(Arr.GetRawPtr(i)));
+					bool bAlready = false;
+					if (Snd) Primed.Add(Snd, &bAlready);
+					if (Snd && !bAlready) UGameplayStatics::PrimeSound(Snd);
 				}
 			}
 		};
@@ -1916,7 +1973,7 @@ void AMW19Character::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 void AMW19Character::Input_Move(const FInputActionValue& Value)
 {
 	MW19_REC(Move, Value.Get<FVector2D>())
-	const FVector2D MoveInput = Value.Get<FVector2D>();
+	const FVector2D MoveInput = IsMatchFrozen() ? FVector2D::ZeroVector : Value.Get<FVector2D>();
 
 	if (!Controller) return;
 
@@ -1943,6 +2000,7 @@ void AMW19Character::Input_MoveReleased()
 void AMW19Character::Input_Look(const FInputActionValue& Value)
 {
 	MW19_REC(Look, Value.Get<FVector2D>())
+	if (IsMatchOver()) return;
 	FVector2D RawLookInput = Value.Get<FVector2D>();
 	float YawScale = 1.f, PitchScale = 1.f;
 	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
@@ -1984,8 +2042,12 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 void AMW19Character::Input_SprintPressed()
 {
 	MW19_REC(SprintPressed, FVector2D::ZeroVector)
+	if (IsMatchFrozen()) return;
 	UMW19MovementComponent* Move = GetMW19Movement();
 	if (!Move) return;
+
+	// Con el gatillo apretado no se arranca a correr (la cancelación del slide sí).
+	if (bFireHeld && !IsHoldingMelee() && Move->GetMovementState() != EMW19MovementState::Sliding) return;
 
 	const bool bWasSprinting = Move->GetMovementState() == EMW19MovementState::Sprinting;
 
@@ -2067,6 +2129,7 @@ void AMW19Character::Input_Prone()
 void AMW19Character::Input_JumpOrMantle()
 {
 	MW19_REC(JumpOrMantle, FVector2D::ZeroVector)
+	if (IsMatchFrozen()) return;
 	UMW19MovementComponent* Move = GetMW19Movement();
 	if (!Move || IsMantling()) return;
 
@@ -2291,6 +2354,7 @@ void AMW19Character::Input_AimStart()
 {
 	MW19_REC(AimStart, FVector2D::ZeroVector)
 	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-DEBUG] Input_AimStart en t=%.3f"), GetWorld() ? GetWorld()->GetTimeSeconds() : 0.f);
+	if (IsMatchOver()) return;
 	if (IsHoldingMelee())
 	{
 		RequestMelee(true); // cuchillo y puños no apuntan: clic derecho = el otro ataque
@@ -2373,12 +2437,24 @@ void AMW19Character::CommitAimState(bool bNewIsAiming)
 void AMW19Character::Input_FireStarted()
 {
 	MW19_REC(FireStarted, FVector2D::ZeroVector)
-	if (bDead) return;
+	if (bDead || IsMatchFrozen()) return;
 	// Nuevo apretón de gatillo: se permite otra vez reaccionar al cargador vacío.
 	bEmptyTriggerHandled = false;
 	ShotsThisTriggerPull = 0;
 	bFireHeld = true;
-	if (IsHoldingMelee()) RequestMelee(false);
+	if (IsHoldingMelee()) { RequestMelee(false); return; }
+	// MW19: disparar corta el sprint, y el primer tiro sale cuando el arma terminó de subir (sprint-to-fire). También borra el
+	// pedido que quedaba guardado (apuntando o en un slide): si no, arrancaba a correr con el gatillo apretado.
+	if (UMW19MovementComponent* Move = IsUsingEquipment() ? nullptr : GetMW19Movement())
+	{
+		const bool bWasSprinting = Move->GetMovementState() == EMW19MovementState::Sprinting;
+		Move->StopSprint();
+		if (bWasSprinting && WeaponComponent)
+		{
+			WeaponComponent->NotifySprintEnded();
+			if (UMW19WeaponAnimInstance* Arms = GetArmsAnimInstance()) Arms->CutSprint(WeaponComponent->GetSprintToFireLeft());
+		}
+	}
 }
 
 bool AMW19Character::CanReactToEmptyMagazine() const
@@ -2419,7 +2495,7 @@ void AMW19Character::UpdateEmptyMagazine()
 void AMW19Character::Input_Fire()
 {
 	MW19_REC(Fire, FVector2D::ZeroVector)
-	if (bDead) return;
+	if (bDead || IsMatchFrozen()) return;
 	if (!WeaponComponent || !bFireHeld || Melee.bActive || IsHoldingMelee() || IsUsingEquipment())
 	{
 		return;
@@ -2476,7 +2552,8 @@ void AMW19Character::Input_Fire()
 	if (SlidePhase != 0) bSlideFired = true; // disparar saca el arma del gesto de slide a la pose de cadera
 	const bool bLastRoundInMag = WeaponComponent->IsMagazineEmpty();
 	bPendingEmptyReload = bLastRoundInMag;
-	if (!PlayIWFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine()))
+	// Los tiros de un bot suenan en 3D, como los de cualquier otro (TickRemoteFire).
+	if (IsLocalHuman() && !PlayIWFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine()))
 	{
 		PlayFireSounds(ShotsThisTriggerPull == 0, WeaponComponent->GetAmmoInMagazine());
 	}
@@ -2609,8 +2686,9 @@ void AMW19Character::ApplyAimRecoil(const FVector2D& RecoilDegrees)
 		return;
 	}
 
+	// También a los bots: el retroceso les levanta la mira y la tienen que bajar ellos.
 	AController* PC = GetController();
-	if (!PC || !IsLocalHuman())
+	if (!PC || !OwnsAmmoState())
 	{
 		return;
 	}
@@ -2790,8 +2868,30 @@ float AMW19Character::ComputeShotDamage(float DistanceCm, FName BoneName) const
 	return BaseDamage * Stats.Full.HitZoneMultipliers.Get(ResolveHitZone(BoneName));
 }
 
+FMW19Bullet AMW19Character::MakeBullet(const FVector& Start, const FVector& Dir, const FVector& Eye) const
+{
+	FMW19Bullet B;
+	float SpeedMs = 0.f;
+	if (CurrentWeapon)
+	{
+		const FWeaponBaseStats& Full = CurrentWeapon->GetAggregatedStats().Full;
+		SpeedMs = Full.BulletVelocity;
+		B.PenPowerTotal = B.PenPowerLeft = FMath::Max(Full.Penetration.PenetrationPowerCm, 0.f) * FMath::Max(CVarPenetrationScale.GetValueOnGameThread(), 0.f);
+		B.PenMaxLayers = Full.Penetration.MaxPenetrationSurfaces;
+		B.PenMinDamage = FMath::Clamp(Full.Penetration.MinPenetrationDamageFraction, 0.f, 1.f);
+		B.PenSpreadDeg = FMath::Max(Full.Penetration.PenetrationSpreadDeg, 0.f);
+	}
+	B.Pos = B.StartPos = Start;
+	B.StartDir = Dir;
+	B.Vel = Dir * (SpeedMs > 0.f ? SpeedMs : CVarBulletDefaultSpeed.GetValueOnGameThread()) * 100.f;
+	B.EyePos = Eye;
+	B.bHasEye = true;
+	return B;
+}
+
 void AMW19Character::PerformFireTrace()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_PerformFireTrace);
 	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] PerformFireTrace() llamado. FirstPersonCamera=%s WeaponComponent=%s"),
 		FirstPersonCamera ? TEXT("válido") : TEXT("NULL"),
 		WeaponComponent ? TEXT("válido") : TEXT("NULL"));
@@ -2837,36 +2937,19 @@ void AMW19Character::PerformFireTrace()
 
 	// Balística real (pedido de Ghost): la bala es un proyectil con la velocidad del arma (stats BulletVelocity, m/s),
 	// gravedad y tiempo de vuelo. Se simula por segmentos en StepBullets; el daño llega cuando el segmento choca.
-	const float SpeedCms = FMath::Max(CurrentWeapon ? CurrentWeapon->GetAggregatedStats().Full.BulletVelocity : 0.f, 0.f) > 0.f
-		? CurrentWeapon->GetAggregatedStats().Full.BulletVelocity * 100.f : CVarBulletDefaultSpeed.GetValueOnGameThread() * 100.f;
-	FMW19Bullet NewBullet;
-	if (CurrentWeapon)
-	{
-		const FWeaponPenetrationStats& Pen = CurrentWeapon->GetAggregatedStats().Full.Penetration;
-		NewBullet.PenPowerTotal = NewBullet.PenPowerLeft = FMath::Max(Pen.PenetrationPowerCm, 0.f) * FMath::Max(CVarPenetrationScale.GetValueOnGameThread(), 0.f);
-		NewBullet.PenMaxLayers = Pen.MaxPenetrationSurfaces;
-		NewBullet.PenMinDamage = FMath::Clamp(Pen.MinPenetrationDamageFraction, 0.f, 1.f);
-		NewBullet.PenSpreadDeg = FMath::Max(Pen.PenetrationSpreadDeg, 0.f);
-	}
-	NewBullet.Pos = TraceStart;
-	NewBullet.Vel = FireDirection * SpeedCms;
-	NewBullet.StartPos = TraceStart;
-	NewBullet.StartDir = FireDirection;
-	if (FirstPersonCamera)
-	{
-		NewBullet.EyePos = FirstPersonCamera->GetComponentLocation();
-		NewBullet.bHasEye = true;
-	}
+	FMW19Bullet NewBullet = MakeBullet(TraceStart, FireDirection, FirstPersonCamera->GetComponentLocation());
+	LastShotDir = FireDirection;
 	// Punto de impacto previsto (mismo vuelo sin blancos que se muevan): para la trazadora y OnWeaponFired.
 	FHitResult Hit;
-	FVector HitLocation;
-	const bool bPredictedHit = PredictBulletImpact(NewBullet, Hit, HitLocation);
-	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] Bala %.0f m/s, impacto previsto %s en %s"), SpeedCms / 100.f, bPredictedHit ? TEXT("si") : TEXT("no"), *HitLocation.ToString());
+	FVector HitLocation = TraceStart;
+	const bool bPredictedHit = IsLocalHuman() && PredictBulletImpact(NewBullet, Hit, HitLocation);
+	UE_LOG(LogKeeper, Verbose, TEXT("[MW19-FIRE] Bala %.0f m/s, impacto previsto %s en %s"), NewBullet.Vel.Size() / 100.f, bPredictedHit ? TEXT("si") : TEXT("no"), *HitLocation.ToString());
 	// Primer tramo en este mismo cuadro (sin un cuadro de demora a quemarropa).
 	if (!StepBullet(NewBullet, GetWorld()->GetDeltaSeconds()))
 	{
 		ActiveBullets.Add(NewBullet);
 	}
+	if (!IsLocalHuman()) return; // un bot: lo que se ve del tiro sale de su arma de tercera persona (TickRemoteFire)
 
 	// Punto visual de origen del "cañón" — tag_weapon_focus, el mismo hueso que ya usás para
 	// la alineación de ADS. El disparo REAL salió de la cámara (arriba); esto es solo para
@@ -2932,6 +3015,7 @@ bool AMW19Character::IsTracerRound() const
 
 void AMW19Character::OnBulletImpact(const FHitResult& Hit)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_OnBulletImpact);
 	// El sonido lo pone UMW19AudioComponent (3D logarítmico, LPF por distancia y retardo por velocidad del sonido).
 	MW19Effects::SpawnImpactFX(GetWorld(), Hit, (Hit.TraceEnd - Hit.TraceStart).GetSafeNormal(), !AudioComponent);
 	if (AudioComponent)
@@ -2979,21 +3063,21 @@ void AMW19Character::SpawnWeaponFireFX(const FVector& FireDirection)
 	{
 		if (const USkeletalMeshComponent* BrassComp = FindViewmodelBoneComponent(TEXT("tag_brass")))
 		{
-			const FVector Brass = ViewmodelToVisualWorld(BrassComp->GetSocketLocation(TEXT("tag_brass")));
-			const FRotator View = GetControlRotation();
-			const FVector R = FRotationMatrix(View).GetUnitAxis(EAxis::Y), U = FRotationMatrix(View).GetUnitAxis(EAxis::Z), Fw = View.Vector();
-			FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
-			if (AMW19Casing* C = World->SpawnActor<AMW19Casing>(AMW19Casing::StaticClass(), Brass, FRotator(FMath::FRandRange(0.f, 360.f), View.Yaw + 90.f, 0.f), SP))
-			{
-				if (const UWeaponReceiverDataAsset* WData = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr)
-				{
-					C->SetCasing(WData->CasingMesh, WData->CasingSoundPrefix, WData->CasingScale);
-				}
-				const FVector V = R * FMath::FRandRange(220.f, 320.f) + U * FMath::FRandRange(120.f, 200.f) - Fw * FMath::FRandRange(0.f, 60.f) + GetVelocity();
-				C->Launch(V, FVector(FMath::FRandRange(-900.f, 900.f), FMath::FRandRange(600.f, 1500.f), FMath::FRandRange(-300.f, 300.f)), this, CurrentWeapon);
-			}
+			EjectCasing(ViewmodelToVisualWorld(BrassComp->GetSocketLocation(TEXT("tag_brass"))), GetControlRotation(), CurrentWeapon);
 		}
 	}
+}
+
+void AMW19Character::EjectCasing(const FVector& Where, const FRotator& View, AMW19WeaponActor* From)
+{
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_EjectCasing);
+	const FVector R = FRotationMatrix(View).GetUnitAxis(EAxis::Y), U = FRotationMatrix(View).GetUnitAxis(EAxis::Z), Fw = View.Vector();
+	FActorSpawnParameters SP; SP.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+	AMW19Casing* C = GetWorld()->SpawnActor<AMW19Casing>(AMW19Casing::StaticClass(), Where, FRotator(FMath::FRandRange(0.f, 360.f), View.Yaw + 90.f, 0.f), SP);
+	if (!C) return;
+	if (const UWeaponReceiverDataAsset* WData = From ? From->GetReceiverData() : nullptr) C->SetCasing(WData->CasingMesh, WData->CasingSoundPrefix, WData->CasingScale);
+	const FVector V = R * FMath::FRandRange(220.f, 320.f) + U * FMath::FRandRange(120.f, 200.f) - Fw * FMath::FRandRange(0.f, 60.f) + GetVelocity();
+	C->Launch(V, FVector(FMath::FRandRange(-900.f, 900.f), FMath::FRandRange(600.f, 1500.f), FMath::FRandRange(-300.f, 300.f)), this, From);
 }
 
 bool AMW19Character::TraceBulletSegment(const FVector& A, const FVector& B, FHitResult& OutHit) const
@@ -3172,6 +3256,11 @@ bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 				B.Age += H;
 				continue;
 			}
+			if (B.bCosmetic)
+			{
+				OnBulletImpact(Hit);
+				return true;
+			}
 			const float DmgDist = (B.bHasEye && CVarDamageDistFromEye.GetValueOnGameThread() != 0) ? (float)FVector::Dist(B.EyePos, Hit.ImpactPoint) : B.Traveled;
 			ResolveBulletHit(Hit, B.Vel.GetSafeNormal(), DmgDist, B.DamageScale, B.PenLayers);
 			return true;
@@ -3198,6 +3287,7 @@ bool AMW19Character::StepBullet(FMW19Bullet& B, float Dt)
 
 void AMW19Character::StepBullets(float DeltaTime)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_StepBullets);
 	for (int32 i = ActiveBullets.Num() - 1; i >= 0; --i)
 	{
 		if (StepBullet(ActiveBullets[i], DeltaTime))
@@ -3241,6 +3331,7 @@ void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir,
 			Hit.GetActor() ? *Hit.GetActor()->GetActorLabel() : TEXT("?"));
 	}
 	MW19Ragdoll::HitCorpse(Hit, Dir);
+	if (const AMW19Character* Mate = Cast<AMW19Character>(Hit.GetActor()); Mate && !Mate->IsDead() && !AMW19GameState::AreEnemies(this, Mate)) return; // un compañero: la bala se queda ahí, sin daño ni sangre
 	if (Hit.GetActor())
 	{
 		const float Damage = ComputeShotDamage(DistanceCm, Hit.BoneName) * DamageScale;
@@ -3386,7 +3477,7 @@ void AMW19Character::UpdateWallObstruction(float DeltaTime)
 	// Sin clips de retraído: empuje procedural, solo desde la cadera (en ADS lo resuelve WallADSPullBackDistance sin bajar
 	// ni inclinar el arma, que correría la mira).
 	const float HipWall = WallObstructionAlpha * (1.f - FirstPersonCamera->GetADSAlpha());
-	if (HipWall <= KINDA_SMALL_NUMBER) return;
+	if (HipWall <= KINDA_SMALL_NUMBER || !bFirstPersonLive) return;
 
 	// Se suma encima de la transform que ya dejó el sway este frame (espacio de la cámara:
 	// X = adelante, Z = arriba). Retrae, baja e inclina el cañón hacia abajo.
@@ -3465,7 +3556,7 @@ USoundConcurrency* AMW19Character::GetWeaponConcurrency(TObjectPtr<USoundConcurr
 void AMW19Character::PlayWeaponSoundLayer(const TArray<TObjectPtr<USoundBase>>& Variations, float Volume, USoundConcurrency* Concurrency, float FadeAfterSec,
 	float Pitch, float ReverbSend)
 {
-	if (Volume <= 0.f)
+	if (Volume <= 0.f || !IsLocalHuman()) // en 2D y por el bus del arma propia: nunca las de un bot
 	{
 		return;
 	}
@@ -3692,6 +3783,7 @@ void AMW19Character::GetFireOriginAndDirection(FVector& OutOrigin, FVector& OutD
 {
 	OutOrigin = FirstPersonCamera ? FirstPersonCamera->GetComponentLocation() : GetActorLocation();
 	OutDirection = GetControlRotation().Vector();
+	if (!IsLocalHuman()) return; // sin viewmodel que mirar: del ojo, adonde apunta
 	const float Alpha = FirstPersonCamera ? FMath::Clamp(FirstPersonCamera->GetADSAlpha(), 0.f, 1.f) : 0.f;
 	if (Alpha <= KINDA_SMALL_NUMBER || !CurrentWeapon || CVarADSFireFromSight.GetValueOnGameThread() == 0)
 	{
@@ -4236,6 +4328,7 @@ void AMW19Character::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 	DOREPLIFETIME_CONDITION(AMW19Character, MantleRep, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AMW19Character, MoveRep, COND_SkipOwner);
 	DOREPLIFETIME(AMW19Character, Health);
+	DOREPLIFETIME_CONDITION(AMW19Character, OutOfBoundsEnd, COND_OwnerOnly);
 	DOREPLIFETIME(AMW19Character, LethalItem);
 	DOREPLIFETIME(AMW19Character, TacticalItem);
 	DOREPLIFETIME_CONDITION(AMW19Character, LethalCount, COND_OwnerOnly);
@@ -4411,6 +4504,7 @@ void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
 
 void AMW19Character::UpdateThirdPersonWeapon()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_UpdateThirdPersonWeapon);
 	if (bDead)
 	{
 		// Muerto: el arma está en el piso (pickup), no en las manos.
@@ -4547,6 +4641,7 @@ void AMW19Character::Auth_SwitchWeapon(int32 NewSlot, int32 CurrentAmmoInMagazin
 
 void AMW19Character::TickWeaponSwitch(float DeltaTime)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_TickWeaponSwitch);
 	if (!bSwitchingWeapon)
 	{
 		return;
@@ -4601,6 +4696,7 @@ void AMW19Character::Input_InteractReleased()
 
 void AMW19Character::UpdatePickupFocus(float DeltaTime)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_UpdatePickupFocus);
 	if (!IsLocalHuman() || !GetWorld())
 	{
 		FocusedPickup = nullptr;
@@ -4782,6 +4878,7 @@ AMW19WeaponPickup* AMW19Character::SpawnDroppedWeaponWithParts(UWeaponReceiverDa
 	P->InitPickup(Weapon, InAmmoInMagazine, InReserveAmmo, true);
 	P->Parts = Parts;
 	P->FinishSpawning(T);
+	P->SetLifeSpan(60.f); // como en MW19 (weapons.gsc, deletepickupafterawhile)
 	if (P->CollisionBox && P->CollisionBox->IsSimulatingPhysics())
 	{
 		P->CollisionBox->SetPhysicsLinearVelocity(GetVelocity() * 0.5f + Fwd * 160.f + FVector(0.f, 0.f, 120.f));
@@ -6327,10 +6424,12 @@ static TAutoConsoleVariable<float> CVarFeelBlendTime(TEXT("cg_feelBlendTime"), 0
 void AMW19Character::UpdateWeaponFeel(float DeltaTime)
 {
 	const UWeaponReceiverDataAsset* Data = CurrentWeapon ? CurrentWeapon->GetReceiverData() : nullptr;
+	if (!bFirstPersonLive && bFeelInitialized && FeelOf.Get() == Data) return; // nadie ve la mezcla: alcanza con una vez por arma
+	FeelOf = Data;
 	const FWeaponFeelStats Target = FeelPresetOverride.IsSet() ? FeelPresetOverride.GetValue() : (Data ? Data->Feel : FWeaponFeelStats());
 	if (ShotMotionSet != Target.ShotMotionSet) { ShotMotionSet = Target.ShotMotionSet; ShotTime = 100.f; ShotClipW = ShotSustainW = 0.f; }
 	const float Tau = CVarFeelBlendTime.GetValueOnGameThread();
-	const float A = (!bFeelInitialized || Tau <= 0.f) ? 1.f : 1.f - FMath::Exp(-FMath::Min(DeltaTime, 0.033f) / Tau);
+	const float A = (!bFeelInitialized || Tau <= 0.f || !bFirstPersonLive) ? 1.f : 1.f - FMath::Exp(-FMath::Min(DeltaTime, 0.033f) / Tau);
 	bFeelInitialized = true;
 	for (TFieldIterator<FFloatProperty> It(FWeaponFeelStats::StaticStruct()); It; ++It)
 	{
@@ -6471,7 +6570,8 @@ float AMW19Character::GetHitZoneMultiplier(EWeaponHitZone Zone) const
 
 void AMW19Character::UpdateTPAnimState(float DeltaTime)
 {
-	if (!IsLocalHuman())
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_UpdateTPAnimState);
+	if (!OwnsAmmoState()) // la persona de esta máquina, o un bot en el servidor
 	{
 		return;
 	}
@@ -6672,6 +6772,8 @@ void AMW19Character::UpdateFPBodySun(bool bVisible)
 		FPBodySun->SetIndirectLightingIntensity(0.f);
 		FPBodySun->SetAffectTranslucentLighting(false);
 		FPBodySun->bAffectsWorld = true;
+		// Nunca la luz principal: con la misma prioridad que el sol, el motor podía iluminar el humo y la niebla con esta copia, que no tiene sombras.
+		FPBodySun->ForwardShadingPriority = -2; // directo: la función la recorta a 0 y ahí empata con el sol del mapa
 		FPBodySun->RegisterComponent();
 	}
 	// Sombra del mundo: rayos hacia el sol (ignorando al personaje y sus armas).

@@ -111,6 +111,14 @@ void UMW19WeaponAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			else
 			{
 				NewState = ComputeLocomotionState(GroundSpeed);
+				// El gatillo cortó el sprint: la velocidad tarda en bajar, pero el arma ya está en la cadera.
+				if (bSprintCutByFire)
+				{
+					const UMW19MovementComponent* Cut = Cast<UMW19MovementComponent>(Move);
+					const bool bFast = NewState == EMW19LocomotionAnimState::Sprint || NewState == EMW19LocomotionAnimState::SuperSprint;
+					if (!bFast || (Cut && Cut->GetMovementState() == EMW19MovementState::Sprinting)) bSprintCutByFire = false;
+					else NewState = EMW19LocomotionAnimState::Jog;
+				}
 				// Cambio de sentido con la tecla apretada (W -> S, A -> D): la velocidad pasa por ~0 y caía a Idle, lo que disparaba
 				// moverse -> parar -> arrancar (clips de transición) y el arma tardaba ~1 s en volver a trotar. Con input, mientras la
 				// velocidad todavía va contra la dirección pedida, se sostiene el estado de movimiento.
@@ -895,6 +903,29 @@ void UMW19WeaponAnimInstance::PlayInspect()
 	// Ni esprintando, deslizándose o en el aire: se cortaría en el cuadro siguiente.
 	if (IsInspectBlockedByMovement()) return;
 	TriggerAction(EMW19WeaponAction::Inspect);
+}
+
+void UMW19WeaponAnimInstance::CutSprint(float Seconds)
+{
+	const EMW19LocomotionAnimState From = LogicLocoState;
+	if (From != EMW19LocomotionAnimState::Sprint && From != EMW19LocomotionAnimState::SuperSprint) return;
+	bSprintCutByFire = true;
+	LogicLocoState = EMW19LocomotionAnimState::Jog;
+	LocomotionStateTime = 0.f;
+	if (AirTime > 0.f || bIsAiming || GestureWeight > 0.f || bSlideActive) return;
+	// Entrando al sprint (jog -> sprint a medio camino) no hay clip de vuelta desde esa pose: mezcla corta.
+	const bool bEntering = CurrentAction == EMW19WeaponAction::LocomotionTransition && IsActionRunning();
+	if (bEntering) CurrentAction = EMW19WeaponAction::None;
+	else TryPlayLocomotionTransition(From, EMW19LocomotionAnimState::Jog);
+	if (!bEntering && CurrentAction == EMW19WeaponAction::LocomotionTransition && GetActionDuration() > 0.f)
+	{
+		ActionPlayRate = FMath::Max(ActionPlayRate, GetActionDuration() / FMath::Max(Seconds, 0.05f));
+	}
+	else
+	{
+		bPendingActionInertia = true;
+		PendingInertiaDuration = FMath::Max(Seconds, 0.05f);
+	}
 }
 
 bool UMW19WeaponAnimInstance::IsInspectBlockedByMovement() const

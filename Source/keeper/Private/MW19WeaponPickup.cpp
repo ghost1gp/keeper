@@ -30,6 +30,8 @@ AMW19WeaponPickup::AMW19WeaponPickup()
 	CollisionBox->SetAngularDamping(1.5f);
 	// Caja chica cayendo sobre pisos finos: CCD para que no los atraviese.
 	CollisionBox->BodyInstance.bUseCCD = true;
+	CollisionBox->SetCanEverAffectNavigation(false); // un arma tirada no corta el camino de los bots
+	CollisionBox->SetGenerateOverlapEvents(false);   // nadie los usa: se junta por mirada y distancia
 }
 
 void AMW19WeaponPickup::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const
@@ -128,6 +130,12 @@ void AMW19WeaponPickup::BuildVisual()
 		const FVector Ext = LieOnSide.RotateVector(LocalBox.GetExtent()).GetAbs();
 		CollisionBox->SetBoxExtent(FVector(FMath::Max(Ext.X, 5.f), FMath::Max(Ext.Y, 4.f), FMath::Max(Ext.Z, 4.f)));
 	}
+	// En el piso no se anima: armada la pose, las mallas dejan de actualizarse (16 armas tiradas eran ~110 mallas por cuadro).
+	FTimerHandle Still;
+	GetWorldTimerManager().SetTimer(Still, FTimerDelegate::CreateWeakLambda(Visual.Get(), [V = Visual.Get()]()
+	{
+		for (USkeletalMeshComponent* M : V->GetAllMeshComponents()) if (M) M->SetComponentTickEnabled(false);
+	}), 0.5f, false);
 	UE_LOG(LogKeeper, Display, TEXT("[PICKUP] %s: %s (balas %d + %d) caja %s"), *GetName(), *WeaponData->WeaponName.ToString(),
 		AmmoInMagazine, ReserveAmmo, *CollisionBox->GetUnscaledBoxExtent().ToString());
 }

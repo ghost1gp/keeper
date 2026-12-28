@@ -10,12 +10,18 @@ public class keeper : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "RenderCore", "AudioMixer", "Synthesis", "AnimGraphRuntime", "AnimationCore", "AssetRegistry", "Slate", "SlateCore", "ApplicationCore" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "PhysicsCore", "RHI" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "PhysicsCore", "RHI", "NavigationSystem", "MoviePlayer" });
 
 		// Herramientas de editor (cg_importWeaponAnims): solo en builds con editor.
 		if (Target.bBuildEditor)
 		{
 			PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "AssetRegistry", "AnimGraph", "BlueprintGraph", "Kismet" });
+		}
+
+		// Prueba de cuadros lentos (cg_hitchProbe): módulos cargados y nombres de función.
+		if (Target.Platform == UnrealTargetPlatform.Win64)
+		{
+			PublicSystemLibraries.AddRange(new string[] { "psapi.lib", "dbghelp.lib" });
 		}
 
 		// keeper.h (log category) lives at the module root, outside Public/Private

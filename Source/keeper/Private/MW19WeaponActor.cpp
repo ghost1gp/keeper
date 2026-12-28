@@ -112,6 +112,7 @@ USkeletalMeshComponent* AMW19WeaponActor::GetOrCreatePartComponent(EWeaponPartSl
 	USkeletalMeshComponent* NewComp = NewObject<USkeletalMeshComponent>(this, CompName);
 	NewComp->SetupAttachment(ReceiverMeshComp);
 	NewComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	NewComp->SetCanEverAffectNavigation(false);
 
 	// Marcamos TODAS las piezas como First Person (uniforme) — se probó separar solo las
 	// piezas traseras (Receiver/Magazine/Stock/Grip) del cañón/boca para lograr el efecto de
@@ -716,38 +717,40 @@ void AMW19WeaponActor::SyncWeaponAnimationFromClip(UAnimSequence* ArmsClip, floa
 	SyncPartAnimations(AnimSet, CurrentArmsClipName.IsEmpty() ? -1.f : Time);
 }
 
+// Una sola vez por carpeta de clips: se cargan juntos todos los clips de piezas que existen (Asset Registry). Antes
+// se pedían de a uno con LoadObject en el cuadro en que arrancaba cada acción; aunque el clip no existiera, eso
+// vaciaba la cola de carga (FlushAsyncLoading) y el cuadro duraba ~100 ms: el arma saltaba 10-30 cm de golpe
+// (medido con cg_autoTest lhand en slide+salto, recarga en el aire y sprint). Lo que no está en el registro ya no
+// se busca en disco. La lista vale para todas las armas (antes cada arma nueva volvía a recorrer la carpeta).
+const TMap<FString, UAnimSequence*>& AMW19WeaponActor::PartClipsIn(const FString& Folder)
+{
+	static TMap<FString, TMap<FString, UAnimSequence*>> ByFolder;
+	if (const TMap<FString, UAnimSequence*>* Known = ByFolder.Find(Folder)) return *Known;
+	TMap<FString, UAnimSequence*>& Out = ByFolder.Add(Folder);
+	IAssetRegistry::GetChecked().ScanPathsSynchronous({ Folder }, /*bForceRescan*/ false);
+	TArray<FAssetData> Assets;
+	IAssetRegistry::GetChecked().GetAssetsByPath(FName(*Folder), Assets, /*bRecursive*/ true);
+	for (const FAssetData& A : Assets)
+	{
+		if (A.AssetClassPath != UAnimSequence::StaticClass()->GetClassPathName()) continue;
+		if (UAnimSequence* Seq = Cast<UAnimSequence>(A.GetAsset()))
+		{
+			Seq->AddToRoot(); // la lista es de punteros comunes
+			Out.Add(A.GetObjectPathString(), Seq);
+		}
+	}
+	UE_LOG(LogTemp, Display, TEXT("[WEAPON ANIM] %d clips de piezas cargados de %s"), Out.Num(), *Folder);
+	return Out;
+}
+
 void AMW19WeaponActor::SyncPartAnimations(const UWeaponAnimSet* AnimSet, float Time)
 {
 	if (!AnimSet || AnimSet->WeaponClipsFolder.IsEmpty())
 	{
 		return;
 	}
-	// Una sola vez por carpeta de clips: se cargan juntos todos los clips de piezas que existen (Asset Registry). Antes
-	// se pedían de a uno con LoadObject en el cuadro en que arrancaba cada acción; aunque el clip no existiera, eso
-	// vaciaba la cola de carga (FlushAsyncLoading) y el cuadro duraba ~100 ms: el arma saltaba 10-30 cm de golpe
-	// (medido con cg_autoTest lhand en slide+salto, recarga en el aire y sprint). Lo que no está en el registro ya no
-	// se busca en disco.
-	if (PrewarmedClipsFolder != AnimSet->WeaponClipsFolder)
-	{
-		PrewarmedClipsFolder = AnimSet->WeaponClipsFolder;
-		PrewarmedPartClips.Reset();
-		IAssetRegistry::GetChecked().ScanPathsSynchronous({ AnimSet->WeaponClipsFolder }, /*bForceRescan*/ false);
-		TArray<FAssetData> Assets;
-		IAssetRegistry::GetChecked().GetAssetsByPath(FName(*AnimSet->WeaponClipsFolder), Assets, /*bRecursive*/ true);
-		for (const FAssetData& A : Assets)
-		{
-			if (A.AssetClassPath == UAnimSequence::StaticClass()->GetClassPathName())
-			{
-				PrewarmedPartClips.Add(A.GetObjectPathString(), Cast<UAnimSequence>(A.GetAsset()));
-			}
-		}
-		UE_LOG(LogTemp, Display, TEXT("[WEAPON ANIM] %d clips de piezas cargados de %s"), PrewarmedPartClips.Num(), *AnimSet->WeaponClipsFolder);
-	}
-	auto FindClip = [this](const FString& Path) -> UAnimSequence*
-	{
-		const TObjectPtr<UAnimSequence>* Found = PrewarmedPartClips.Find(Path);
-		return Found ? Found->Get() : nullptr;
-	};
+	const TMap<FString, UAnimSequence*>& Prewarmed = PartClipsIn(AnimSet->WeaponClipsFolder);
+	auto FindClip = [&Prewarmed](const FString& Path) -> UAnimSequence* { return Prewarmed.FindRef(Path); };
 	for (const TPair<EWeaponPartSlot, TObjectPtr<USkeletalMeshComponent>>& Pair : PartMeshComponents)
 	{
 		USkeletalMeshComponent* Comp = Pair.Value;
@@ -1097,6 +1100,7 @@ void AMW19WeaponActor::SetVisibleRounds(int32 Rounds)
 				continue;
 			}
 			UStaticMeshComponent* C = NewObject<UStaticMeshComponent>(this);
+			C->SetCanEverAffectNavigation(false);
 			C->SetStaticMesh(RoundMesh);
 			C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 			C->SetCastShadow(bWorldModel);

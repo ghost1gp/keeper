@@ -9,6 +9,8 @@
 #include "MW19HUD.generated.h"
 
 class UTexture2D;
+struct FSlateFontInfo;
+enum class EMW19DamageKind : uint8;
 
 UCLASS()
 class AMW19HUD : public AHUD
@@ -26,8 +28,12 @@ public:
 	/** Nombre que se muestra de un personaje, bot o maniquí. */
 	static FString NameOf(const AActor* A);
 	/** Icono del arma o equipo de una baja. */
-	static UTexture2D* KillIcon(const struct FMW19KillInfo& K);
+	static UTexture2D* KillIcon(const UObject* Weapon, EMW19DamageKind Kind);
+	/** Tarjeta de jugador de un personaje (0 = la de fábrica). */
+	static int32 CardOf(const AActor* A);
 	static float MeasureUIText(const FString& Text, float CapPx, float UIScale, FName Face = TEXT("Default"));
+	/** La tipografía de DrawUIText, para lo que se dibuja con Slate (pantalla de carga). */
+	static FSlateFontInfo UIFont(float CapPx, float UIScale, FName Face);
 
 	// Texturas de las líneas de la retícula (importadas desde pngs/ con Scripts/import_hud_pngs.py).
 	// Cada una trae dos segmentos con borde oscuro; se recorta uno por UV. Sin textura se dibujan
@@ -99,9 +105,12 @@ private:
 	void DrawPain();
 	void DrawDamageArcs(float CenterX, float CenterY, float UIScale) const;
 	void DrawDeath(float CenterX, float CenterY, float UIScale);
+	void DrawSpawnFade();
 	void DrawFullscreen(const TCHAR* Texture, float Alpha) const;
-	/** Tarjeta de jugador de MW19 abajo en el medio: título, nombre, emblema y tarjeta. */
-	void DrawCard(const FString& Title, const FString& Name, float CenterX, float UIScale, float Alpha) const;
+	/** Tarjeta de jugador de MW19 abajo en el medio: título, nombre, emblema y tarjeta. Left: borde del panel (px de 1920); Zoom: alrededor de su centro. */
+	void DrawCard(const FString& Title, const FString& Name, int32 Card, float CenterX, float UIScale, float Alpha, float Left = 750.f, float Zoom = 1.f) const;
+	/** Emblema (calavera con galones) y tarjeta, de 90 px de alto. K = px de pantalla por px de 1080p. Show < 1: aparecen de a cuadraditos sueltos. */
+	void DrawEmblemAndCard(int32 Card, float X, float Y, float K, float Alpha, float Show = 1.f) const;
 	/** Tabla de arriba a la derecha al morir: quién te pegó, cuánto daño y cuántos impactos (MWII). */
 	void DrawAttackers(const struct FMW19KillInfo& K, float UIScale, float Alpha) const;
 	float DeathCutTime = -100.f;
@@ -111,4 +120,14 @@ private:
 	int32 FeedScore = 0;
 	float FeedScoreTime = -100.f;   // último golpe del número
 	float FeedSeenKill = -1.f;      // HitMarkerTime de la última baja ya anotada
+	/** Puntos que todavía no salieron: MW19 los muestra 0,2 s después del golpe. */
+	struct FPendingScore { float At = 0.f; int32 Points = 0; TArray<FString> Lines; };
+	TArray<FPendingScore> PendingScores;
+	/** Lo de la partida (MW19HUDMatch.cpp). Nulo en práctica. */
+	friend struct FMW19MatchHUD;
+	TSharedPtr<struct FMW19MatchHUD> Match;
+	/** Rombos rojos de los enemigos que disparan, sobre la brújula. */
+	void DrawCompassShots(float CenterX, float UIScale);
+	struct FCompassShot { uint8 Fire = 0; float Since = -100.f, Last = -100.f; };
+	TMap<TWeakObjectPtr<const AActor>, FCompassShot> CompassShots;
 };

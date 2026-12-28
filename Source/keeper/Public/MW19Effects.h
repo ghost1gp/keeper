@@ -24,7 +24,7 @@ namespace MW19Effects
 
 	// Fogonazo frontal + lateral y un poco de humo, donde SE VE la boca del cañón. bADS: más chico y el humo se aparta
 	// de la línea de mira (en MWII/MWIII el humo tapaba la vista y fue muy criticado).
-	void SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, const FVector& Forward, bool bADS, int32 ShotIndexInBurst);
+	void SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, const FVector& Forward, bool bADS, int32 ShotIndexInBurst, float Scale = 1.f);
 
 	// Polvo / chispas según la superficie + sonido de impacto.
 	void SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVector& BulletDir, bool bPlaySound = true);

@@ -406,6 +406,72 @@ static FAutoConsoleCommand GAddShoulderNodeCommand(
 	TEXT("Agrega un Modify Bone (hombro izquierdo) antes del IK de la mano izquierda en ABP_Arms."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&AddShoulderNode));
 
+#include "K2Node_CallFunction.h"
+
+// cg_abpCleanPrints [ruta ABP]: saca los nodos Print String/Print Text de los grafos de eventos (escribían varias líneas de log por personaje y
+// por cuadro) y deja unidos los cables de ejecución. También los nodos puros que solo alimentaban a esos avisos.
+static void CleanPrints(const TArray<FString>& Args)
+{
+	const FString Path = Args.Num() > 0 ? Args[0] : TEXT("/Game/_main/placeholder/anim/agent/ABP_Arms.ABP_Arms");
+	UBlueprint* BP = LoadObject<UBlueprint>(nullptr, *Path);
+	if (!BP) { UE_LOG(LogKeeper, Error, TEXT("[ABPEDIT] no encontré %s"), *Path); return; }
+	TArray<UEdGraph*> Graphs;
+	BP->GetAllGraphs(Graphs);
+	int32 Prints = 0, Loose = 0;
+	for (UEdGraph* G : Graphs)
+	{
+		TArray<UK2Node_CallFunction*> Found;
+		for (UEdGraphNode* N : G->Nodes)
+		{
+			UK2Node_CallFunction* C = Cast<UK2Node_CallFunction>(N);
+			const FName Fn = C ? C->FunctionReference.GetMemberName() : NAME_None;
+			if (Fn == TEXT("PrintString") || Fn == TEXT("PrintText")) Found.Add(C);
+		}
+		for (UK2Node_CallFunction* C : Found)
+		{
+			UEdGraphPin* In = C->GetExecPin();
+			UEdGraphPin* Out = C->GetThenPin();
+			const TArray<UEdGraphPin*> From = In ? In->LinkedTo : TArray<UEdGraphPin*>();
+			UEdGraphPin* To = Out && Out->LinkedTo.Num() ? Out->LinkedTo[0] : nullptr;
+			TSet<UEdGraphNode*> Feeders;
+			for (UEdGraphPin* P : C->Pins) if (P->Direction == EGPD_Input && P != In) for (UEdGraphPin* L : P->LinkedTo) Feeders.Add(L->GetOwningNode());
+			C->BreakAllNodeLinks();
+			for (UEdGraphPin* P : From) if (To) P->MakeLinkTo(To);
+			G->RemoveNode(C);
+			++Prints;
+			// Lo que quedó suelto: nodos puros sin nadie que use sus salidas.
+			while (Feeders.Num())
+			{
+				UEdGraphNode* N = *Feeders.CreateIterator();
+				Feeders.Remove(N);
+				const UK2Node* K = Cast<UK2Node>(N);
+				if (!K || !K->IsNodePure() || N->Pins.ContainsByPredicate([](const UEdGraphPin* P) { return P->Direction == EGPD_Output && P->LinkedTo.Num() > 0; })) continue;
+				for (UEdGraphPin* P : N->Pins) for (UEdGraphPin* L : P->LinkedTo) Feeders.Add(L->GetOwningNode());
+				N->BreakAllNodeLinks();
+				G->RemoveNode(N);
+				++Loose;
+			}
+		}
+		if (Found.Num())
+		{
+			UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT] %s: %d avisos afuera; quedan:"), *G->GetName(), Found.Num());
+			for (const UEdGraphNode* N : G->Nodes) UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT]   %s"), *N->GetNodeTitle(ENodeTitleType::ListView).ToString());
+		}
+	}
+	if (Prints == 0) { UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT] %s no tiene avisos"), *BP->GetName()); return; }
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP);
+	FKismetEditorUtilities::CompileBlueprint(BP);
+	UPackage* Pkg = BP->GetPackage();
+	Pkg->MarkPackageDirty();
+	FSavePackageArgs SaveArgs;
+	SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+	const bool bOk = UPackage::SavePackage(Pkg, BP, *FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension()), SaveArgs);
+	UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT] %s: %d avisos y %d nodos sueltos afuera. Estado %d, guardado=%d"), *BP->GetName(), Prints, Loose, (int32)BP->Status, bOk);
+}
+
+static FAutoConsoleCommand GCleanPrintsCommand(TEXT("cg_abpCleanPrints"), TEXT("Saca los nodos Print String de un blueprint (por defecto ABP_Arms): cg_abpCleanPrints [ruta]"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&CleanPrints));
+
 #include "AnimGraphNode_Root.h"
 #include "AnimGraphNode_LocalToComponentSpace.h"
 #include "AnimGraphNode_ComponentToLocalSpace.h"

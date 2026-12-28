@@ -1,5 +1,6 @@
 // MW19BodyAnimInstance.cpp — ver el header.
 #include "MW19BodyAnimInstance.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "keeper.h"
 #include "MW19Character.h"
 #include "MW19MovementComponent.h"
@@ -14,6 +15,13 @@
 #include "HAL/IConsoleManager.h"
 #include "TwoBoneIK.h"
 #include "MW19WeaponActor.h"
+#include "MW19Equipment.h"
+#include "AssetRegistry/IAssetRegistry.h"
+#if WITH_EDITOR
+#include "Editor.h"
+#endif
+
+TSharedPtr<UMW19BodyAnimInstance::FClipLibrary> UMW19BodyAnimInstance::SharedLibrary;
 
 static TAutoConsoleVariable<int32> CVarTPAnimLog(TEXT("cg_tpAnimLog"), 0,
 	TEXT("1 = escribe [TPANIM] una vez por segundo (velocidad, dirección, pesos de andar, ADS, acción) del cuerpo de tercera persona."), ECVF_Default);
@@ -175,8 +183,9 @@ void UMW19BodyAnimInstance::NativeInitializeAnimation()
 	bInitialized = false;
 }
 
-const FMW19BakedClip* UMW19BodyAnimInstance::BakeSequence(UAnimSequence* Seq, bool bAdditive)
+const FMW19BakedClip* UMW19BodyAnimInstance::BakeSequence(FClipLibrary& Into, UAnimSequence* Seq, bool bAdditive)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_BakeSequence);
 	USkeleton* Sk = Seq ? Seq->GetSkeleton() : nullptr;
 	if (!Sk) return nullptr;
 	const FReferenceSkeleton& R = Sk->GetReferenceSkeleton();
@@ -212,20 +221,39 @@ const FMW19BakedClip* UMW19BodyAnimInstance::BakeSequence(UAnimSequence* Seq, bo
 	const int32 NB = Clip->Bones.Num();
 	Clip->Frames.SetNum(Clip->NumFrames * NB);
 	const float Len = Seq->GetPlayLength();
+	bool bWhole = false;
+#if WITH_EDITOR
+	// Los datos crudos, una pista entera por vez: cuadro por cuadro y hueso por hueso tardaba 16-29 ms por clip.
+	if (bRaw)
+	{
+		TArray<FTransform> Keys;
+		bWhole = true;
+		for (int32 B = 0; B < NB && bWhole; ++B)
+		{
+			Keys.Reset();
+			Seq->GetDataModel()->GetBoneTrackTransforms(Clip->Bones[B], Keys);
+			bWhole = Keys.Num() == Clip->NumFrames;
+			for (int32 F = 0; F < Clip->NumFrames && bWhole; ++F) Clip->Frames[F * NB + B] = FTransform3f(Keys[F]);
+		}
+	}
+#endif
+	if (!bWhole)
 	for (int32 F = 0; F < Clip->NumFrames; ++F)
 	{
 		const double Time = FMath::Min(double(F) / Clip->FrameRate, double(Len));
 		for (int32 B = 0; B < NB; ++B)
 		{
-			Seq->GetBoneTransform(Clip->Frames[F * NB + B], FSkeletonPoseBoneIndex(SkelIndex[B]), Time, bRaw);
+			FTransform T;
+			Seq->GetBoneTransform(T, FSkeletonPoseBoneIndex(SkelIndex[B]), Time, bRaw);
+			Clip->Frames[F * NB + B] = FTransform3f(T);
 		}
 	}
 	if (OriginTrack != INDEX_NONE && Clip->NumFrames > 1)
 	{
-		Clip->RootMotion = Clip->Frames[(Clip->NumFrames - 1) * NB + OriginTrack].GetLocation() - Clip->Frames[OriginTrack].GetLocation();
+		Clip->RootMotion = Clip->Key(Clip->NumFrames - 1, OriginTrack).GetLocation() - Clip->Key(0, OriginTrack).GetLocation();
 	}
 	const FMW19BakedClip* Out = Clip.Get();
-	ClipCache.Add(Seq->GetPathName(), Clip);
+	Into.Add(Seq->GetPathName(), Clip);
 	return Out;
 }
 
@@ -234,7 +262,7 @@ const FMW19BakedClip* UMW19BodyAnimInstance::FindClip(const TArray<FString>& Can
 	for (const FString& Name : Candidates)
 	{
 		const FString Path = ClipFolder / Name;
-		if (const TSharedPtr<FMW19BakedClip>* Cached = ClipCache.Find(Path))
+		if (const TSharedPtr<FMW19BakedClip>* Cached = Clips().Find(Path))
 		{
 			if (Cached->IsValid()) return Cached->Get();
 			continue;
@@ -242,11 +270,11 @@ const FMW19BakedClip* UMW19BodyAnimInstance::FindClip(const TArray<FString>& Can
 		UAnimSequence* Seq = FPackageName::DoesPackageExist(Path) ? LoadObject<UAnimSequence>(nullptr, *(Path + TEXT(".") + Name)) : nullptr;
 		if (!Seq)
 		{
-			ClipCache.Add(Path, nullptr);
+			Clips().Add(Path, nullptr);
 			continue;
 		}
-		const FMW19BakedClip* Clip = BakeSequence(Seq, bAdditive);
-		ClipCache.Add(Path, ClipCache.FindRef(Seq->GetPathName()));
+		const FMW19BakedClip* Clip = BakeSequence(Clips(), Seq, bAdditive);
+		Clips().Add(Path, Clips().FindRef(Seq->GetPathName()));
 		if (Clip) return Clip;
 	}
 	return nullptr;
@@ -323,8 +351,8 @@ const FMW19BakedClip* UMW19BodyAnimInstance::FindAction(const FString& Suffix, c
 		else if (Suffix == TEXT("fire_ads")) Vm = Set->ADSFire.Base;
 	}
 	if (!Vm) return nullptr;
-	if (const TSharedPtr<FMW19BakedClip>* Cached = ClipCache.Find(Vm->GetPathName())) return Cached->Get();
-	return BakeSequence(Vm, false);
+	if (const TSharedPtr<FMW19BakedClip>* Cached = Clips().Find(Vm->GetPathName())) return Cached->Get();
+	return BakeSequence(Clips(), Vm, false);
 }
 
 const TArray<int32>& UMW19BodyAnimInstance::GetBoneMap(const FMW19BakedClip* Clip)
@@ -358,7 +386,7 @@ void UMW19BodyAnimInstance::ApplyClip(const FMW19BakedClip* Clip, float Time, fl
 		if (bUpperOnly && !(UpperBody.IsValidIndex(M) && UpperBody[M])) continue;
 		if (bLowerOnly && UpperBody.IsValidIndex(M) && UpperBody[M]) continue;
 		FTransform T;
-		T.Blend(Clip->Frames[F0 * NB + B], Clip->Frames[F1 * NB + B], A);
+		T.Blend(Clip->Key(F0, B), Clip->Key(F1, B), A);
 		if (Weight >= 0.999f) Pose[M] = T;
 		else Pose[M].BlendWith(T, Weight);
 	}
@@ -377,7 +405,7 @@ void UMW19BodyAnimInstance::ApplyAdditive(const FMW19BakedClip* Clip, float Weig
 		const int32 M = Map[B];
 		if (M < 0 || !Pose.IsValidIndex(M)) continue;
 		FTransform Add;
-		Add.Blend(Clip->Frames[F0 * NB + B], Clip->Frames[F1 * NB + B], F - F0);
+		Add.Blend(Clip->Key(F0, B), Clip->Key(F1, B), F - F0);
 		const FQuat Q = FQuat::Slerp(FQuat::Identity, Add.GetRotation(), Weight);
 		Pose[M].SetRotation((Q * Pose[M].GetRotation()).GetNormalized());
 		Pose[M].AddToTranslation(Add.GetLocation() * Weight);
@@ -833,6 +861,7 @@ const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo&
 
 FString UMW19BodyAnimInstance::PlayDeath(const FMW19DeathInfo& Info)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_PlayDeath);
 	const AActor* Owner = GetOwningActor();
 	if (!Owner) return FString();
 	// Numpad desde donde vino el tiro (8 = de adelante del cuerpo, 6 = de su derecha).
@@ -865,8 +894,7 @@ FVector UMW19BodyAnimInstance::GetDeathClipVelocity() const
 	const USkeletalMeshComponent* Mesh = GetSkelMeshComponent();
 	if (!Mesh || !Death.Clip || DeathOriginTrack == INDEX_NONE || Death.Clip->NumFrames < 2) return FVector::ZeroVector;
 	const int32 F = FMath::Clamp(FMath::RoundToInt(0.2f * Death.Clip->FrameRate), 1, Death.Clip->NumFrames - 1);
-	const int32 NB = Death.Clip->Bones.Num();
-	const FVector D = Death.Clip->Frames[F * NB + DeathOriginTrack].GetLocation() - Death.Clip->Frames[DeathOriginTrack].GetLocation();
+	const FVector D = Death.Clip->Key(F, DeathOriginTrack).GetLocation() - Death.Clip->Key(0, DeathOriginTrack).GetLocation();
 	return Mesh->GetComponentTransform().TransformVectorNoScale(D) * Death.Clip->FrameRate / float(F);
 }
 
@@ -912,8 +940,72 @@ void UMW19BodyAnimInstance::LoadStance(FStanceSet& Set, const TArray<FString>& I
 	}
 }
 
+TSharedPtr<UMW19BodyAnimInstance::FClipLibrary> UMW19BodyAnimInstance::LoadClips()
+{
+	if (SharedLibrary) return SharedLibrary;
+#if WITH_EDITOR
+	// En el editor un clip se puede reimportar entre una prueba y otra: cada una arma los suyos.
+	static bool bHooked = false;
+	if (!bHooked) { bHooked = true; FEditorDelegates::PreBeginPIE.AddLambda([](bool) { SharedLibrary.Reset(); }); }
+#endif
+	SharedLibrary = MakeShared<FClipLibrary>();
+	const double T0 = FPlatformTime::Seconds();
+	const FString& Folder = GetDefault<UMW19BodyAnimInstance>()->ClipFolder;
+	IAssetRegistry::GetChecked().ScanPathsSynchronous({ Folder }, /*bForceRescan*/ false);
+	TArray<FAssetData> Assets;
+	IAssetRegistry::GetChecked().GetAssetsByPath(FName(*Folder), Assets, /*bRecursive*/ false);
+	double LoadTime = 0.0;
+	int64 Bytes = 0;
+	int32 Num = 0;
+	for (const FAssetData& A : Assets)
+	{
+		const double L0 = FPlatformTime::Seconds();
+		UAnimSequence* Seq = Cast<UAnimSequence>(A.GetAsset());
+		LoadTime += FPlatformTime::Seconds() - L0;
+		const FMW19BakedClip* C = Seq ? BakeSequence(*SharedLibrary, Seq, /*bAdditive*/ Seq->GetName().Contains(TEXT("_fire"))) : nullptr;
+		if (!C) continue;
+		SharedLibrary->Add(Folder / Seq->GetName(), SharedLibrary->FindRef(Seq->GetPathName()));
+		Bytes += C->Frames.GetAllocatedSize();
+		++Num;
+	}
+	// Y los de primera persona de cada arma y equipo: la mitad de arriba del cuerpo sale de ellos (GetVMClip).
+	// Si el mapa se abre desde la línea de comandos, el registro todavía no llegó a esta carpeta: faltaban las armas y sus clips se armaban al usarlas.
+	TArray<FAssetData> Items;
+	IAssetRegistry::GetChecked().ScanPathsSynchronous({ TEXT("/Game/_main") }, /*bForceRescan*/ false);
+	IAssetRegistry::GetChecked().GetAssetsByPath(TEXT("/Game/_main"), Items, /*bRecursive*/ false);
+	for (const FAssetData& A : Items)
+	{
+		if (!A.AssetName.ToString().StartsWith(TEXT("DA_"))) continue;
+		const UObject* Item = A.GetAsset();
+		const UWeaponReceiverDataAsset* Gun = Cast<UWeaponReceiverDataAsset>(Item);
+		const UMW19EquipmentDataAsset* Thrown = Cast<UMW19EquipmentDataAsset>(Item);
+		const UWeaponAnimSet* Set = Gun ? Gun->ArmsAnimSet.Get() : (Thrown ? Thrown->ArmsAnimSet.Get() : nullptr);
+		if (!Set) continue;
+		auto Bake = [&Bytes, &Num](const FMW19AnimTriplet& T)
+		{
+			for (UAnimSequence* Seq : { T.Base.Get(), T.PoseL.Get(), T.PoseR.Get() })
+			{
+				if (!Seq || SharedLibrary->Contains(Seq->GetPathName())) continue;
+				if (const FMW19BakedClip* C = BakeSequence(*SharedLibrary, Seq, false)) { Bytes += C->Frames.GetAllocatedSize(); ++Num; }
+			}
+		};
+		for (TFieldIterator<FProperty> It(UWeaponAnimSet::StaticClass()); It; ++It)
+		{
+			// Sueltos y en listas (las variantes del golpe).
+			const FArrayProperty* List = CastField<FArrayProperty>(*It);
+			const FStructProperty* One = CastField<FStructProperty>(List ? List->Inner : *It);
+			if (!One || One->Struct != FMW19AnimTriplet::StaticStruct()) continue;
+			if (!List) Bake(*It->ContainerPtrToValuePtr<FMW19AnimTriplet>(Set));
+			else for (const FMW19AnimTriplet& T : *It->ContainerPtrToValuePtr<TArray<FMW19AnimTriplet>>(Set)) Bake(T);
+		}
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] %d clips del cuerpo: %.2f s de carga + %.2f s de armado, %.0f MB"), Num, LoadTime, FPlatformTime::Seconds() - T0 - LoadTime, Bytes / 1048576.0);
+	return SharedLibrary;
+}
+
 void UMW19BodyAnimInstance::InitClips()
 {
+	Library = LoadClips();
 	// Prioridad estricta por prefijo: wm_ -> iw9_ -> iw8_ -> sdr_ (MWIII trae casi todo lo de pie en iw9; agachado y cuerpo a
 	// tierra solo existen como sdr_mp_ en la librería).
 	LoadStance(Stances[0], { TEXT("wm_stand_idle"), TEXT("iw9_mp_stand_idle_pose"), TEXT("iw8_mp_stand_idle"), TEXT("sdr_mp_stand_idle01") },
@@ -1104,8 +1196,8 @@ void UMW19BodyAnimInstance::MeasureTurnClip(FTurnClip& T) const
 	float PrevT = 0.f, PrevM = 0.f, AccT = 0.f, AccM = 0.f;
 	for (int32 F = 0; F < C->NumFrames; ++F)
 	{
-		const FQuat Tag = TagTrack != INDEX_NONE ? C->Frames[F * NB + TagTrack].GetRotation() : TagRef;
-		const FQuat Main = MainTrack != INDEX_NONE ? C->Frames[F * NB + MainTrack].GetRotation() : MainRef;
+		const FQuat Tag = TagTrack != INDEX_NONE ? C->Key(F, TagTrack).GetRotation() : TagRef;
+		const FQuat Main = MainTrack != INDEX_NONE ? C->Key(F, MainTrack).GetRotation() : MainRef;
 		const FQuat QT = TagParent * Tag * Main;
 		const FQuat QM = TagParent * TagRef * Main;
 		if (F == 0) { Q0T = QT; Q0M = QM; }
@@ -1936,7 +2028,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		{
 			if (UAnimSequence* Pre = MC->GetPreloadedBodyClips()[MantlePrewarmIndex].Get())
 			{
-				if (!ClipCache.Contains(Pre->GetPathName())) BakeSequence(Pre, false);
+				if (!Clips().Contains(Pre->GetPathName())) BakeSequence(Clips(), Pre, false);
 			}
 			++MantlePrewarmIndex;
 		}
@@ -1944,8 +2036,8 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		if (bMantle)
 		{
 			UAnimSequence* Seq = MC->GetCurrentMantleBodyClip();
-			const TSharedPtr<FMW19BakedClip>* Cached = ClipCache.Find(Seq->GetPathName());
-			MantleClip = Cached && Cached->IsValid() ? Cached->Get() : BakeSequence(Seq, false);
+			const TSharedPtr<FMW19BakedClip>* Cached = Clips().Find(Seq->GetPathName());
+			MantleClip = Cached && Cached->IsValid() ? Cached->Get() : BakeSequence(Clips(), Seq, false);
 			const float Dur = FMath::Max(MC->GetMantleDuration(), 0.05f);
 			MantleClipTime = MantleClip ? FMath::Min(MC->GetMantleTimeElapsed(), Dur) * MantleClip->GetLength() / Dur : 0.f;
 		}
@@ -2010,12 +2102,11 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		const int32 Origin = Mesh->GetBoneIndex(TEXT("tag_origin"));
 		if (DeathOriginTrack != INDEX_NONE && Pose.IsValidIndex(Origin) && Death.Clip->NumFrames > 1)
 		{
-			const int32 NB = Death.Clip->Bones.Num();
 			const float F = FMath::Clamp(T * Death.Clip->FrameRate, 0.f, float(Death.Clip->NumFrames - 1));
 			const int32 F0 = FMath::FloorToInt(F), F1 = FMath::Min(F0 + 1, Death.Clip->NumFrames - 1);
 			FTransform Cur;
-			Cur.Blend(Death.Clip->Frames[F0 * NB + DeathOriginTrack], Death.Clip->Frames[F1 * NB + DeathOriginTrack], F - F0);
-			const FTransform& First = Death.Clip->Frames[DeathOriginTrack];
+			Cur.Blend(Death.Clip->Key(F0, DeathOriginTrack), Death.Clip->Key(F1, DeathOriginTrack), F - F0);
+			const FTransform First = Death.Clip->Key(0, DeathOriginTrack);
 			FTransform O = RefPose[Origin];
 			O.SetRotation((First.GetRotation().Inverse() * Cur.GetRotation() * O.GetRotation()).GetNormalized());
 			O.AddToTranslation((Cur.GetLocation() - First.GetLocation()) * DeathW);
@@ -2084,12 +2175,14 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 const FMW19BakedClip* UMW19BodyAnimInstance::GetVMClip(UAnimSequence* Seq)
 {
 	if (!Seq) return nullptr;
-	if (const TSharedPtr<FMW19BakedClip>* Cached = ClipCache.Find(Seq->GetPathName())) return Cached->Get();
-	return BakeSequence(Seq, false);
+	if (const TSharedPtr<FMW19BakedClip>* Cached = Clips().Find(Seq->GetPathName())) return Cached->Get();
+	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] clip armado en plena partida: %s"), *Seq->GetName());	// ~10 ms: falta en LoadClips
+	return BakeSequence(Clips(), Seq, false);
 }
 
 bool UMW19BodyAnimInstance::SetupVM(const UWeaponAnimSet* Set)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_SetupVM);
 	VMSet = nullptr;
 	VMAction = FLayer();
 	VMFire = FLayer();
@@ -2221,7 +2314,7 @@ void UMW19BodyAnimInstance::SampleVM(const FMW19AnimTriplet* Trip, float Time, f
 			const int32 M = Map[B];
 			if (M < 0) continue;
 			FTransform X;
-			X.Blend(Clip->Frames[F0 * NB + B], Clip->Frames[F1 * NB + B], F - F0);
+			X.Blend(Clip->Key(F0, B), Clip->Key(F1, B), F - F0);
 			VMDLoc[M] += X.GetLocation();
 			VMDRot[M] = VMDRot[M] * X.GetRotation();
 			VMTouched[M] = 1;

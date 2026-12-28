@@ -1,5 +1,6 @@
 // MW19Frontend.cpp
 #include "MW19Frontend.h"
+#include "MW19MatchSetup.h"
 #include "MW19FrontendShared.h"
 #include "MW19Character.h"
 #include "MW19WeaponActor.h"
@@ -16,6 +17,7 @@
 #include "GameFramework/PlayerController.h"
 #include "HAL/IConsoleManager.h"
 #include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "Misc/ConfigCacheIni.h"
 #include "Sound/SoundBase.h"
 
@@ -102,7 +104,7 @@ void FMW19WeaponBuild::Set(EWeaponPartSlot Slot, UWeaponPartDataAsset* Part)
 
 static FAutoConsoleCommandWithWorldAndArgs GMenuCommand(
 	TEXT("cg_menu"),
-	TEXT("Menú del nivel frontend: cg_menu [0 inicio | 1 operadores | 2 armería | 3 campo] ; equipo|arma|armero [0|1] (paso de la armería) ; arriba|abajo|izq|der|ok|atras|tab ; foco <n> ; clase <n> ; pieza <DA_wp_...> (montarla) ; quitar|quitartodo ; jugar ; reset (equipo de fábrica)."),
+	TEXT("Menú del nivel frontend: cg_menu [0 inicio | 1 operadores | 2 armería | 3 campo] ; equipo|arma|armero [0|1] (paso de la armería) ; arriba|abajo|izq|der|ok|atras|tab ; partida [tdm|ffa] ; comenzar ; foco <n> ; clase <n> ; pieza <DA_wp_...> (montarla) ; quitar|quitartodo ; jugar ; reset (equipo de fábrica)."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W)
 	{
 		if (AMW19Frontend* F = AMW19Frontend::Get(W)) F->Command(A);
@@ -220,8 +222,8 @@ int32 AMW19Frontend::ShownWeapon() const
 {
 	if (Zone == EMW19FrontendZone::Armeria)
 	{
-		if (Step == EMW19ArmoryStep::Equipo) return Loadout[FMath::Clamp(Focus / 2, 0, 1)];
-		if (Step == EMW19ArmoryStep::Arma) return ClassWeapons.IsValidIndex(Focus) ? ClassWeapons[Focus] : INDEX_NONE;
+		if (Step == EMW19MenuStep::Equipo) return Loadout[FMath::Clamp(Focus / 2, 0, 1)];
+		if (Step == EMW19MenuStep::Arma) return ClassWeapons.IsValidIndex(Focus) ? ClassWeapons[Focus] : INDEX_NONE;
 	}
 	return Loadout[EditRow];
 }
@@ -229,7 +231,7 @@ int32 AMW19Frontend::ShownWeapon() const
 ACameraActor* AMW19Frontend::ViewCamera() const
 {
 	int32 V = static_cast<int32>(Zone);
-	if (Zone == EMW19FrontendZone::Armeria) V = Step == EMW19ArmoryStep::Equipo ? ViewEquipo : (Step == EMW19ArmoryStep::Arma ? ViewArma : ViewArmero);
+	if (Zone == EMW19FrontendZone::Armeria) V = Step == EMW19MenuStep::Equipo ? ViewEquipo : (Step == EMW19MenuStep::Arma ? ViewArma : ViewArmero);
 	return Cameras.IsValidIndex(V) ? Cameras[V] : nullptr;
 }
 
@@ -237,14 +239,14 @@ int32 AMW19Frontend::FocusCount() const
 {
 	switch (Zone)
 	{
-	case EMW19FrontendZone::Inicio: return 3;
+	case EMW19FrontendZone::Inicio: return InSetup() ? FMW19MatchSetup::RowNum + 1 : HomeNum;
 	case EMW19FrontendZone::Operadores: return Operators.Num();
 	case EMW19FrontendZone::Armeria:
 		switch (Step)
 		{
-		case EMW19ArmoryStep::Equipo: return 4;
-		case EMW19ArmoryStep::Arma: return ClassWeapons.Num();
-		case EMW19ArmoryStep::Armero: return NumCards;
+		case EMW19MenuStep::Equipo: return 4;
+		case EMW19MenuStep::Arma: return ClassWeapons.Num();
+		case EMW19MenuStep::Armero: return NumCards;
 		default: return Options.Num();
 		}
 	default: return 0;
@@ -312,7 +314,7 @@ void AMW19Frontend::RefreshWeapon(bool bSpin)
 	AActor* Pivot = bVoid ? VoidPivot : BenchPivot;
 	if (!Weapons.IsValidIndex(Index) || !Pivot || Zone != EMW19FrontendZone::Armeria) return;
 	FMW19WeaponBuild Build = Builds[Index];
-	if (Step == EMW19ArmoryStep::Pieza && Options.IsValidIndex(Focus)) Build.Set(Cards[SlotCard].Slot, Options[Focus]);
+	if (Step == EMW19MenuStep::Pieza && Options.IsValidIndex(Focus)) Build.Set(Cards[SlotCard].Slot, Options[Focus]);
 	FActorSpawnParameters P;
 	P.Owner = this;
 	WeaponActor = GetWorld()->SpawnActor<AMW19WeaponActor>(AMW19WeaponActor::StaticClass(), Pivot->GetActorTransform(), P);
@@ -323,7 +325,7 @@ void AMW19Frontend::RefreshWeapon(bool bSpin)
 	WeaponActor->SetOwnerVisibility(false, false);
 	// Se centra en lo que se ve, no en el origen (que está en la empuñadura). Al elegir una pieza el arma no se corre: vale el centro
 	// que tenía como estaba montada.
-	if (Step != EMW19ArmoryStep::Pieza || bSpin)
+	if (Step != EMW19MenuStep::Pieza || bSpin)
 	{
 		FBox Box(ForceInit);
 		const FTransform T = WeaponActor->GetActorTransform();
@@ -358,20 +360,21 @@ void AMW19Frontend::SetFocus(int32 NewFocus)
 	Play(SoundMove, 0.6f);
 	if (Zone == EMW19FrontendZone::Operadores) ShowOperator(Focus);
 	if (Zone != EMW19FrontendZone::Armeria) return;
-	if (Step == EMW19ArmoryStep::Equipo && Focus / 2 != OldRow) RefreshWeapon(true);
-	else if (Step == EMW19ArmoryStep::Arma) RefreshWeapon(true);
-	else if (Step == EMW19ArmoryStep::Pieza) RefreshWeapon(false);
-	else if (Step == EMW19ArmoryStep::Armero) SlotCard = Focus;
+	if (Step == EMW19MenuStep::Equipo && Focus / 2 != OldRow) RefreshWeapon(true);
+	else if (Step == EMW19MenuStep::Arma) RefreshWeapon(true);
+	else if (Step == EMW19MenuStep::Pieza) RefreshWeapon(false);
+	else if (Step == EMW19MenuStep::Armero) SlotCard = Focus;
 }
 
-void AMW19Frontend::GoTo(EMW19FrontendZone NewZone, EMW19ArmoryStep NewStep, bool bInstant)
+void AMW19Frontend::GoTo(EMW19FrontendZone NewZone, EMW19MenuStep NewStep, bool bInstant)
 {
 	PendingZone = NewZone;
 	PendingStep = NewStep;
 	APlayerController* PC = GetPC();
 	if (bInstant || !PC || !PC->PlayerCameraManager) { Apply(true); return; }
 	if (NewZone == Zone && NewStep == Step && EditRow == ShownRow && !bWantRange) return;
-	auto Bench = [](EMW19ArmoryStep S) { return S == EMW19ArmoryStep::Equipo || S == EMW19ArmoryStep::Arma; };
+	if (!bWantRange && NewZone == EMW19FrontendZone::Inicio && Zone == NewZone) { Apply(false); return; }
+	auto Bench = [](EMW19MenuStep S) { return S == EMW19MenuStep::Equipo || S == EMW19MenuStep::Arma; };
 	// Dentro del mismo decorado la cámara viaja; entre decorados funde a negro.
 	if (!bWantRange && NewZone == EMW19FrontendZone::Armeria && Zone == NewZone && Bench(NewStep) == Bench(Step)) { Apply(false); return; }
 	PC->PlayerCameraManager->StartCameraFade(0.f, 1.f, FadeTime, FLinearColor::Black, false, true);
@@ -381,7 +384,7 @@ void AMW19Frontend::GoTo(EMW19FrontendZone NewZone, EMW19ArmoryStep NewStep, boo
 void AMW19Frontend::Apply(bool bCut)
 {
 	const EMW19FrontendZone OldZone = Zone;
-	const EMW19ArmoryStep OldStep = Step;
+	const EMW19MenuStep OldStep = Step;
 	Zone = PendingZone;
 	Step = PendingStep;
 	ShownRow = EditRow;
@@ -401,7 +404,12 @@ void AMW19Frontend::Apply(bool bCut)
 	{
 		bInMenu = true;
 		SetMenuInput(true);
-		if (Zone == EMW19FrontendZone::Inicio) Focus = 0;
+		if (Zone == EMW19FrontendZone::Inicio)
+		{
+			// Al armar una partida, el foco va a COMENZAR: con lo de la última vez alcanza con apretar dos veces. Al volver, queda en su modo.
+			if (InSetup()) Focus = FMW19MatchSetup::RowNum;
+			else Focus = OldZone == Zone && OldStep == EMW19MenuStep::Partida ? (Setup.Mode == EMW19Mode::FreeForAll ? HomeFree : HomeTeams) : HomeTeams;
+		}
 		if (Zone == EMW19FrontendZone::Operadores) { Focus = OperatorIndex; ShowOperator(OperatorIndex); }
 		if (Zone == EMW19FrontendZone::Campo) { Focus = 0; GiveLoadout(); }			// se ve al jugador de espaldas en el puesto
 		if (Zone == EMW19FrontendZone::Armeria) ApplyStep(OldZone == Zone, OldStep);
@@ -416,25 +424,25 @@ void AMW19Frontend::Apply(bool bCut)
 	LastMouse = FVector2D(-1.f, -1.f);
 }
 
-void AMW19Frontend::ApplyStep(bool bFromArmory, EMW19ArmoryStep OldStep)
+void AMW19Frontend::ApplyStep(bool bFromArmory, EMW19MenuStep OldStep)
 {
 	if (Weapons.Num() == 0) return;
-	const bool bWasVoid = bFromArmory && (OldStep == EMW19ArmoryStep::Pieza || OldStep == EMW19ArmoryStep::Armero);
+	const bool bWasVoid = bFromArmory && (OldStep == EMW19MenuStep::Pieza || OldStep == EMW19MenuStep::Armero);
 	switch (Step)
 	{
-	case EMW19ArmoryStep::Equipo:
-		Focus = bFromArmory ? EditRow * 2 + (OldStep == EMW19ArmoryStep::Armero ? 1 : 0) : 0;
+	case EMW19MenuStep::Equipo:
+		Focus = bFromArmory ? EditRow * 2 + (OldStep == EMW19MenuStep::Armero ? 1 : 0) : 0;
 		RefreshWeapon(true);
 		break;
-	case EMW19ArmoryStep::Arma:
+	case EMW19MenuStep::Arma:
 		SetClass(static_cast<int32>(Weapons[Loadout[EditRow]]->WeaponClass));
 		break;
-	case EMW19ArmoryStep::Armero:
+	case EMW19MenuStep::Armero:
 		Focus = SlotCard;
 		RefreshWeapon(!bWasVoid);
 		MeasureBars(Weapons[Loadout[EditRow]], {}, BaseBars);		// verde y rojo: contra el arma de fábrica
 		break;
-	case EMW19ArmoryStep::Pieza:
+	case EMW19MenuStep::Pieza:
 	{
 		const int32 W = Loadout[EditRow];
 		const UWeaponPartDataAsset* Now = Builds[W].Find(Cards[SlotCard].Slot);
@@ -458,10 +466,10 @@ void AMW19Frontend::ApplyStep(bool bFromArmory, EMW19ArmoryStep OldStep)
 
 void AMW19Frontend::EnterRange()
 {
-	if (!bInMenu || FadeOut >= 0.f) return;
+	if (!bInMenu || IsBusy() || bAskQuit) return;
 	Play(SoundSelect);
 	bWantRange = true;
-	GoTo(EMW19FrontendZone::Campo, EMW19ArmoryStep::Equipo);
+	GoTo(EMW19FrontendZone::Campo, EMW19MenuStep::Equipo);
 }
 
 void AMW19Frontend::BackToMenu()
@@ -472,15 +480,48 @@ void AMW19Frontend::BackToMenu()
 	SetZone(EMW19FrontendZone::Inicio, true);
 }
 
+// ---- Partida ----
+
+void AMW19Frontend::OpenSetup(EMW19Mode Mode)
+{
+	if (!bInMenu || IsBusy()) return;
+	Setup.Load(Mode);
+	SelectTime = 0.f;
+	GoTo(EMW19FrontendZone::Inicio, EMW19MenuStep::Partida);
+}
+
+void AMW19Frontend::StepRow(int32 Row, int32 Dir, bool bWrap)
+{
+	if (Row < 0 || Row >= FMW19MatchSetup::RowNum) return;
+	if (!Setup.Step(Row, Dir, bWrap)) return;
+	Play(SoundMove, 0.6f);
+	if (Row == FMW19MatchSetup::RowMap) SelectTime = 0.f;
+}
+
+void AMW19Frontend::StartMatch()
+{
+	if (!bInMenu || IsBusy() || !InSetup()) return;
+	Play(SoundEquip);
+	SaveLoadout();		// la partida lee el equipo de los ajustes: sin haber entrado nunca a la armería no había nada guardado
+	LeaveTime = 0.f;
+}
+
 // ---- Navegación ----
 
 void AMW19Frontend::Move(int32 DX, int32 DY)
 {
-	if (!bInMenu || FadeOut >= 0.f) return;
+	if (!bInMenu || IsBusy()) return;
+	if (bAskQuit)
+	{
+		const int32 New = FMath::Clamp(QuitFocus + (DX ? DX : DY), 0, 1);
+		if (New != QuitFocus) { QuitFocus = New; Play(SoundMove, 0.6f); }
+		return;
+	}
+	if (InSetup() && DX) { StepRow(Focus, DX, false); return; }
 	if (Zone == EMW19FrontendZone::Operadores) { if (DX && Operators.Num()) SetFocus((OperatorIndex + DX + Operators.Num()) % Operators.Num()); return; }
 	if (Zone != EMW19FrontendZone::Armeria) { SetFocus(Focus + DY); return; }
-	if (Step == EMW19ArmoryStep::Equipo) SetFocus(DY ? Focus + 2 * DY : (DX > 0 ? (Focus | 1) : (Focus & ~1)));
-	else if (Step == EMW19ArmoryStep::Armero)
+	if (Step == EMW19MenuStep::Equipo) SetFocus(DY ? Focus + 2 * DY : (DX > 0 ? (Focus | 1) : (Focus & ~1)));
+	else if (Step == EMW19MenuStep::Armero)
 	{
 		if (DX) SetFocus(Focus < TopCards ? FMath::Clamp(Focus + DX, 0, TopCards - 1) : FMath::Clamp(Focus + DX, TopCards, NumCards - 1));
 		else if ((DY > 0) == (Focus < TopCards))
@@ -496,14 +537,22 @@ void AMW19Frontend::Move(int32 DX, int32 DY)
 			SetFocus(Best);
 		}
 	}
-	else if (DX && Step == EMW19ArmoryStep::Arma) MoveTab(DX);
+	else if (DX && Step == EMW19MenuStep::Arma) MoveTab(DX);
 	else SetFocus(Focus + DY);
 }
 
 void AMW19Frontend::MoveTab(int32 Dir)
 {
-	if (!bInMenu || FadeOut >= 0.f) return;
-	if (Zone == EMW19FrontendZone::Armeria && Step == EMW19ArmoryStep::Arma) { Play(SoundTab); SetClass(ClassTab + Dir); return; }
+	if (!bInMenu || IsBusy() || bAskQuit) return;
+	if (InSetup())
+	{
+		// Las pestañas de la página "Partida" son los modos; cada uno recuerda lo suyo.
+		Play(SoundTab);
+		Setup.Load(Setup.Mode == EMW19Mode::TeamDeathmatch ? EMW19Mode::FreeForAll : EMW19Mode::TeamDeathmatch);
+		SelectTime = 0.f;
+		return;
+	}
+	if (Zone == EMW19FrontendZone::Armeria && Step == EMW19MenuStep::Arma) { Play(SoundTab); SetClass(ClassTab + Dir); return; }
 	if (InVoid()) return;
 	Play(SoundTab);
 	SetZone(static_cast<EMW19FrontendZone>((static_cast<int32>(Zone) + Dir + 4) % 4));
@@ -511,41 +560,58 @@ void AMW19Frontend::MoveTab(int32 Dir)
 
 void AMW19Frontend::Accept()
 {
-	if (!bInMenu || FadeOut >= 0.f) return;
+	if (!bInMenu || IsBusy()) return;
 	auto Deny = [this]() { DenyTime = 0.f; Play(SoundDeny); };
+	if (bAskQuit)
+	{
+		if (QuitFocus == 0) { UKismetSystemLibrary::QuitGame(this, GetPC(), EQuitPreference::Quit, false); return; }
+		bAskQuit = false;
+		Play(SoundBack);
+		return;
+	}
+	if (InSetup())
+	{
+		if (Focus >= FMW19MatchSetup::RowNum) StartMatch(); else StepRow(Focus, 1, true);
+		return;
+	}
 	if (Zone == EMW19FrontendZone::Inicio)
 	{
-		if (Focus == 0) { EnterRange(); return; }
-		Play(SoundSelect);
-		SetZone(Focus == 1 ? EMW19FrontendZone::Armeria : EMW19FrontendZone::Operadores);
+		switch (Focus)
+		{
+		case HomeTeams: Play(SoundSelect); OpenSetup(EMW19Mode::TeamDeathmatch); break;
+		case HomeFree: Play(SoundSelect); OpenSetup(EMW19Mode::FreeForAll); break;
+		case HomeRange: EnterRange(); break;
+		case HomeQuit: Play(SoundSelect); bAskQuit = true; QuitFocus = 1; break;
+		default: break;
+		}
 		return;
 	}
 	if (Zone == EMW19FrontendZone::Campo) { EnterRange(); return; }
 	if (Zone != EMW19FrontendZone::Armeria) return;
 	switch (Step)
 	{
-	case EMW19ArmoryStep::Equipo:
+	case EMW19MenuStep::Equipo:
 		EditRow = Focus / 2;
 		Play(SoundSelect);
-		GoTo(Zone, Focus & 1 ? EMW19ArmoryStep::Armero : EMW19ArmoryStep::Arma);
+		GoTo(Zone, Focus & 1 ? EMW19MenuStep::Armero : EMW19MenuStep::Arma);
 		break;
-	case EMW19ArmoryStep::Arma:
+	case EMW19MenuStep::Arma:
 		if (!ClassWeapons.IsValidIndex(Focus)) { Deny(); break; }
 		EquipWeapon(ClassWeapons[Focus]);
 		Play(SoundEquip);
-		GoTo(Zone, EMW19ArmoryStep::Equipo);
+		GoTo(Zone, EMW19MenuStep::Equipo);
 		break;
-	case EMW19ArmoryStep::Armero:
+	case EMW19MenuStep::Armero:
 		if (!OffersSlot(Loadout[EditRow], Cards[Focus].Slot)) { Deny(); break; }
 		Play(SoundSelect);
-		GoTo(Zone, EMW19ArmoryStep::Pieza);
+		GoTo(Zone, EMW19MenuStep::Pieza);
 		break;
-	case EMW19ArmoryStep::Pieza:
+	case EMW19MenuStep::Pieza:
 		if (!Options.IsValidIndex(Focus)) break;
 		Builds[Loadout[EditRow]].Set(Cards[SlotCard].Slot, Options[Focus]);
 		SaveLoadout();
 		Play(SoundEquip);
-		GoTo(Zone, EMW19ArmoryStep::Armero);
+		GoTo(Zone, EMW19MenuStep::Armero);
 		break;
 	}
 }
@@ -553,25 +619,28 @@ void AMW19Frontend::Accept()
 void AMW19Frontend::Back()
 {
 	if (!bInMenu) { BackToMenu(); return; }
-	if (FadeOut >= 0.f || Zone == EMW19FrontendZone::Inicio) return;
+	if (IsBusy()) return;
+	if (bAskQuit) { bAskQuit = false; Play(SoundBack); return; }
+	if (InSetup()) { Setup.Save(); Play(SoundBack); SetZone(EMW19FrontendZone::Inicio); return; }
+	if (Zone == EMW19FrontendZone::Inicio) { bAskQuit = true; QuitFocus = 1; Play(SoundSelect); return; }		// atrás en la primera página: salir del juego
 	Play(SoundBack);
-	if (Zone == EMW19FrontendZone::Armeria && Step != EMW19ArmoryStep::Equipo) GoTo(Zone, Step == EMW19ArmoryStep::Pieza ? EMW19ArmoryStep::Armero : EMW19ArmoryStep::Equipo);
+	if (Zone == EMW19FrontendZone::Armeria && Step != EMW19MenuStep::Equipo) GoTo(Zone, Step == EMW19MenuStep::Pieza ? EMW19MenuStep::Armero : EMW19MenuStep::Equipo);
 	else SetZone(EMW19FrontendZone::Inicio);
 }
 
 void AMW19Frontend::OpenGunsmith()
 {
-	if (!bInMenu || FadeOut >= 0.f || Zone != EMW19FrontendZone::Armeria) return;
-	if (Step == EMW19ArmoryStep::Equipo) EditRow = Focus / 2;
-	else if (Step == EMW19ArmoryStep::Arma && ClassWeapons.IsValidIndex(Focus)) EquipWeapon(ClassWeapons[Focus]);
+	if (!bInMenu || IsBusy() || Zone != EMW19FrontendZone::Armeria) return;
+	if (Step == EMW19MenuStep::Equipo) EditRow = Focus / 2;
+	else if (Step == EMW19MenuStep::Arma && ClassWeapons.IsValidIndex(Focus)) EquipWeapon(ClassWeapons[Focus]);
 	else return;
 	Play(SoundSelect);
-	GoTo(Zone, EMW19ArmoryStep::Armero);
+	GoTo(Zone, EMW19MenuStep::Armero);
 }
 
 void AMW19Frontend::Unequip(bool bAll)
 {
-	if (!bInMenu || FadeOut >= 0.f || Zone != EMW19FrontendZone::Armeria || Step != EMW19ArmoryStep::Armero) return;
+	if (!bInMenu || IsBusy() || Zone != EMW19FrontendZone::Armeria || Step != EMW19MenuStep::Armero) return;
 	FMW19WeaponBuild& B = Builds[Loadout[EditRow]];
 	if (B.Parts.Num() == 0 || (!bAll && !B.Find(Cards[Focus].Slot))) { DenyTime = 0.f; Play(SoundDeny); return; }
 	if (bAll) B.Parts.Reset(); else B.Set(Cards[Focus].Slot, nullptr);
@@ -599,9 +668,9 @@ void AMW19Frontend::Command(const TArray<FString>& A)
 	const FString K = A.Num() ? A[0].ToLower() : FString(TEXT("0"));
 	const int32 N = A.Num() > 1 ? FCString::Atoi(*A[1]) : 0;
 	if (K.IsNumeric()) { if (!bInMenu) BackToMenu(); SetZone(static_cast<EMW19FrontendZone>(FMath::Clamp(FCString::Atoi(*K), 0, 3))); }
-	else if (K == TEXT("equipo")) GoTo(EMW19FrontendZone::Armeria, EMW19ArmoryStep::Equipo);
-	else if (K == TEXT("arma")) { EditRow = FMath::Clamp(N, 0, 1); GoTo(EMW19FrontendZone::Armeria, EMW19ArmoryStep::Arma); }
-	else if (K == TEXT("armero")) { EditRow = FMath::Clamp(N, 0, 1); GoTo(EMW19FrontendZone::Armeria, EMW19ArmoryStep::Armero); }
+	else if (K == TEXT("equipo")) GoTo(EMW19FrontendZone::Armeria, EMW19MenuStep::Equipo);
+	else if (K == TEXT("arma")) { EditRow = FMath::Clamp(N, 0, 1); GoTo(EMW19FrontendZone::Armeria, EMW19MenuStep::Arma); }
+	else if (K == TEXT("armero")) { EditRow = FMath::Clamp(N, 0, 1); GoTo(EMW19FrontendZone::Armeria, EMW19MenuStep::Armero); }
 	else if (K == TEXT("pieza") && A.Num() > 1)
 	{
 		for (int32 i = 0; i < Weapons.Num(); ++i)
@@ -622,6 +691,8 @@ void AMW19Frontend::Command(const TArray<FString>& A)
 	else if (K == TEXT("quitar")) Unequip(false);
 	else if (K == TEXT("quitartodo")) Unequip(true);
 	else if (K == TEXT("jugar")) EnterRange();
+	else if (K == TEXT("partida")) OpenSetup(A.Num() > 1 && FMW19MatchSetup::ModeFromKey(A[1]) != EMW19Mode::Practice ? FMW19MatchSetup::ModeFromKey(A[1]) : EMW19Mode::TeamDeathmatch);
+	else if (K == TEXT("comenzar")) StartMatch();
 	else if (K == TEXT("raton") || K == TEXT("arrastrar"))		// raton x y | arrastrar dx dy (px por segundo; 0 0 suelta), a 1080p
 	{
 		int32 VX = 0, VY = 0;
@@ -659,14 +730,21 @@ void AMW19Frontend::TickMouse(float DeltaSeconds)
 	const FVector2D Delta = LastMouse.X >= 0.f ? M - LastMouse : FVector2D::ZeroVector;
 	LastMouse = M;
 	if (bHit && Hit.Kind == HitItem && !bDragging && (bMoved || bPressed)) SetFocus(Hit.Arg);
+	if (bHit && Hit.Kind == HitDialog && (bMoved || bPressed) && QuitFocus != Hit.Arg) { QuitFocus = Hit.Arg; Play(SoundMove, 0.6f); }
+	if (bHit && (Hit.Kind == HitLess || Hit.Kind == HitMore) && (bMoved || bPressed)) SetFocus(Hit.Arg);
 	if (bPressed && !bHit) bDragging = InVoid();
 	else if (bPressed)
 	{
 		switch (Hit.Kind)
 		{
 		case HitZone: if (Hit.Arg != static_cast<int32>(Zone)) { Play(SoundTab); SetZone(static_cast<EMW19FrontendZone>(Hit.Arg)); } break;
-		case HitClass: if (Hit.Arg != ClassTab) { Play(SoundTab); SetClass(Hit.Arg); } break;
-		case HitItem: Accept(); break;
+		case HitClass:
+			if (InSetup()) { if (Hit.Arg != (Setup.Mode == EMW19Mode::FreeForAll ? 1 : 0)) MoveTab(1); }
+			else if (Hit.Arg != ClassTab) { Play(SoundTab); SetClass(Hit.Arg); }
+			break;
+		case HitItem: case HitDialog: Accept(); break;
+		case HitLess: StepRow(Hit.Arg, -1, false); break;
+		case HitMore: StepRow(Hit.Arg, 1, false); break;
 		default: PressKey(Hit.Arg); break;
 		}
 	}
@@ -743,7 +821,7 @@ void AMW19Frontend::TickCamera(float DeltaSeconds)
 		const float Full = FMath::Max3(static_cast<float>(WeaponSize.X) / 1.38f, static_cast<float>(WeaponSize.Z) / (0.84f * 0.5625f), 62.f / 1.38f) / Tan;
 		const FVector Home = VoidPivot->GetActorLocation();
 		FVector Goal(70.f / 960.f * Full * Tan, Full, -10.f / 960.f * Full * Tan);
-		if (Step == EMW19ArmoryStep::Pieza)
+		if (Step == EMW19MenuStep::Pieza)
 		{
 			// De cerca, con la pieza a la derecha de la lista.
 			const FVector P = SlotAnchor(SlotCard) - Home;
@@ -814,7 +892,13 @@ void AMW19Frontend::Tick(float DeltaSeconds)
 		if (PC->GetPawn() && PC->GetPawn() != LoadoutPawn.Get()) GiveLoadout();
 		return;
 	}
-	if (FadeOut < 0.f) TickMouse(DeltaSeconds);
+	if (LeaveTime >= 0.f)
+	{
+		const bool bWas = LeaveTime >= 0.4f;
+		LeaveTime += DeltaSeconds;
+		if (!bWas && LeaveTime >= 0.4f) { SetMenuInput(false); Setup.Open(GetWorld()); }
+	}
+	else if (FadeOut < 0.f) TickMouse(DeltaSeconds);
 	for (int32 i = 0; i < 6; ++i) ShownBars[i] = FMath::FInterpTo(ShownBars[i], NowBars[i], DeltaSeconds, 12.f);
 	Scroll = FMath::FInterpTo(Scroll, static_cast<float>(FMath::Clamp(Focus - 2, 0, FMath::Max(FocusCount() - 4, 0))), DeltaSeconds, 14.f);
 	PlaceWeapon(DeltaSeconds);

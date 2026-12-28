@@ -100,6 +100,17 @@ namespace MW19UI
 		}));
 		return T.Get();
 	}
+	/** Flecha ">" de los valores que se pueden cambiar. */
+	inline UTexture2D* Chevron()
+	{
+		static TStrongObjectPtr<UTexture2D> T(Make(64, 64, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y)
+		{
+			// Distancia al trazo que va de (24, 12) a (44, 32); el de abajo es su espejo.
+			const FVector2D A(24.0, 12.0), B(44.0, 32.0), P(x + 0.5, 32.0 - FMath::Abs(y + 0.5 - 32.0));
+			return static_cast<float>(4.f + 0.5f - FMath::PointDistToSegment(FVector(P, 0.0), FVector(A, 0.0), FVector(B, 0.0)));
+		}));
+		return T.Get();
+	}
 	/** Rombo lleno (marca de los enemigos). */
 	inline UTexture2D* Diamond() { static TStrongObjectPtr<UTexture2D> T(Make(48, 48, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y) { return 22.f - FMath::Abs(x - 23.5f) - FMath::Abs(y - 23.5f); })); return T.Get(); }
 	/** Textura del proyecto por ruta de paquete ("/Game/_main/ui/..."); se queda cargada. Nulo si no está. */

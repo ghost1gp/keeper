@@ -134,6 +134,7 @@ void AMW19Character::InitLocalEquipment()
 // ---------------- Teclas ----------------
 void AMW19Character::RequestEquipment(EMW19EquipmentSlot Slot)
 {
+	if (IsMatchFrozen()) return;
 	const int32 i = (int32)Slot;
 	bEquipKey[i] = true;
 	bEquipFresh[i] = !IsUsingEquipment() && !TryStartEquipment(Slot) && GetEquipmentCount(Slot) > 0;
@@ -329,6 +330,7 @@ void AMW19Character::ShowViewEquipment(bool bShow)
 		EquipViewMesh->SetOnlyOwnerSee(true);
 		EquipViewMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		EquipViewMesh->SetGenerateOverlapEvents(false);
+		EquipViewMesh->SetCanEverAffectNavigation(false);
 		EquipViewMesh->SetReceivesDecals(false);
 		EquipViewMesh->bForceMipStreaming = true;
 		EquipViewMesh->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
@@ -557,6 +559,7 @@ void AMW19Character::ShowBodyEquipment(UMW19EquipmentDataAsset* Item, bool bHide
 		EquipBodyMesh->SetupAttachment(Body);
 		EquipBodyMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 		EquipBodyMesh->SetGenerateOverlapEvents(false);
+		EquipBodyMesh->SetCanEverAffectNavigation(false);
 		EquipBodyMesh->SetReceivesDecals(false);
 		EquipBodyMesh->SetOwnerNoSee(true);
 		EquipBodyMesh->RegisterComponent();

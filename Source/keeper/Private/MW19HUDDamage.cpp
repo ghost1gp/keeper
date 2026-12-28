@@ -3,6 +3,7 @@
 // tinte rojo de la muerte, tarjeta del que te mató, tabla de atacantes y cuenta para reaparecer.
 // Medidas de 1920 x 1080: videos 2026-12-26 21-04-33 (MW19) y 2026-12-09 01-00-02 (MWII, el arco y la tabla). Ver Docs/LIFE.md.
 #include "MW19HUD.h"
+#include "MW19Match.h"
 #include "MW19UIPaint.h"
 #include "MW19Character.h"
 #include "MW19Combat.h"
@@ -99,29 +100,63 @@ void AMW19HUD::DrawDamageArcs(float CenterX, float CenterY, float UIScale) const
 	Canvas->DrawItem(Item);
 }
 
-void AMW19HUD::DrawCard(const FString& Title, const FString& Name, float CenterX, float UIScale, float Alpha) const
+int32 AMW19HUD::CardOf(const AActor* A)
 {
-	// Panel de 520 px con el nombre, la calavera con galones y la tarjeta blanca y roja (la de fábrica de MW19).
-	const float S = UIScale, L = CenterX - 210.f * S;
-	auto X = [&](float Px) { return L + (Px - 750.f) * S; };
-	MW19UI::Rect(*Canvas, X(750.f), 936.f * S, 520.f * S, 130.f * S, FLinearColor(0.f, 0.f, 0.f, 0.3f * Alpha));
-	DrawUIText(Title, CenterX, 921.5f * S, 17.f, MW19UI::Col(232, 230, 224, Alpha), S, TEXT("Default"), 0.5f, 0.6f);
-	DrawUIText(Name, X(756.f), 956.5f * S, 11.f, MW19UI::Col(224, 224, 218, Alpha), S);
+	const APawn* P = Cast<APawn>(A);
+	const AMW19PlayerState* S = P ? P->GetPlayerState<AMW19PlayerState>() : nullptr;
+	return S ? S->Card : 0;
+}
+
+void AMW19HUD::DrawEmblemAndCard(int32 Card, float X, float Y, float K, float Alpha, float Show) const
+{
 	const FLinearColor Bone = MW19UI::Col(226, 224, 218, Alpha), Red = MW19UI::Col(224, 36, 48, Alpha);
-	MW19UI::Tile(*Canvas, MW19UI::Load(TEXT("/Game/_main/ui/match/icon_skull_large")), X(772.f), 970.f * S, 58.f * S, 58.f * S, Bone);
-	for (int32 i = 0; i < 2; ++i)
+	const float CX = X + 91.f * K, W = 360.f * K, H = 90.f * K;
+	// De a cuadraditos de 18 px, en desorden: así entran las tarjetas de los carteles de MW19.
+	auto Scatter = [&](UTexture2D* T, float PX, float PY, float PW, float PH, const FLinearColor& C)
 	{
-		const float Y = (1023.f + 12.f * i) * S, CX = X(801.f), H = 8.f * S, D = 15.f * S, W = 21.f * S;
+		if (Show >= 1.f) { MW19UI::Tile(*Canvas, T, PX, PY, PW, PH, C); return; }
+		if (!T || !T->GetResource()) return;
+		const int32 NX = FMath::Max(1, FMath::RoundToInt(PW / (18.f * K))), NY = FMath::Max(1, FMath::RoundToInt(PH / (18.f * K)));
+		for (int32 j = 0; j < NY; ++j)
+		{
+			for (int32 i = 0; i < NX; ++i)
+			{
+				if (FMath::Frac(FMath::Abs(FMath::Sin(i * 12.9898f + j * 78.233f + PX * 0.01f)) * 43758.547f) > Show) continue;
+				FCanvasTileItem I(FVector2D(PX + PW * i / NX, PY + PH * j / NY), T->GetResource(), FVector2D(PW / NX, PH / NY), FVector2D(float(i) / NX, float(j) / NY), FVector2D(float(i + 1) / NX, float(j + 1) / NY), C);
+				I.BlendMode = SE_BLEND_Translucent;
+				Canvas->DrawItem(I);
+			}
+		}
+	};
+	Scatter(MW19UI::Load(TEXT("/Game/_main/ui/match/icon_skull_large")), X + 14.f * K, Y, 58.f * K, 58.f * K, Bone);
+	for (int32 i = 0; i < 2 && Show > 0.5f; ++i)
+	{
+		const float Top = Y + (53.f + 12.f * i) * K, Mid = X + 43.f * K, T = 8.f * K, D = 15.f * K, Half = 21.f * K;
 		for (const float Side : { -1.f, 1.f })
 		{
-			MW19UI::Tri(*Canvas, { CX + Side * W, Y }, { CX, Y + D }, { CX, Y + D + H }, Bone);
-			MW19UI::Tri(*Canvas, { CX + Side * W, Y }, { CX, Y + D + H }, { CX + Side * W, Y + H }, Bone);
+			MW19UI::Tri(*Canvas, { Mid + Side * Half, Top }, { Mid, Top + D }, { Mid, Top + D + T }, Bone);
+			MW19UI::Tri(*Canvas, { Mid + Side * Half, Top }, { Mid, Top + D + T }, { Mid + Side * Half, Top + T }, Bone);
 		}
 	}
-	const float CX = X(847.f), CY = 970.f * S, W = 360.f * S, H = 90.f * S;
-	MW19UI::Rect(*Canvas, CX, CY, W, H, MW19UI::Col(240, 239, 236, Alpha));
-	MW19UI::Tri(*Canvas, { CX + 148.f * S, CY }, { CX + W, CY }, { CX + W, CY + 28.f * S }, Red);
-	MW19UI::Tri(*Canvas, { CX, CY + 65.f * S }, { CX, CY + H }, { CX + 190.f * S, CY + H }, Red);
+	UTexture2D* Pic = Card > 0 ? MW19UI::Load(*FString::Printf(TEXT("/Game/_main/ui/cards/ui_playercard_%03d"), Card)) : nullptr;
+	if (Pic) { Scatter(Pic, CX, Y, W, H, FLinearColor(1.f, 1.f, 1.f, Alpha)); return; }
+	// La blanca y roja, de fábrica.
+	Scatter(MW19UI::White(), CX, Y, W, H, MW19UI::Col(240, 239, 236, Alpha));
+	if (Show < 1.f) return;
+	MW19UI::Tri(*Canvas, { CX + 148.f * K, Y }, { CX + W, Y }, { CX + W, Y + 28.f * K }, Red);
+	MW19UI::Tri(*Canvas, { CX, Y + 65.f * K }, { CX, Y + H }, { CX + 190.f * K, Y + H }, Red);
+}
+
+void AMW19HUD::DrawCard(const FString& Title, const FString& Name, int32 Card, float CenterX, float UIScale, float Alpha, float Left, float Zoom) const
+{
+	// Panel de 520 px con el nombre, la calavera con galones y la tarjeta. Crece alrededor de (960, 999).
+	const float S = UIScale, K = S * Zoom;
+	auto X = [&](float Px) { return CenterX + (Left + Px - 960.f) * K; };
+	auto Y = [&](float Py) { return 999.f * S + (Py - 999.f) * K; };
+	MW19UI::Rect(*Canvas, X(0.f), Y(936.f), 520.f * K, 130.f * K, FLinearColor(0.f, 0.f, 0.f, 0.3f * Alpha));
+	DrawUIText(Title, CenterX, 921.5f * S, 17.f, MW19UI::Col(232, 230, 224, Alpha), S, TEXT("Default"), 0.5f, 0.6f);
+	DrawUIText(Name, X(6.f), Y(956.5f), 11.f * Zoom, MW19UI::Col(224, 224, 218, Alpha), S);
+	DrawEmblemAndCard(Card, X(7.f), Y(970.f), K, Alpha);
 }
 
 void AMW19HUD::DrawAttackers(const FMW19KillInfo& K, float UIScale, float Alpha) const
@@ -136,18 +171,27 @@ void AMW19HUD::DrawAttackers(const FMW19KillInfo& K, float UIScale, float Alpha)
 	MW19UI::Rect(*Canvas, R + 1470.f * S, 299.f * S, 350.f * S, 21.f * S, FLinearColor(0.f, 0.f, 0.f, 0.45f * Alpha));
 	MW19UI::Tile(*Canvas, MW19UI::Diamond(), R + 1473.f * S, 303.f * S, 13.f * S, 13.f * S, Red);
 	DrawUIText(NameOf(K.Killer), R + 1490.f * S, 309.5f * S, 10.f, Red, S);
-	if (UTexture2D* Icon = KillIcon(K)) MW19UI::Tile(*Canvas, Icon, R + 1645.f * S, 300.f * S, 40.f * S, 40.f * S * Icon->GetSizeY() / FMath::Max(Icon->GetSizeX(), 1), White);
+	if (UTexture2D* Icon = KillIcon(K.Weapon, K.Kind)) MW19UI::Tile(*Canvas, Icon, R + 1645.f * S, 300.f * S, 40.f * S, 40.f * S * Icon->GetSizeY() / FMath::Max(Icon->GetSizeX(), 1), White);
 	DrawUIText(FString::FromInt(K.Damage), R + 1762.f * S, 309.5f * S, 10.f, White, S, TEXT("Default"), 1.f);
 	DrawUIText(FString::FromInt(K.Hits), R + 1776.f * S, 309.5f * S, 10.f, White, S);
 }
 
-UTexture2D* AMW19HUD::KillIcon(const FMW19KillInfo& K)
+UTexture2D* AMW19HUD::KillIcon(const UObject* Weapon, EMW19DamageKind Kind)
 {
-	const UWeaponReceiverDataAsset* W = Cast<UWeaponReceiverDataAsset>(K.Weapon);
-	if (K.Kind == EMW19DamageKind::Melee && (!W || !W->IsMelee())) return MW19UI::Load(TEXT("/Game/_main/ui/match/hud_icon_weapon_melee")); // culatazo
-	if (W) return W->HUDIcon.Get();
-	if (const UMW19EquipmentDataAsset* E = Cast<UMW19EquipmentDataAsset>(K.Weapon)) return E->Icon.Get();
-	return nullptr;
+	if (const UMW19EquipmentDataAsset* E = Cast<UMW19EquipmentDataAsset>(Weapon)) return E->Icon.Get(); // también el cuchillo arrojadizo
+	const UWeaponReceiverDataAsset* W = Cast<UWeaponReceiverDataAsset>(Weapon);
+	if (Kind == EMW19DamageKind::Melee && (!W || !W->IsMelee())) return MW19UI::Load(TEXT("/Game/_main/ui/match/hud_icon_weapon_melee")); // culatazo
+	return W ? W->HUDIcon.Get() : nullptr;
+}
+
+// De la muerte a la reaparición se pasa por negro: se cierra en 0,1 s, queda 0,3 s y abre en 0,33 s (video 2026-12-26 21-04-33, 112,55-113,30 s).
+void AMW19HUD::DrawSpawnFade()
+{
+	const AMW19Character* C = Cast<AMW19Character>(GetOwningPawn());
+	if (!C) return;
+	float Black = 1.f - FMath::Clamp((GetWorld()->GetTimeSeconds() - C->SpawnFadeStart - 0.3f) / 0.33f, 0.f, 1.f);
+	if (C->IsDead()) Black = C->IsMatchOver() ? 0.f : 1.f - FMath::Clamp((C->RespawnDelay - C->GetDeathTime()) / 0.1f, 0.f, 1.f);
+	if (Black > 0.f) MW19UI::Rect(*Canvas, 0.f, 0.f, Canvas->ClipX, Canvas->ClipY, FLinearColor(0.f, 0.f, 0.f, Black));
 }
 
 void AMW19HUD::DrawDeath(float CenterX, float CenterY, float UIScale)
@@ -174,7 +218,7 @@ void AMW19HUD::DrawDeath(float CenterX, float CenterY, float UIScale)
 	}
 	if (K.Killer)
 	{
-		DrawCard(TEXT("Ejecutor"), NameOf(K.Killer), CenterX, S, FMath::Clamp(T / 0.05f, 0.f, 1.f));
+		DrawCard(TEXT("Ejecutor"), NameOf(K.Killer), CardOf(K.Killer), CenterX, S, FMath::Clamp(T / 0.05f, 0.f, 1.f));
 		if (K.Killer != C) DrawAttackers(K, S, 1.f);
 	}
 	// Cuenta para reaparecer (caja azul de puntos) y la tecla para no esperar.

@@ -1,5 +1,8 @@
 // MW19HUD.cpp
 #include "MW19HUD.h"
+#include "MW19Match.h"
+#include "MW19HUDMatch.h"
+#include "Misc/ScopeExit.h"
 #include "MW19UIPaint.h"
 #include "MW19Minimap.h"
 #include "Camera/PlayerCameraManager.h"
@@ -101,11 +104,36 @@ void AMW19HUD::DrawHUD()
 	const float UIScale = Canvas->ClipY / 1080.f;
 
 	const AMW19Character* Character = Cast<AMW19Character>(GetOwningPawn());
+	const AMW19GameState* Game = AMW19GameState::Get(this);
+	if (GetNetMode() == NM_Client && (!Game || (!Game->IsMatch() && !Character)))
+	{
+		// Recién conectado: hasta que llegan la partida y el cuerpo sigue la pantalla de carga.
+		FMW19MatchHUD::DrawLoading(*this, *Canvas, Game ? Game->Mode : EMW19Mode::Practice);
+		return;
+	}
+	if (Game && Game->IsMatch())
+	{
+		if (!Match.IsValid()) Match = MakeShared<FMW19MatchHUD>(*this);
+		// Cargando y al final no hay nada más que lo de la partida.
+		if (!Match->Begin(*Game)) return;
+	}
 	if (Character && Character->IsDead())
 	{
 		DrawDeath(CenterX, CenterY, UIScale);		// muerto no hay mira, munición ni brújula
+		if (Match.IsValid())
+		{
+			Match->Draw(false);
+			DrawScoreFeed(CenterX, CenterY, UIScale);
+		}
+		DrawSpawnFade();
+		if (Match.IsValid()) Match->DrawBoard();
 		return;
 	}
+	ON_SCOPE_EXIT		// encima de todo el HUD
+	{
+		DrawSpawnFade();
+		if (Match.IsValid()) Match->DrawBoard();
+	};
 	DrawPain();		// debajo de todo el HUD
 	if (Character && Character->IsHudBlinded()) return;		// cegado no hay HUD (flash.gsc lo esconde hasta medio segundo antes de volver a ver)
 	const UMW19WeaponComponent* Weapon = Character ? Character->WeaponComponent.Get() : nullptr;
@@ -131,14 +159,15 @@ void AMW19HUD::DrawHUD()
 	// Corriendo y en el slide MW19 esconde las rayas y deja solo el punto (Call of Duty 2026-11-27 00-10-11, 4,5-5,3 s).
 	const UMW19MovementComponent* Move = Character ? Character->GetMW19Movement() : nullptr;
 	const bool bSprintOrSlide = Move && (Move->GetMovementState() == EMW19MovementState::Sprinting || Move->GetMovementState() == EMW19MovementState::Sliding);
-	const float CrosshairAlpha = (bReloading || bSprintOrSlide) ? 0.f : FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
+	const bool bBoard = Match.IsValid() && Match->IsBoardOpen();
+	const float CrosshairAlpha = (bReloading || bSprintOrSlide || bBoard) ? 0.f : FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
 	if (CrosshairAlpha > 0.f)
 	{
 		DrawCrosshair(CenterX, CenterY, UIScale, GapPx, CrosshairAlpha);
 	}
 
 	// Punto central: solo en cadera (Ghost 2026-11-29: en ADS no); se desvanece al apuntar, como la cruz.
-	const float DotAlpha = bEquip ? 0.f : FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
+	const float DotAlpha = bEquip || bBoard ? 0.f : FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
 	if (bShowCenterDot && DotAlpha > 0.f)
 	{
 		const float S = FMath::Max(CenterDotSize * UIScale, 1.f);
@@ -155,10 +184,12 @@ void AMW19HUD::DrawHUD()
 	DrawCook(CenterX, CenterY, UIScale);
 	DrawGrenadeWarning(CenterX, CenterY, UIScale);
 	DrawCompass(CenterX, UIScale);
+	DrawCompassShots(CenterX, UIScale);
 	DrawDamageArcs(CenterX, CenterY, UIScale);
 	if (!Minimap.IsValid()) Minimap = MakeShared<FMW19Minimap>();
 	if (Character && GetOwningPlayerController() && GetOwningPlayerController()->PlayerCameraManager) Minimap->Draw(*Canvas, Character, GetOwningPlayerController()->PlayerCameraManager->GetCameraRotation().Yaw, UIScale);
 	DrawEnemyName(CenterX, CenterY, UIScale);
+	if (Match.IsValid()) Match->Draw(true);
 
 	DrawWeaponPickupPrompt(CenterX, CenterY, UIScale);
 
@@ -448,7 +479,7 @@ static UFont* FeedFont()
 	return Font.Get();
 }
 
-static FSlateFontInfo UIFontInfo(float CapPx, float UIScale, FName Face)
+FSlateFontInfo AMW19HUD::UIFont(float CapPx, float UIScale, FName Face)
 {
 	FSlateFontInfo Font(FeedFont(), FMath::Max(CapPx * UIScale / 0.7f * 0.75f, 4.f), Face == TEXT("Default") ? FName(TEXT("Regular")) : Face);
 	Font.LetterSpacing = CapPx > 18.f ? 40 : 14;
@@ -457,14 +488,14 @@ static FSlateFontInfo UIFontInfo(float CapPx, float UIScale, FName Face)
 
 float AMW19HUD::MeasureUIText(const FString& Text, float CapPx, float UIScale, FName Face)
 {
-	return FSlateApplication::IsInitialized() ? FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Text, UIFontInfo(CapPx, UIScale, Face)).X : CapPx * UIScale * 0.86f * Text.Len();
+	return FSlateApplication::IsInitialized() ? FSlateApplication::Get().GetRenderer()->GetFontMeasureService()->Measure(Text, UIFont(CapPx, UIScale, Face)).X : CapPx * UIScale * 0.86f * Text.Len();
 }
 
 float AMW19HUD::DrawUIText(const FString& Text, float X, float CenterY, float CapPx, const FLinearColor& Color, float UIScale, FName Face, float Align, float Shadow, float Wide) const
 {
 	if (!Canvas || Text.IsEmpty()) return 0.f;
 	const float Em = CapPx * UIScale / 0.7f, Width = MeasureUIText(Text, CapPx, UIScale, Face) * Wide;
-	const FSlateFontInfo Font = UIFontInfo(CapPx, UIScale, Face);
+	const FSlateFontInfo Font = UIFont(CapPx, UIScale, Face);
 	X -= Width * Align;
 	for (int32 Pass = Shadow > 0.f ? 0 : 1; Pass < 2; ++Pass)
 	{
@@ -506,18 +537,30 @@ void AMW19HUD::DrawScoreFeed(float CenterX, float CenterY, float UIScale)
 	if (!Character || !GetWorld() || !Canvas) return;
 	const float Now = GetWorld()->GetTimeSeconds();
 	const bool bHead = Character->HitMarkerType == EMW19HitMarker::KillHeadshot;
-	constexpr float LineLife = 1.25f, Fade = 0.15f, SecondDelay = 0.5f;
+	constexpr float LineLife = 1.25f, Fade = 0.15f, SecondDelay = 0.5f, Late = 0.2f;
 	if ((bHead || Character->HitMarkerType == EMW19HitMarker::Kill) && Character->HitMarkerTime > 0.f && Character->HitMarkerTime != FeedSeenKill)
 	{
 		FeedSeenKill = Character->HitMarkerTime;
+		// En una partida los puntos y las medallas llegan con el aviso de la baja (MW19HUDMatch.cpp).
+		if (!Match.IsValid())
+		{
+			FPendingScore& P = PendingScores.AddDefaulted_GetRef();
+			P.At = Character->HitMarkerTime + Late;
+			P.Points = FMath::RoundToInt(CVarScoreKill.GetValueOnGameThread());
+			if (bHead) P.Lines.Add(TEXT("DISPARO A LA CABEZA"));
+			P.Lines.Add(TEXT("ELIMINACIÓN"));
+		}
+	}
+	while (PendingScores.Num() && PendingScores[0].At <= Now)
+	{
 		if (Now - FeedScoreTime > LineLife) { FeedScore = 0; FeedLines.Reset(); }
-		FeedScore += FMath::RoundToInt(CVarScoreKill.GetValueOnGameThread());
+		FeedScore += PendingScores[0].Points;
 		FeedScoreTime = Now;
-		// Las que siguen esperan medio segundo detrás de la última.
+		// Cada línea espera medio segundo detrás de la anterior.
 		float At = Now;
 		for (const FFeedLine& L : FeedLines) At = FMath::Max(At, L.Start + SecondDelay);
-		if (bHead) { FeedLines.Add({ TEXT("DISPARO A LA CABEZA"), At }); At += SecondDelay; }
-		FeedLines.Add({ TEXT("ELIMINACIÓN"), At });
+		for (const FString& L : PendingScores[0].Lines) { FeedLines.Add({ L, At }); At += SecondDelay; }
+		PendingScores.RemoveAt(0);
 	}
 	const float X0 = CenterX + 65.f * UIScale, Y0 = CenterY - 57.5f * UIScale;
 	const float T = Now - FeedScoreTime;

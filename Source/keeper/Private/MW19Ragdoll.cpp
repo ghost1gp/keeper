@@ -1,5 +1,6 @@
 // MW19Ragdoll.cpp — ver el header.
 #include "MW19Ragdoll.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "keeper.h"
 #include "MW19BodyAnimInstance.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -564,6 +565,7 @@ namespace MW19Ragdoll
 
 	void Start(USkeletalMeshComponent* Mesh, const FMW19RagdollTracker* Tracker, const FVector& ShotDir, const FVector& HitPoint, FName HitBone, const FVector& BaseVelocity)
 	{
+		TRACE_CPUPROFILER_EVENT_SCOPE(MW19_RagdollStart);
 		if (!Mesh) return;
 		Mesh->SetCollisionObjectType(ECC_PhysicsBody);
 		Mesh->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);

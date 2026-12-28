@@ -88,20 +88,20 @@ USoundBase* UMW19AudioComponent::EquipmentSound(const TCHAR* Group, int32 Max)
 	return Max > 0 ? PickRandomSound(EquipAudio, Group, Max) : LoadSoundCached(FString::Printf(TEXT("%s%s.%s"), EquipAudio, Group, Group));
 }
 
-void UMW19AudioComponent::SpawnWorldSound(USoundBase* Sound, const FVector& Where, float Volume, float Pitch, float Delay, USoundAttenuation* Attenuation, float LpfHz)
+void UMW19AudioComponent::SpawnWorldSound(USoundBase* Sound, const FVector& Where, float Volume, float Pitch, float Delay, USoundAttenuation* Attenuation, float LpfHz, USoundConcurrency* Limit)
 {
 	UWorld* World = GetWorld();
 	if (!World || !Sound || Volume < 0.005f) return;
-	auto Play = [](const UWorld* W, USoundBase* S, const FVector& At, float V, float P, USoundAttenuation* A, float Lpf)
+	auto Play = [](const UWorld* W, USoundBase* S, const FVector& At, float V, float P, USoundAttenuation* A, float Lpf, USoundConcurrency* C)
 	{
-		UAudioComponent* AC = UGameplayStatics::SpawnSoundAtLocation(W, S, At, FRotator::ZeroRotator, V, P, 0.f, A, nullptr, true);
+		UAudioComponent* AC = UGameplayStatics::SpawnSoundAtLocation(W, S, At, FRotator::ZeroRotator, V, P, 0.f, A, C, true);
 		if (AC && Lpf > 0.f) { AC->SetLowPassFilterEnabled(true); AC->SetLowPassFilterFrequency(Lpf); }
 	};
-	if (Delay <= 0.01f) { Play(World, Sound, Where, Volume, Pitch, Attenuation, LpfHz); return; }
+	if (Delay <= 0.01f) { Play(World, Sound, Where, Volume, Pitch, Attenuation, LpfHz, Limit); return; }
 	FTimerHandle H;
-	World->GetTimerManager().SetTimer(H, FTimerDelegate::CreateWeakLambda(World, [World, S = TWeakObjectPtr<USoundBase>(Sound), A = TWeakObjectPtr<USoundAttenuation>(Attenuation), Where, Volume, Pitch, LpfHz, Play]()
+	World->GetTimerManager().SetTimer(H, FTimerDelegate::CreateWeakLambda(World, [World, S = TWeakObjectPtr<USoundBase>(Sound), A = TWeakObjectPtr<USoundAttenuation>(Attenuation), C = TWeakObjectPtr<USoundConcurrency>(Limit), Where, Volume, Pitch, LpfHz, Play]()
 	{
-		if (S.IsValid()) Play(World, S.Get(), Where, Volume, Pitch, A.Get(), LpfHz);
+		if (S.IsValid()) Play(World, S.Get(), Where, Volume, Pitch, A.Get(), LpfHz, C.Get());
 	}), Delay, false);
 }
 
@@ -158,21 +158,26 @@ void UMW19AudioComponent::PlayEquipmentCue(USoundBase* Sound, const FVector& Whe
 }
 
 // ---------------- Explosiones ----------------
-USoundSubmix* UMW19AudioComponent::GetBlastBus()
+USoundSubmix* UMW19AudioComponent::GetLimitedBus(const TCHAR* Name, TObjectPtr<UMW19BlastLimiterPreset>& Limiter, int32& ForDevice, float Ceiling, float Drive, float Dense)
 {
 	UWorld* World = GetWorld();
-	static TWeakObjectPtr<USoundSubmix> Bus;
-	if (!Bus.IsValid()) Bus = LoadObject<USoundSubmix>(nullptr, TEXT("/Game/_main/audio/mix/SMX_Blast.SMX_Blast"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	USoundSubmix* Bus = LoadObject<USoundSubmix>(nullptr, *FString::Printf(TEXT("/Game/_main/audio/mix/%s.%s"), Name, Name), nullptr, LOAD_NoWarn | LOAD_Quiet);
 	const FAudioDeviceHandle Device = World ? World->GetAudioDevice() : FAudioDeviceHandle();
-	if (!Bus.IsValid() || !Device.IsValid()) return nullptr;
-	if (BlastBusDevice != (int32)Device.GetDeviceID())
+	if (!Bus || !Device.IsValid()) return nullptr;
+	if (ForDevice != (int32)Device.GetDeviceID())
 	{
-		BlastBusDevice = (int32)Device.GetDeviceID();
-		if (!BlastLimiter) BlastLimiter = NewObject<UMW19BlastLimiterPreset>(this);
-		UAudioMixerBlueprintLibrary::ClearSubmixEffects(this, Bus.Get());
-		UAudioMixerBlueprintLibrary::AddSubmixEffect(this, Bus.Get(), BlastLimiter);
+		ForDevice = (int32)Device.GetDeviceID();
+		if (!Limiter)
+		{
+			Limiter = NewObject<UMW19BlastLimiterPreset>(this);
+			Limiter->Settings.Ceiling = Ceiling;
+			Limiter->Settings.Drive = Drive;
+			Limiter->Settings.Dense = Dense;
+		}
+		UAudioMixerBlueprintLibrary::ClearSubmixEffects(this, Bus);
+		UAudioMixerBlueprintLibrary::AddSubmixEffect(this, Bus, Limiter);
 	}
-	return Bus.Get();
+	return Bus;
 }
 
 void UMW19AudioComponent::PlayExplosion(EMW19EquipmentKind Kind, const FVector& Where, EMW19Surface Surface, float Late)

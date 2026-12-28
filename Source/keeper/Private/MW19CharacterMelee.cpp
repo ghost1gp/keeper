@@ -147,7 +147,7 @@ AActor* AMW19Character::FindMeleeTarget(float RangeCm, float& OutDistance) const
 		const float Score = D + Off * 1.5f;
 		if (Score < BestScore) { BestScore = Score; Best = A; OutDistance = D; }
 	};
-	for (TActorIterator<AMW19Character> It(GetWorld()); It; ++It) Consider(*It);
+	for (FMW19Characters It(GetWorld()); It; ++It) Consider(*It);
 	for (TActorIterator<AMW19TargetDummy> It(GetWorld()); It; ++It) Consider(*It);
 	return Best;
 }
@@ -161,6 +161,7 @@ bool AMW19Character::CanMelee() const
 
 void AMW19Character::RequestMelee(bool bAlternate)
 {
+	if (IsMatchFrozen()) return;
 	if (Melee.bActive)
 	{
 		// Apretado otra vez antes de terminar: sale el siguiente apenas se pueda (uno solo en espera).

@@ -146,7 +146,8 @@ struct FMW19BakedClip
 	float FrameRate = 30.f;
 	int32 NumFrames = 0;
 	TArray<FName> Bones;
-	TArray<FTransform> Frames;      // NumFrames * Bones.Num()
+	TArray<FTransform3f> Frames;    // NumFrames * Bones.Num()
+	FTransform Key(int32 Frame, int32 Track) const { return FTransform(Frames[Frame * Bones.Num() + Track]); }
 	FVector RootMotion = FVector::ZeroVector; // avance de tag_origin en todo el clip (espacio del componente)
 	bool bAdditive = false;
 	float GetLength() const { return NumFrames > 1 ? float(NumFrames - 1) / FrameRate : 0.f; }
@@ -171,6 +172,12 @@ public:
 	// Carpeta con los clips de tercera persona importados (cg_importWeaponAnims sobre el cuerpo).
 	UPROPERTY(EditAnywhere, Category = "MW19|Body")
 	FString ClipFolder = TEXT("/Game/_main/placeholder/anim/tp");
+
+	/** Clips ya armados por ruta de asset (nulo = no existe). */
+	typedef TMap<FString, TSharedPtr<FMW19BakedClip>> FClipLibrary;
+	/** Todos los clips de ClipFolder, una sola vez para todos los personajes: armarlos en cada aparición frenaba el juego 280 ms, y cada clip de
+	 *  muerte o recarga, 16-29 ms más la primera vez que se usaba. */
+	static TSharedPtr<FClipLibrary> LoadClips();
 
 	// Pose local final (la copia el proxy para evaluar).
 	const TArray<FTransform>& GetPose() const { return Pose; }
@@ -236,7 +243,7 @@ private:
 
 	const FMW19BakedClip* FindClip(const TArray<FString>& Candidates, bool bAdditive = false);
 	const FMW19BakedClip* FindAction(const FString& Suffix, const FString& WeaponKey);
-	const FMW19BakedClip* BakeSequence(UAnimSequence* Seq, bool bAdditive);
+	static const FMW19BakedClip* BakeSequence(FClipLibrary& Into, UAnimSequence* Seq, bool bAdditive);
 	const TArray<int32>& GetBoneMap(const FMW19BakedClip* Clip);
 	void ApplyClip(const FMW19BakedClip* Clip, float Time, float Weight, bool bFingersOnly = false, bool bUpperOnly = false, bool bLowerOnly = false);
 	void ApplyAdditive(const FMW19BakedClip* Clip, float Weight, float Time = 0.f);
@@ -405,7 +412,10 @@ private:
 	TArray<FTransform> Pose;
 	TArray<FTransform> RefPose;
 	TArray<int32> Parents;
-	TMap<FString, TSharedPtr<FMW19BakedClip>> ClipCache;   // por nombre de asset ("" = no existe)
+	/** La biblioteca que usa este personaje (ver LoadClips). La sostiene: en el editor puede haber otra más nueva. */
+	TSharedPtr<FClipLibrary> Library;
+	static TSharedPtr<FClipLibrary> SharedLibrary;
+	FClipLibrary& Clips() { if (!Library) Library = LoadClips(); return *Library; }
 	TMap<const FMW19BakedClip*, TArray<int32>> BoneMaps;
 	TSet<FName> FingerBones;
 

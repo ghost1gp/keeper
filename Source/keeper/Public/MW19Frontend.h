@@ -9,6 +9,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "MW19MatchSetup.h"
 #include "WeaponPartTypes.h"
 #include "MW19Frontend.generated.h"
 
@@ -69,9 +70,10 @@ private:
 UENUM()
 enum class EMW19FrontendZone : uint8 { Inicio, Operadores, Armeria, Campo, Num };
 
-/** Pasos de la armería: equipo (primaria y secundaria), elección de arma, armero con sus ranuras y elección de la pieza. */
+/** Páginas dentro de una zona. La armería: equipo (primaria y secundaria), elección de arma, armero con sus ranuras y elección de la pieza.
+ *  Inicio: la lista de siempre (Equipo, la primera) y el armado de la partida. */
 UENUM()
-enum class EMW19ArmoryStep : uint8 { Equipo, Arma, Armero, Pieza };
+enum class EMW19MenuStep : uint8 { Equipo, Arma, Armero, Pieza, Partida };
 
 /** Piezas montadas en un arma (una por ranura). Las de fábrica no se anotan. */
 USTRUCT()
@@ -116,8 +118,8 @@ public:
 	bool IsInMenu() const { return bInMenu; }
 	void DrawMenu(AMW19HUD& HUD, class UCanvas& Canvas) const;
 
-	void SetZone(EMW19FrontendZone NewZone, bool bInstant = false) { GoTo(NewZone, EMW19ArmoryStep::Equipo, bInstant); }
-	void GoTo(EMW19FrontendZone NewZone, EMW19ArmoryStep NewStep, bool bInstant = false);
+	void SetZone(EMW19FrontendZone NewZone, bool bInstant = false) { GoTo(NewZone, EMW19MenuStep::Equipo, bInstant); }
+	void GoTo(EMW19FrontendZone NewZone, EMW19MenuStep NewStep, bool bInstant = false);
 	void Move(int32 DX, int32 DY);
 	void MoveTab(int32 Dir);
 	void Accept();
@@ -126,17 +128,20 @@ public:
 	void Unequip(bool bAll);
 	void EnterRange();
 	void BackToMenu();
+	/** Página para armar una partida de ese modo. */
+	void OpenSetup(EMW19Mode Mode);
+	void StartMatch();
 	void Command(const TArray<FString>& Args);
 
 private:
 	struct FHit { FBox2D Rect; uint8 Kind = 0; int32 Arg = 0; };
-	enum EHit : uint8 { HitZone, HitClass, HitItem, HitKey };
+	enum EHit : uint8 { HitZone, HitClass, HitItem, HitKey, HitLess, HitMore, HitDialog };
 	enum EKey : uint8 { KeyAccept, KeyBack, KeyGunsmith, KeyRemove, KeyRemoveAll, KeyRange };
 
 	struct FKeyHint { const TCHAR* Key; const TCHAR* Text; int32 Command; bool bOff = false; };
 
 	void Apply(bool bCut);
-	void ApplyStep(bool bFromArmory, EMW19ArmoryStep OldStep);
+	void ApplyStep(bool bFromArmory, EMW19MenuStep OldStep);
 	void SetFocus(int32 NewFocus);
 	void SetClass(int32 NewClass);
 	void RefreshWeapon(bool bSpin);
@@ -154,7 +159,12 @@ private:
 	void BindKeys();
 	void PressKey(int32 Key);
 	void PlaceWeapon(float DeltaSeconds);
-	bool InVoid() const { return Zone == EMW19FrontendZone::Armeria && (Step == EMW19ArmoryStep::Armero || Step == EMW19ArmoryStep::Pieza); }
+	bool InSetup() const { return Zone == EMW19FrontendZone::Inicio && Step == EMW19MenuStep::Partida; }
+	/** Corre el valor de una fila de la partida. */
+	void StepRow(int32 Row, int32 Dir, bool bWrap);
+	/** Mientras se está yendo a otro lado (fundido, viaje a la partida) no se atiende nada. */
+	bool IsBusy() const { return FadeOut >= 0.f || LeaveTime >= 0.f; }
+	bool InVoid() const { return Zone == EMW19FrontendZone::Armeria && (Step == EMW19MenuStep::Armero || Step == EMW19MenuStep::Pieza); }
 	bool OffersSlot(int32 WeaponIndex, EWeaponPartSlot Slot) const;
 	void TickMouse(float DeltaSeconds);
 	void TickCamera(float DeltaSeconds);
@@ -176,6 +186,8 @@ private:
 	void DrawTabs(const FMW19MenuPaint& P, const TCHAR* const* Names, int32 Num, int32 On, EHit Kind, uint32 DimMask, float OX, float OY) const;
 	void DrawList(const FMW19MenuPaint& P, int32 Num, TFunctionRef<FString(int32)> Name, TFunctionRef<class UTexture2D*(int32)> Icon, TFunctionRef<bool(int32)> Equipped) const;
 	void DrawHints(const FMW19MenuPaint& P, float X, float Y, std::initializer_list<FKeyHint> List) const;
+	void DrawHome(const FMW19MenuPaint& P) const;
+	void DrawSetup(const FMW19MenuPaint& P, float ScreenW) const;
 	void DrawLoadout(const FMW19MenuPaint& P) const;
 	void DrawWeaponInfo(const FMW19MenuPaint& P) const;
 	void DrawGunsmith(const FMW19MenuPaint& P) const;
@@ -193,7 +205,7 @@ private:
 
 	FVector WeaponCenter = FVector::ZeroVector, WeaponSize = FVector::ZeroVector;
 	EMW19FrontendZone Zone = EMW19FrontendZone::Inicio, PendingZone = EMW19FrontendZone::Inicio;
-	EMW19ArmoryStep Step = EMW19ArmoryStep::Equipo, PendingStep = EMW19ArmoryStep::Equipo;
+	EMW19MenuStep Step = EMW19MenuStep::Equipo, PendingStep = EMW19MenuStep::Equipo;
 	int32 Loadout[2] = { 0, 1 };
 	int32 EditRow = 0, ShownRow = 0, Focus = 0, ClassTab = 0, SlotCard = 1, OperatorIndex = 0;
 	TArray<int32> ClassWeapons;			// índices en Weapons de la clase elegida
@@ -205,5 +217,11 @@ private:
 	FVector2D LastMouse = FVector2D(-1.f, -1.f);
 	float DragIdle = 0.f, IdleTime = 0.f, FadeOut = -1.f, ZoneTime = 0.f, SelectTime = 0.f, DenyTime = 9.f;
 	bool bInMenu = false, bStarted = false, bWantRange = false;
+	FMW19MatchSetup Setup;
+	/** Segundos desde COMENZAR: la pantalla se cierra y se abre el mapa. */
+	float LeaveTime = -1.f;
+	/** Pregunta de salir del juego; QuitFocus: 0 = salir, 1 = quedarse. */
+	bool bAskQuit = false;
+	int32 QuitFocus = 1;
 	mutable TArray<FHit> Hits;
 };

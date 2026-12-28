@@ -15,6 +15,7 @@ AMW19SpriteFX::AMW19SpriteFX()
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
 	RootComponent = Mesh;
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCanEverAffectNavigation(false); // registrar un efecto no debe tocar la malla de los bots (10 ms por disparo)
 	Mesh->SetCastShadow(false);
 	Mesh->bAffectDynamicIndirectLighting = false;
 	Mesh->bAffectDistanceFieldLighting = false;

@@ -213,6 +213,8 @@ public:
 	bool IsReloading() const { return bIsReloading; }
 	// Tiro a tiro (selector de fuego). En automático se dispara mientras se mantiene el gatillo.
 	bool IsSemiAuto() const { return bSemiAuto; }
+	/** Segundos que faltan para poder disparar después de esprintar (sprint-to-fire). */
+	float GetSprintToFireLeft() const { return FMath::Max(SprintEndCooldown, 0.f); }
 	void SetSemiAuto(bool b) { bSemiAuto = b; }
 	bool bSemiAuto = false;
 

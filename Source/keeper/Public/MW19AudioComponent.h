@@ -252,6 +252,8 @@ public:
 	// ---------------- EQUIPO ARROJADIZO (MW19AudioEquipment.cpp) ----------------
 	/** El componente del jugador de esta máquina: es el que oye lo que hacen los objetos del mundo. */
 	static UMW19AudioComponent* Local(const UWorld* World);
+	/** Un disparo de otro, por capas según la distancia: cerca, mecánica, medio, lejos y muy lejos, con el aire de afuera o de adentro. */
+	void PlayRemoteShot(const class UWeaponReceiverDataAsset* Gun, const FVector& Where);
 	/** Pique contra una superficie, o quedar quieta / clavada (bRest). */
 	void PlayGrenadeTouch(EMW19EquipmentKind Kind, const FVector& Where, EMW19AudioSurface Surface, float Speed, bool bRest);
 	/** Pitido del semtex o zumbido del cuchillo, pegado al objeto. Null en los que vuelan callados. */
@@ -322,7 +324,20 @@ private:
 	TObjectPtr<UMW19BlastLimiterPreset> BlastLimiter;
 	int32 BlastBusDevice = INDEX_NONE;
 	/** SMX_Blast con su limitador puesto. Todas las capas de las explosiones salen por ahí. */
-	USoundSubmix* GetBlastBus();
+	USoundSubmix* GetBlastBus() { return GetLimitedBus(TEXT("SMX_Blast"), BlastLimiter, BlastBusDevice, 0.95f); }
+	USoundSubmix* GetLimitedBus(const TCHAR* Name, TObjectPtr<UMW19BlastLimiterPreset>& Limiter, int32& ForDevice, float Ceiling, float Drive = 1.f, float Dense = 0.f);
+	// Disparos de los demás (MW19RemoteFire.cpp).
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> RemoteNearAttenuation;
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> RemoteFarAttenuation;
+	UPROPERTY(Transient)
+	TObjectPtr<UMW19BlastLimiterPreset> RemoteLimiter;
+	int32 RemoteBusDevice = INDEX_NONE;
+	UPROPERTY(Transient)
+	TObjectPtr<class USoundConcurrency> RemoteShotLimit;
+	UPROPERTY(Transient)
+	TObjectPtr<class USoundConcurrency> RemoteTailLimit;
 	UPROPERTY(Transient)
 	TObjectPtr<USubmixEffectFilterPreset> DeafFilter;
 	UPROPERTY(Transient)
@@ -330,7 +345,7 @@ private:
 	bool bDeafFilterOn = false;
 	float LastDeafness = 0.f, LastDeafTone = 0.f;
 	USoundBase* EquipmentSound(const TCHAR* Group, int32 Max);
-	void SpawnWorldSound(USoundBase* Sound, const FVector& Where, float Volume, float Pitch, float Delay, USoundAttenuation* Attenuation, float LpfHz);
+	void SpawnWorldSound(USoundBase* Sound, const FVector& Where, float Volume, float Pitch, float Delay, USoundAttenuation* Attenuation, float LpfHz, class USoundConcurrency* Limit = nullptr);
 
 	// Loop activo durante el slide.
 	UPROPERTY(Transient)

@@ -1,5 +1,6 @@
 // MW19Minimap.cpp
 #include "MW19Minimap.h"
+#include "MW19Match.h"
 #include "MW19UIPaint.h"
 #include "MW19Character.h"
 #include "keeper.h"
@@ -361,10 +362,29 @@ void FMW19Minimap::Draw(UCanvas& C, const APawn* Viewer, float Yaw, float S)
 	}
 	// Enemigos que dispararon: punto rojo donde estaban, un par de segundos.
 	const double Time = W->GetTimeSeconds();
-	for (TActorIterator<AMW19Character> It(W); It; ++It)
+	for (FMW19Characters It(W); It; ++It)
 	{
 		const AMW19Character* E = *It;
 		if (E == Viewer || E->IsDead()) continue;
+		if (!AMW19GameState::AreEnemies(Viewer, E))
+		{
+			// Compañeros: siempre, en celeste, con su rumbo; al disparar llevan una raya a cada lado. Fuera del recuadro quedan en el borde.
+			const FVector2D D = FVector2D(E->GetActorLocation()) - Me;
+			FVector2D P = FVector2D(FVector2D::DotProduct(D, Right), -FVector2D::DotProduct(D, Fwd)) * PxPerCm;
+			const double Edge = N * 0.5 - 7.0 * S, Far = FMath::Max(FMath::Abs(P.X), FMath::Abs(P.Y));
+			if (Far > Edge) P *= Edge / Far;
+			P += Mid;
+			FBlip& B = Blips.FindOrAdd(E);
+			if (B.Fire != E->GetTPAnimState().FireCount) { B.Fire = E->GetTPAnimState().FireCount; B.Time = Time; }
+			UTexture2D* T = MW19UI::Load(Time - B.Time < 0.25 ? TEXT("/Game/_main/ui/match/icon_minimap_ally_shooting") : TEXT("/Game/_main/ui/match/icon_minimap_ally"));
+			if (!T || !T->GetResource()) continue;
+			FCanvasTileItem I(P - FVector2D(15.f * S), T->GetResource(), FVector2D(30.f * S), Col(104, 190, 250, Far > Edge ? 0.7f : 1.f));
+			I.BlendMode = SE_BLEND_Translucent;
+			I.PivotPoint = FVector2D(0.5, 0.5);
+			I.Rotation = FRotator(0.f, FMath::FindDeltaAngleDegrees(Yaw, static_cast<float>(E->GetActorRotation().Yaw)), 0.f);
+			C.DrawItem(I);
+			continue;
+		}
 		FBlip* B = Blips.Find(E);
 		if (!B) { B = &Blips.Add(E); B->Fire = E->GetTPAnimState().FireCount; }
 		if (B->Fire != E->GetTPAnimState().FireCount) { B->Fire = E->GetTPAnimState().FireCount; B->At = E->GetActorLocation(); B->Time = Time; }

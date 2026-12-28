@@ -15,6 +15,11 @@ static TAutoConsoleVariable<float> CVarTracerPxMin(TEXT("cg_tracerPxMin"), 1.8f,
 static TAutoConsoleVariable<float> CVarTracerPxTau(TEXT("cg_tracerPxTau"), 0.7f, TEXT("Constante de tiempo (s) con que se achica la trazadora."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarTracerLife(TEXT("cg_tracerLife"), 1.4f, TEXT("Segundos que se ve la trazadora si no choca antes."), ECVF_Default);
 
+// Los tiros de otros: 2,2 cm de grosor real, con un mínimo en pantalla para que la línea no se corte de lejos (estimación: en las capturas no hay
+// ninguno de costado; el largo viene de cg_tracerlength de CoD, 160 pulgadas).
+static TAutoConsoleVariable<float> CVarTracerOtherCm(TEXT("cg_tracerOtherCm"), 2.2f, TEXT("Grosor de la trazadora de otro jugador (cm)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarTracerOtherPx(TEXT("cg_tracerOtherPx"), 1.7f, TEXT("Grosor mínimo en pantalla de la trazadora de otro jugador (px a 1080p)."), ECVF_Default);
+
 AMW19Tracer::AMW19Tracer()
 {
 	PrimaryActorTick.bCanEverTick = true;
@@ -22,6 +27,7 @@ AMW19Tracer::AMW19Tracer()
 	Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Mesh"));
 	RootComponent = Mesh;
 	Mesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	Mesh->SetCanEverAffectNavigation(false);
 	Mesh->SetCastShadow(false);
 	Mesh->bAffectDynamicIndirectLighting = false;
 	Mesh->SetMobility(EComponentMobility::Movable);
@@ -33,8 +39,9 @@ AMW19Tracer::AMW19Tracer()
 	InitialLifeSpan = 3.f;
 }
 
-void AMW19Tracer::Launch(const FVector& Start, const FVector& End, float Speed, float LengthCm)
+void AMW19Tracer::Launch(const FVector& Start, const FVector& End, float Speed, float LengthCm, bool bOther)
 {
+	bRemote = bOther;
 	From = Start;
 	const FVector D = End - Start;
 	Total = D.Size();
@@ -70,10 +77,20 @@ void AMW19Tracer::UpdateSegment()
 	float Diameter = 6.f;
 	if (const APlayerCameraManager* Cam = UGameplayStatics::GetPlayerCameraManager(this, 0))
 	{
-		const float Dist = FMath::Max(FVector::Dist(Cam->GetCameraLocation(), From + Dir * Tail), 10.f);
+		const FVector Eye = Cam->GetCameraLocation();
+		const float PerPx = 2.f * FMath::Tan(FMath::DegreesToRadians(Cam->GetFOVAngle() * 0.5f)) / 1920.f;
+		if (bRemote)
+		{
+			const float Near = FMath::Max(FMath::PointDistToSegment(Eye, From + Dir * Tail, From + Dir * Head), 30.f);
+			SetActorLocationAndRotation(Mid, FRotationMatrix::MakeFromZ(Dir).ToQuat());
+			const float D = FMath::Max(CVarTracerOtherCm.GetValueOnGameThread(), CVarTracerOtherPx.GetValueOnGameThread() * PerPx * Near);
+			SetActorScale3D(FVector(D / 100.f, D / 100.f, Len / 100.f));
+			return;
+		}
+		const float Dist = FMath::Max(FVector::Dist(Eye, From + Dir * Tail), 10.f);
 		const float Px = FMath::Max(CVarTracerPx.GetValueOnGameThread() * FMath::Exp(-Age / FMath::Max(CVarTracerPxTau.GetValueOnGameThread(), 0.01f)), CVarTracerPxMin.GetValueOnGameThread());
 		// FOV horizontal de 16:9: 1920 px de ancho a 1080p.
-		Diameter = Px * 2.f * Dist * FMath::Tan(FMath::DegreesToRadians(Cam->GetFOVAngle() * 0.5f)) / 1920.f;
+		Diameter = Px * PerPx * Dist;
 	}
 	SetActorLocationAndRotation(Mid, FRotationMatrix::MakeFromZ(Dir).ToQuat());
 	SetActorScale3D(FVector(Diameter / 100.f, Diameter / 100.f, Len / 100.f)); // cilindro de 100 cm de diámetro base

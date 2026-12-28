@@ -259,10 +259,8 @@ private:
 	TMap<FString, TObjectPtr<UAnimSequence>> PartClipCache;
 	UPROPERTY(Transient)
 	TMap<FString, TObjectPtr<UAnimSequence>> AmmoClipCache;
-	// Clips de piezas que existen en WeaponClipsFolder (cargados juntos una vez, ver SyncPartAnimations), por ruta de objeto.
-	UPROPERTY(Transient)
-	TMap<FString, TObjectPtr<UAnimSequence>> PrewarmedPartClips;
-	FString PrewarmedClipsFolder;
+	// Clips de piezas que existen en una carpeta (cargados juntos una vez, ver SyncPartAnimations), por ruta de objeto.
+	static const TMap<FString, UAnimSequence*>& PartClipsIn(const FString& Folder);
 public:
 	// Balas que muestra el cargador (bullet_additive_30 / empty_additive). -1 = no tocar.
 	void SetDisplayedAmmo(int32 Ammo) { DisplayedAmmo = Ammo; }

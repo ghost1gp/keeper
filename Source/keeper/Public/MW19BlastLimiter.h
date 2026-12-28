@@ -14,6 +14,12 @@ struct FMW19BlastLimiterSettings
 	GENERATED_BODY()
 	UPROPERTY()
 	float Ceiling = 0.95f;
+	/** Ganancia de entrada, antes del techo. El volumen de un sonido suelto no pasa de 4 en el motor. */
+	UPROPERTY()
+	float Drive = 1.f;
+	/** Nivel medio (120 ms) que la suma no pasa: varias armas a la vez se aprietan entre ellas en vez de tapar la propia. 0 = sin tope. */
+	UPROPERTY()
+	float Dense = 0.f;
 	UPROPERTY()
 	float AttackMs = 2.f;
 	UPROPERTY()
@@ -31,6 +37,7 @@ private:
 	FMW19BlastLimiterSettings S;
 	float SampleRate = 48000.f;
 	float Gain = 1.f;
+	float Power = 0.f;
 };
 
 UCLASS()

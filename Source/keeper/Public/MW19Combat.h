@@ -53,6 +53,8 @@ struct FMW19KillInfo
 	UPROPERTY() uint8 Attackers = 0;
 	UPROPERTY() uint16 Damage = 0;
 	UPROPERTY() FVector_NetQuantize From = FVector::ZeroVector;
+	/** Servidor: el jugador que hizo el daño, aunque su cuerpo ya no esté. */
+	TWeakObjectPtr<class APlayerState> KillerPlayer;
 };
 
 /** Daño recibido por el jugador de esta máquina: el arco rojo de dirección. */
@@ -70,5 +72,6 @@ struct FMW19Attacker
 	TWeakObjectPtr<class APlayerState> Player;
 	float Damage = 0.f;
 	int32 Hits = 0;
-	float Time = 0.f;
+	/** El primer golpe y el último. */
+	float FirstTime = 0.f, Time = 0.f;
 };

@@ -18,7 +18,8 @@ public:
 	AMW19Tracer();
 
 	// Arranca en Start, viaja hasta End a Speed (cm/s) con un largo visible de LengthCm.
-	void Launch(const FVector& Start, const FVector& End, float Speed, float LengthCm);
+	// bOther: el tiro de otro. Se ve de costado, así que es una línea larga y fina en vez del punto que se ve desde atrás del arma propia.
+	void Launch(const FVector& Start, const FVector& End, float Speed, float LengthCm, bool bOther = false);
 
 	virtual void Tick(float DeltaSeconds) override;
 
@@ -33,5 +34,6 @@ private:
 	float SpeedCm = 0.f;
 	float Length = 150.f;
 	float Age = 0.f;
+	bool bRemote = false;
 	void UpdateSegment();
 };

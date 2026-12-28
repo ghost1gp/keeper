@@ -2,6 +2,8 @@
 
 #include "keeper.h"
 #include "Modules/ModuleManager.h"
+#include "Private/MW19LoadingScreen.h"
+#include "Private/MW19Prefetch.h"
 #include "Misc/Paths.h"
 #include "ShaderCore.h"
 
@@ -23,6 +25,8 @@ public:
 				AddShaderSourceDirectoryMapping(TEXT("/IWToUE"), Dir);
 			}
 		}
+		MW19Loading::Register();
+		MW19Prefetch::Start();
 	}
 };
 

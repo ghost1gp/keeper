@@ -19,6 +19,8 @@
 // Con cg_weaponMotionDebug 2 cada paso deja en el log los valores del arma.
 
 #include "AudioMixerBlueprintLibrary.h"
+#include "Camera/CameraComponent.h"
+#include "Camera/CameraActor.h"
 #include "AudioDevice.h"
 #include "MW19Character.h"
 #include "Components/CapsuleComponent.h"
@@ -57,7 +59,12 @@ static double GAutoTestLastTick = 0.0;
 static FTSTicker::FDelegateHandle GAutoTestWatchdog;
 static bool AutoTestWatchdog(float)
 {
-	if (!GAutoTestWantsQuit || GAutoTestLastTick <= 0.0 || FPlatformTime::Seconds() - GAutoTestLastTick < 15.0) return true;
+	// Mientras se carga un mapa el juego está detenido: ese rato no cuenta.
+	static double LastCall = 0.0;
+	const double Now = FPlatformTime::Seconds();
+	if (LastCall > 0.0 && Now - LastCall > 1.0) GAutoTestLastTick += Now - LastCall;
+	LastCall = Now;
+	if (!GAutoTestWantsQuit || GAutoTestLastTick <= 0.0 || Now - GAutoTestLastTick < 15.0) return true;
 	UE_LOG(LogKeeper, Warning, TEXT("[AUTOTEST] 15 s sin avanzar: se cierra el juego."));
 	GAutoTestWantsQuit = false;
 	FGenericPlatformMisc::RequestExit(false);
@@ -120,8 +127,23 @@ void AMW19Character::QueueAutoTest(const TArray<FString>& Args)
 	AutoTestQueue.Add(Step);
 }
 
+TArray<AMW19Character::FMW19AutoTestStep> AMW19Character::CarriedAutoTest;
+
+void AMW19Character::CarryAutoTest()
+{
+	if (AutoTestQueue.Num() < 2) return;
+	AutoTestQueue.RemoveAt(0);
+	CarriedAutoTest = MoveTemp(AutoTestQueue);
+	AutoTestQueue.Reset();
+}
+
 void AMW19Character::TickAutoTest(float DeltaTime)
 {
+	if (CarriedAutoTest.Num() > 0 && IsLocalHuman())
+	{
+		AutoTestQueue.Append(MoveTemp(CarriedAutoTest));
+		CarriedAutoTest.Reset();
+	}
 	if (GPendingAutoTest.Num() > 0 && IsLocalHuman())
 	{
 		for (const TArray<FString>& Pending : GPendingAutoTest) QueueAutoTest(Pending);
@@ -435,6 +457,8 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		if (Name == TEXT("crouch")) Input_SlideOrCrouch();
 		else if (Name == TEXT("jump")) Input_JumpOrMantle();
 		else if (Name == TEXT("sprintpress")) Input_SprintPressed();
+		else if (Name == TEXT("fire")) Input_FireStarted(); // sigue apretado hasta el final del paso, o hasta release@t
+		else if (Name == TEXT("release")) Input_FireReleased();
 		else if (Name == TEXT("melee")) RequestMelee(false);
 		else if (Name == TEXT("melee_alt")) RequestMelee(true);
 		else if (Name == TEXT("lethal")) { RequestEquipment(EMW19EquipmentSlot::Lethal); ReleaseEquipment(EMW19EquipmentSlot::Lethal); }
@@ -628,7 +652,8 @@ PRAGMA_ENABLE_DEPRECATION_WARNINGS
 		}
 	}
 
-	if (Has(TEXT("fire"))) Input_Fire();
+	const bool bTimedFire = Step.Actions.ContainsByPredicate([](const FString& A) { return A.StartsWith(TEXT("fire@")); });
+	if (Has(TEXT("fire")) || (bTimedFire && bFireHeld)) Input_Fire();
 	// "rec": captura en cada frame (usar con -benchmark -fps=N para que el tiempo avance fijo).
 	if (Has(TEXT("rec"))) FScreenshotRequest::RequestScreenshot(FString(), false, true);
 
@@ -661,6 +686,7 @@ void AMW19Character::EndAutoTestStep(const FMW19AutoTestStep& Step)
 	AutoTestKeys(Step, false);
 	for (const FString& A : Step.Actions)
 	{
+		if (A.StartsWith(TEXT("fire@")) && bFireHeld) Input_FireReleased();
 		if (A.StartsWith(TEXT("name="))) PrintStepMetrics(A.RightChop(5));
 	}
 	// Si el próximo paso también apunta, se mantiene el botón (no se suelta entre pasos).
@@ -1092,3 +1118,78 @@ void AMW19Character::PrintStepMetrics(const FString& Name)
 		if (AD.IsValid()) Out(TEXT("audio_maxch"), AD->GetMaxChannels());
 	}
 }
+
+// cg_physDump: qué cuerpos físicos están despiertos ahora, por clase de actor (para saber quién gasta la simulación).
+static FAutoConsoleCommandWithWorld GPhysDumpCommand(TEXT("cg_physDump"), TEXT("Pruebas: [PHYS] cuerpos que se están simulando, por clase de actor y componente."),
+	FConsoleCommandWithWorldDelegate::CreateLambda([](UWorld* World)
+	{
+		TMap<FString, FIntVector> By; // componentes, cuerpos despiertos, cuerpos
+		for (TObjectIterator<UPrimitiveComponent> It; It; ++It)
+		{
+			if (It->GetWorld() != World || !It->IsRegistered()) continue;
+			TArray<FBodyInstance*> Bodies;
+			if (const USkeletalMeshComponent* Skel = Cast<USkeletalMeshComponent>(*It)) Bodies = Skel->Bodies;
+			else if (FBodyInstance* B = It->GetBodyInstance()) Bodies.Add(B);
+			FIntVector N(1, 0, 0);
+			bool bSim = false, bKin = false;
+			for (const FBodyInstance* B : Bodies)
+			{
+				if (!B || !B->IsValidBodyInstance()) continue;
+				++N.Z;
+				bSim |= B->IsInstanceSimulatingPhysics();
+				bKin |= !B->IsInstanceSimulatingPhysics();
+				if (B->IsInstanceSimulatingPhysics() && B->IsInstanceAwake()) ++N.Y;
+			}
+			if (N.Z == 0 || It->Mobility == EComponentMobility::Static) continue;
+			By.FindOrAdd(FString::Printf(TEXT("%s.%s %s%s col=%d"), It->GetOwner() ? *It->GetOwner()->GetClass()->GetName() : TEXT("-"), *It->GetName().Left(18),
+				bSim ? TEXT("simula") : TEXT(""), bKin ? TEXT("cinematico") : TEXT(""), (int32)It->GetCollisionEnabled())) += N;
+		}
+		By.ValueSort([](const FIntVector& A, const FIntVector& B) { return A.Y != B.Y ? A.Y > B.Y : A.Z > B.Z; });
+		int32 Shown = 0;
+		for (const TPair<FString, FIntVector>& P : By) if (Shown++ < 24) UE_LOG(LogKeeper, Display, TEXT("[PHYS] %3d comp  %3d despiertos de %4d  %s"), P.Value.X, P.Value.Y, P.Value.Z, *P.Key);
+	}));
+
+// cg_photoCam x y z yaw [pitch=0] [fov=70]: cámara suelta en el mapa, para sacar fotos (pantalla de carga, revisión del mapa). Sin datos vuelve al jugador.
+// cg_photoCam yo dist angulo alto mira [fov=70] [corrido=0]: alrededor del jugador (0 = detrás, 90 = a su derecha), con las alturas desde sus pies; "corrido" mueve
+// el punto de mira a la derecha del cuadro, para dejarlo a un costado.
+static TWeakObjectPtr<ACameraActor> GPhotoCam;
+static FAutoConsoleCommandWithWorldAndArgs GPhotoCamCommand(TEXT("cg_photoCam"),
+	TEXT("cg_photoCam <x> <y> <z> <yaw> [pitch=0] [fov=70]: cámara fija en el mundo (cm y grados). Sin datos, vuelve a la vista del jugador."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (!PC) return;
+		if (Args.Num() < 4)
+		{
+			if (GPhotoCam.IsValid()) GPhotoCam->Destroy();
+			if (PC->GetPawn()) PC->SetViewTarget(PC->GetPawn());
+			return;
+		}
+		auto V = [&Args](int32 i, float Def) { return Args.IsValidIndex(i) ? FCString::Atof(*Args[i]) : Def; };
+		FVector Loc(V(0, 0.f), V(1, 0.f), V(2, 0.f));
+		FRotator Rot(V(4, 0.f), V(3, 0.f), 0.f);
+		float Fov = V(5, 70.f);
+		if (Args[0] == TEXT("yo"))
+		{
+			const AMW19Character* Me = Cast<AMW19Character>(PC->GetPawn());
+			if (!Me) return;
+			const FVector Feet = Me->GetActorLocation() - FVector(0.f, 0.f, Me->GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+			const FVector Back = FRotator(0.f, Me->GetActorRotation().Yaw + 180.f - V(2, 0.f), 0.f).Vector();
+			Loc = Feet + Back * V(1, 200.f) + FVector(0.f, 0.f, V(3, 150.f));
+			Rot = (Feet + FVector(0.f, 0.f, V(4, 120.f)) - Loc).Rotation();
+			const FVector Side = FRotationMatrix(Rot).GetUnitAxis(EAxis::Y) * V(6, 0.f);
+			Loc += Side;
+			Fov = V(5, 70.f);
+		}
+		if (!GPhotoCam.IsValid())
+		{
+			FActorSpawnParameters Params;
+			Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+			GPhotoCam = World->SpawnActor<ACameraActor>(ACameraActor::StaticClass(), Loc, Rot, Params);
+		}
+		if (!GPhotoCam.IsValid()) return;
+		GPhotoCam->SetActorLocationAndRotation(Loc, Rot);
+		GPhotoCam->GetCameraComponent()->SetFieldOfView(Fov);
+		GPhotoCam->GetCameraComponent()->bConstrainAspectRatio = false;
+		PC->SetViewTarget(GPhotoCam.Get());
+	}));

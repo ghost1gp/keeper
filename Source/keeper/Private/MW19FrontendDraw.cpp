@@ -4,7 +4,7 @@
 #include "MW19Frontend.h"
 #include "MW19FrontendShared.h"
 #include "MW19HUD.h"
-#include "MW19UIPaint.h"
+#include "MW19MenuPaint.h"
 #include "MW19WeaponActor.h"
 #include "WeaponPartDataAsset.h"
 #include "WeaponReceiverDataAsset.h"
@@ -13,135 +13,7 @@
 
 using namespace MW19Menu;
 
-/** Pinceles del menú: rectángulos, degradés, trama de puntos, aros y texto, en px a 1080p. */
-struct FMW19MenuPaint
-{
-	const AMW19HUD& HUD;
-	UCanvas& C;
-	float S;
-	float Alpha;
-
-	static FLinearColor Col(int32 R, int32 G, int32 B, float A = 1.f) { return MW19UI::Col(R, G, B, A); }
-
-	void Tex(UTexture2D* T, float X, float Y, float W, float H, FLinearColor K, FVector2D UV0 = FVector2D(0, 0), FVector2D UV1 = FVector2D(1, 1)) const
-	{
-		if (!T || !T->GetResource()) return;
-		K.A *= Alpha;
-		FCanvasTileItem I(FVector2D(X * S, Y * S), T->GetResource(), FVector2D(W * S, H * S), UV0, UV1, K);
-		I.BlendMode = SE_BLEND_Translucent;
-		C.DrawItem(I);
-	}
-	/** Suma luz (color de pantalla) con una de las texturas de brillo. */
-	void Light(UTexture2D* T, float X, float Y, float W, float H, int32 R, int32 G, int32 B, bool bFlip = false) const
-	{
-		if (!T || !T->GetResource()) return;
-		FCanvasTileItem I(FVector2D(X * S, Y * S), T->GetResource(), FVector2D(W * S, H * S), FVector2D(0, bFlip ? 1 : 0), FVector2D(1, bFlip ? 0 : 1), Col(FMath::RoundToInt(R * Alpha), FMath::RoundToInt(G * Alpha), FMath::RoundToInt(B * Alpha)));
-		I.BlendMode = SE_BLEND_Additive;
-		C.DrawItem(I);
-	}
-	void Box(float X, float Y, float W, float H, const FLinearColor& K) const { Tex(MW19UI::White(), X, Y, W, H, K); }
-	/** De transparente arriba a K abajo (bFlip: al revés). */
-	void Fade(float X, float Y, float W, float H, const FLinearColor& K, bool bFlip = false, bool bEase = false) const { Tex(MW19UI::Grad(bEase), X, Y, W, H, K, FVector2D(0, bFlip ? 1 : 0), FVector2D(1, bFlip ? 0 : 1)); }
-	/** Rejilla de cuadraditos de 3 px, pareja con los píxeles de la pantalla. */
-	void Grid(float X, float Y, float W, float H, float A) const
-	{
-		const int32 Cell = MW19UI::CellPx(S);
-		Tex(MW19UI::Grid(Cell), X, Y, W, H, FLinearColor(0.f, 0.f, 0.f, A), FVector2D(0, 0), FVector2D(W * S / Cell, H * S / Cell));
-	}
-	void Dot(float CX, float CY, float D, const FLinearColor& K) const { Tex(MW19UI::Ring(), CX - D * 0.5f, CY - D * 0.5f, D, D, K); }
-	/** Silueta que entra en W x H, centrada. */
-	void Icon(UTexture2D* T, float CX, float CY, float W, float H, const FLinearColor& K) const
-	{
-		if (!T) return;
-		const float R = static_cast<float>(T->GetSizeX()) / FMath::Max(T->GetSizeY(), 1), IW = FMath::Min(W, H * R), IH = IW / R;
-		Tex(T, CX - IW * 0.5f, CY - IH * 0.5f, IW, IH, K);
-	}
-	float Text(const FString& T, float X, float CY, float Cap, FLinearColor K, FName Face = TEXT("Default"), float Align = 0.f, float Shadow = 0.35f) const
-	{
-		K.A *= Alpha;
-		return HUD.DrawUIText(T, X * S, CY * S, Cap, K, S, Face, Align, Shadow) / S;
-	}
-	float Width(const FString& T, float Cap, FName Face = TEXT("Default")) const { return AMW19HUD::MeasureUIText(T, Cap, S, Face) / S; }
-	/** Párrafo con corte de línea; devuelve dónde sigue. */
-	float Paragraph(const FString& T, float X, float Y, float MaxW, const FLinearColor& K) const
-	{
-		TArray<FString> Words;
-		T.ParseIntoArray(Words, TEXT(" "));
-		FString L;
-		for (const FString& Word : Words)
-		{
-			const FString N = L.IsEmpty() ? Word : L + TEXT(" ") + Word;
-			if (!L.IsEmpty() && Width(N, 10.8f, TEXT("Medium")) > MaxW) { Text(L, X, Y, 10.8f, K, TEXT("Medium")); Y += 22.f; L = Word; }
-			else L = N;
-		}
-		Text(L, X, Y, 10.8f, K, TEXT("Medium"));
-		return Y + 22.f;
-	}
-	/** Panel con dos esquinas cortadas (arriba a la izquierda y abajo a la derecha). */
-	void Panel(float X, float Y, float W, float H, float Cut, FLinearColor K) const
-	{
-		K.A *= Alpha;
-		const FVector2D P[6] = { { X + Cut, Y }, { X + W, Y }, { X + W, Y + H - Cut }, { X + W - Cut, Y + H }, { X, Y + H }, { X, Y + Cut } };
-		for (int32 i = 1; i < 5; ++i)
-		{
-			FCanvasTriangleItem T(P[0] * S, P[i] * S, P[i + 1] * S, MW19UI::White()->GetResource());
-			T.SetColor(K);
-			T.BlendMode = SE_BLEND_Translucent;
-			C.DrawItem(T);
-		}
-	}
-	void Line(const FVector2D& A, const FVector2D& B, FLinearColor K) const
-	{
-		K.A *= Alpha;
-		FCanvasLineItem L(A, B);
-		L.SetColor(K);
-		L.LineThickness = FMath::Max(1.f, S);
-		L.BlendMode = SE_BLEND_Translucent;
-		C.DrawItem(L);
-	}
-	/** Fondo de una ficha. Elegida: degradé de abajo hacia arriba, óvalo de luz en el medio hecho de cuadraditos y dos filetes que brillan
-	 *  más en el centro y derraman un poco de luz afuera. Los colores son los medidos en cada pantalla de MW19. */
-	struct FLook { FIntVector Top, Bottom, Glow; float GlowLow; FIntVector Line, LineGlow; float LineH; bool bEase; FIntVector Off; float OffAlpha; };
-	static const FLook& LookList() { static const FLook L{ { 38, 42, 47 }, { 46, 106, 134 }, { 8, 46, 62 }, 0.35f, { 0, 112, 152 }, { 26, 62, 68 }, 3.f, true, { 48, 43, 47 }, 0.62f }; return L; }
-	static const FLook& LookLoadout() { static const FLook L{ { 15, 19, 20 }, { 15, 64, 72 }, { 0, 28, 35 }, 1.f, { 22, 54, 58 }, { 6, 68, 84 }, 3.f, false, { 26, 27, 27 }, 0.7f }; return L; }
-	static const FLook& LookSmith() { static const FLook L{ { 18, 18, 20 }, { 37, 59, 77 }, { 20, 33, 42 }, 1.f, { 44, 68, 84 }, { 46, 78, 102 }, 2.f, false, { 20, 20, 21 }, 1.f }; return L; }
-	void Card(float X, float Y, float W, float H, bool bOn, const FLook& L) const
-	{
-		// Al píxel: si no, la rejilla parpadea entre fichas.
-		X = FMath::RoundToInt(X * S) / S; Y = FMath::RoundToInt(Y * S) / S;
-		if (!bOn)
-		{
-			Box(X, Y, W, H, Col(L.Off.X, L.Off.Y, L.Off.Z, L.OffAlpha));
-			Grid(X, Y, W, H, 0.42f * L.OffAlpha);
-			return;
-		}
-		const int32 Cell = MW19UI::CellPx(S);
-		Box(X, Y, W, H, Col(L.Top.X, L.Top.Y, L.Top.Z, 0.96f));
-		Fade(X, Y, W, H, Col(L.Bottom.X, L.Bottom.Y, L.Bottom.Z), false, L.bEase);
-		Light(MW19UI::Glow(FMath::RoundToInt(W * S), FMath::RoundToInt(H * S), Cell, 0.45f, true, 1.f, L.GlowLow, true), X, Y, W, H, L.Glow.X, L.Glow.Y, L.Glow.Z);
-		Grid(X, Y, W, H, 0.2f);
-		for (int32 i = 0; i < 2; ++i)
-		{
-			const float LY = i ? Y + H - L.LineH : Y;
-			Box(X, LY, W, L.LineH, Col(L.Line.X, L.Line.Y, L.Line.Z));
-			Light(MW19UI::LineGlow(false), X, LY, W, L.LineH, L.LineGlow.X, L.LineGlow.Y, L.LineGlow.Z);
-			Light(MW19UI::LineGlow(true), X, i ? Y + H : Y - 7.f, W, 7.f, L.Line.X / 2 + L.LineGlow.X, L.Line.Y / 2 + L.LineGlow.Y, L.Line.Z / 2 + L.LineGlow.Z, i == 1);
-		}
-	}
-	void Badge(const FString& K, float X, float Y, float BW, float BH, float A = 1.f) const
-	{
-		Panel(X, Y, BW, BH, 5.f, Col(172, 178, 180, A));
-		Text(K, X + BW * 0.5f, Y + BH * 0.5f, BH * 0.4f, Col(16, 18, 20), TEXT("Bold"), 0.5f, 0.f);
-	}
-};
-
 using FPaint = FMW19MenuPaint;
-
-/** Mayúsculas con acentos y eñe (FString::ToUpper solo sabe de ASCII). */
-static FString Upper(const FString& T) { return FText::FromString(T).ToUpper().ToString(); }
-
-static const FLinearColor TitleCol = FPaint::Col(112, 148, 160), LabelCol = FPaint::Col(113, 144, 156), OnCol = FPaint::Col(123, 209, 234), BodyCol = FPaint::Col(150, 148, 146), PartCol = FPaint::Col(190, 190, 190);
-static const FLinearColor FENameCol = FPaint::Col(204, 192, 185), FEAmber = FPaint::Col(255, 184, 66), FEGoodCol = FPaint::Col(143, 205, 120), FEBadCol = FPaint::Col(214, 84, 64);
 
 void AMW19Frontend::AddHit(const FMW19MenuPaint& P, float X, float Y, float W, float H, EHit Kind, int32 Arg) const
 {
@@ -235,9 +107,11 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 	if (!bVoid)
 	{
 		P.Fade(0.f, 0.f, W, 170.f, FPaint::Col(0, 0, 0, 0.5f), true);
+		// Armando la partida manda la foto del mapa: el decorado queda atrás, apagado.
+		if (InSetup()) P.Box(0.f, 0.f, W, 1080.f, FPaint::Col(3, 5, 7, 0.72f * In));
 		P.Box(0.f, 1018.f, W, 62.f, FPaint::Col(12, 14, 16, 0.62f));
 	}
-	else if (Step == EMW19ArmoryStep::Pieza)
+	else if (Step == EMW19MenuStep::Pieza)
 	{
 		// Eligiendo una pieza el arma pasa por detrás de la lista: se apaga hacia la izquierda para que se lea.
 		P.Box(0.f, 0.f, 740.f, 1080.f, FPaint::Col(0, 0, 0, 0.94f * In));
@@ -249,9 +123,10 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 	FString Title = TEXT("KEEPER");
 	if (Zone == EMW19FrontendZone::Operadores) Title = TEXT("OPERADORES");
 	else if (Zone == EMW19FrontendZone::Campo) Title = TEXT("CAMPO DE TIRO");
-	else if (bArmory && Step == EMW19ArmoryStep::Equipo) Title = TEXT("EQUIPO");
-	else if (bArmory && Step == EMW19ArmoryStep::Arma) Title = EditRow ? TEXT("ELEGIR ARMA SECUNDARIA") : TEXT("ELEGIR ARMA PRINCIPAL");
-	else if (bArmory) Title = (Step == EMW19ArmoryStep::Armero ? FString(TEXT("ARMERO")) : Upper(Cards[SlotCard].Name)) + TEXT(" ") + Gun;
+	else if (InSetup()) Title = TEXT("PARTIDA CON BOTS");
+	else if (bArmory && Step == EMW19MenuStep::Equipo) Title = TEXT("EQUIPO");
+	else if (bArmory && Step == EMW19MenuStep::Arma) Title = EditRow ? TEXT("ELEGIR ARMA SECUNDARIA") : TEXT("ELEGIR ARMA PRINCIPAL");
+	else if (bArmory) Title = (Step == EMW19MenuStep::Armero ? FString(TEXT("ARMERO")) : Upper(Cards[SlotCard].Name)) + TEXT(" ") + Gun;
 	const float TitleW = P.Text(Title, 75.f + OX, 60.f + OY, 35.f, TitleCol, TEXT("Light"), 0.f, 0.f);
 	P.Box(0.f, 85.f + OY, (75.f + OX + TitleW) * In, 1.6f, FPaint::Col(89, 106, 114));
 	if (bVoid)
@@ -259,11 +134,16 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 		static const TCHAR* const VoidTabs[] = { TEXT("ACCESORIOS"), TEXT("PERSONALIZAR") };		// camuflajes y planos: más adelante
 		DrawTabs(P, VoidTabs, 2, 0, HitKey, 2, OX, OY);
 	}
-	else if (bArmory && Step == EMW19ArmoryStep::Arma)
+	else if (bArmory && Step == EMW19MenuStep::Arma)
 	{
 		uint32 Dim = (1u << NumClasses) - 1;
 		for (const UWeaponReceiverDataAsset* A : Weapons) Dim &= ~(1u << static_cast<int32>(A->WeaponClass));
 		DrawTabs(P, MW19Menu::ClassTab, NumClasses, ClassTab, HitClass, Dim, OX, OY);
+	}
+	else if (InSetup())
+	{
+		static const TCHAR* const ModeTabs[] = { TEXT("POR EQUIPOS"), TEXT("CONTRA TODOS") };
+		DrawTabs(P, ModeTabs, 2, Setup.Mode == EMW19Mode::FreeForAll ? 1 : 0, HitClass, 0, OX, OY);
 	}
 	else DrawTabs(P, ZoneTab, 4, static_cast<int32>(Zone), HitZone, 0, OX, OY);
 
@@ -274,11 +154,11 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 	{
 		switch (Step)
 		{
-		case EMW19ArmoryStep::Equipo:
+		case EMW19MenuStep::Equipo:
 			DrawLoadout(P);
 			DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), TEXT("SELECCIONAR"), KeyAccept }, { TEXT("G"), TEXT("ARMERO"), KeyGunsmith }, { TEXT("T"), TEXT("CAMPO DE TIRO"), KeyRange } });
 			break;
-		case EMW19ArmoryStep::Arma:
+		case EMW19MenuStep::Arma:
 		{
 			DrawList(P, ClassWeapons.Num(), [this](int32 i) { return Weapons[ClassWeapons[i]]->WeaponName.ToString(); }, [this](int32 i) { return Weapons[ClassWeapons[i]]->HUDIcon.Get(); }, [this](int32 i) { return ClassWeapons[i] == Loadout[EditRow]; });
 			const bool bAny = ClassWeapons.IsValidIndex(Focus);
@@ -289,12 +169,12 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 			DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), TEXT("EQUIPAR"), KeyAccept, !bAny }, { TEXT("G"), TEXT("EQUIPAR Y ABRIR EL ARMERO"), KeyGunsmith, !bAny }, { TEXT("V"), TEXT("VARIANTES (NO DISPONIBLE)"), -1, true } });
 			break;
 		}
-		case EMW19ArmoryStep::Armero:
+		case EMW19MenuStep::Armero:
 			DrawGunsmith(P);
 			DrawHints(P, HintX, HintY, { { TEXT("ESC"), TEXT("Volver"), KeyBack }, { TEXT("ENTER"), TEXT("Elegir"), KeyAccept }, { TEXT("X"), TEXT("Quitar"), KeyRemove, !Builds[Loadout[EditRow]].Find(Cards[Focus].Slot) },
 				{ TEXT("C"), TEXT("Quitar todos"), KeyRemoveAll, Builds[Loadout[EditRow]].Parts.Num() == 0 }, { TEXT("T"), TEXT("Probar en el campo"), KeyRange }, { TEXT("CLIC"), TEXT("Arrastrar para girar"), -1 } });
 			break;
-		case EMW19ArmoryStep::Pieza:
+		case EMW19MenuStep::Pieza:
 			DrawPartList(P, Sel);
 			P.Alpha = 1.f;
 			DrawHints(P, HintX, HintY, { { TEXT("ESC"), TEXT("Volver"), KeyBack }, { TEXT("ENTER"), TEXT("Equipar"), KeyAccept }, { TEXT("CLIC"), TEXT("Arrastrar para girar"), -1 } });
@@ -304,16 +184,25 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 	}
 	if (Zone == EMW19FrontendZone::Inicio)
 	{
-		static const TCHAR* Items[3][2] = { { TEXT("Campo de tiro"), TEXT("Tu equipo contra blancos a 10, 15, 25 y 35 m y maniquíes en todas las posturas.") }, { TEXT("Armería"), TEXT("Arma principal, secundaria y sus accesorios en el armero.") }, { TEXT("Operadores"), TEXT("Ghost y los maniquíes, en el estudio.") } };
-		for (int32 i = 0; i < 3; ++i)
+		if (InSetup())
 		{
-			const float X = 97.f + (In - 1.f) * 24.f, Y = 209.f + i * 104.f;
-			P.Card(X, Y, 403.f, 90.f, i == Focus, FPaint::LookLoadout());
-			P.Text(Items[i][0], X + 24.f, Y + 45.f, 16.f, i == Focus ? OnCol : LabelCol);
-			AddHit(P, X, Y, 403.f, 90.f, HitItem, i);
+			DrawSetup(P, W);
+			DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), Focus < FMW19MatchSetup::RowNum ? TEXT("CAMBIAR") : TEXT("COMENZAR"), KeyAccept }, { TEXT("A"), TEXT(""), -1 }, { TEXT("D"), TEXT("VALOR"), -1, Focus >= FMW19MatchSetup::RowNum } });
 		}
-		P.Paragraph(Items[FMath::Clamp(Focus, 0, 2)][1], 121.f, 544.f, 370.f, BodyCol);
-		DrawHints(P, HintX, HintY, { { TEXT("ENTER"), TEXT("SELECCIONAR"), KeyAccept } });
+		else
+		{
+			DrawHome(P);
+			DrawHints(P, HintX, HintY, { { TEXT("ENTER"), TEXT("SELECCIONAR"), KeyAccept }, { TEXT("ESC"), TEXT("SALIR"), KeyBack } });
+		}
+		if (bAskQuit)
+		{
+			Hits.Reset();		// lo de atrás no se puede tocar
+			P.Alpha = 1.f;
+			FBox2D B[2];
+			P.Dialog(W, TEXT("SALIR DEL JUEGO"), TEXT("¿Volver al escritorio?"), TEXT("Salir"), TEXT("Quedarse"), QuitFocus, B);
+			for (int32 i = 0; i < 2; ++i) AddHit(P, B[i].Min.X, B[i].Min.Y, B[i].GetSize().X, B[i].GetSize().Y, HitDialog, i);
+		}
+		if (LeaveTime >= 0.f) { P.Alpha = 1.f; P.Box(0.f, 0.f, W, 1080.f, FPaint::Col(0, 0, 0, FMath::Clamp(LeaveTime / 0.3f, 0.f, 1.f))); }
 	}
 	else if (Zone == EMW19FrontendZone::Operadores && Operators.IsValidIndex(OperatorIndex) && Operators[OperatorIndex])
 	{
@@ -339,6 +228,65 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 		}
 		DrawHints(P, HintX, HintY, { HBack, { TEXT("ENTER"), TEXT("ENTRAR AL CAMPO"), KeyAccept } });
 	}
+}
+
+void AMW19Frontend::DrawHome(const FMW19MenuPaint& P) const
+{
+	FMW19MatchSetup Teams, Free;
+	Teams.Load(EMW19Mode::TeamDeathmatch);
+	Free.Load(EMW19Mode::FreeForAll);
+	auto Sub = [](const FMW19MatchSetup& M) { return FString::Printf(TEXT("%s  ·  %s"), M.GetMap().Title, M.Mode == EMW19Mode::FreeForAll ? *FString::Printf(TEXT("%d jugadores"), M.Players) : *M.RowValue(FMW19MatchSetup::RowPlayers)); };
+	const FString Name[HomeNum] = { FMW19MatchSetup::ModeName(EMW19Mode::TeamDeathmatch), FMW19MatchSetup::ModeName(EMW19Mode::FreeForAll), TEXT("Campo de tiro"), TEXT("Salir del juego") };
+	const FString Under[HomeNum] = { Sub(Teams), Sub(Free), TEXT("Blancos, maniquíes y todas las armas"), FString() };
+	static const TCHAR* About[HomeNum] = { TEXT("Dos equipos, un límite de bajas. Los lugares que faltan los ocupan bots."), TEXT("Cada uno por su cuenta. Los tres primeros ganan la partida."),
+		TEXT("Tu equipo contra blancos a 10, 15, 25 y 35 m y maniquíes en todas las posturas."), TEXT("Vuelve al escritorio.") };
+	for (int32 i = 0; i < HomeNum; ++i)
+	{
+		const bool bOn = i == Focus, bMode = i <= HomeFree;
+		const float X = 97.f + (P.Alpha - 1.f) * 24.f, Y = 209.f + i * 104.f, NameX = X + (bMode ? 92.f : 24.f);
+		P.Card(X, Y, 403.f, 90.f, bOn, FPaint::LookLoadout());
+		if (bMode) P.Tex(FMW19MatchSetup::ModeBadge(i == HomeTeams ? EMW19Mode::TeamDeathmatch : EMW19Mode::FreeForAll), X + 17.f, Y + 15.f, 60.f, 60.f, FLinearColor(1.f, 1.f, 1.f, bOn ? 1.f : 0.6f));
+		P.Text(Name[i], NameX, Y + (Under[i].IsEmpty() ? 45.f : 36.f), 15.f, bOn ? OnCol : LabelCol, TEXT("Medium"));
+		if (!Under[i].IsEmpty()) P.Text(Under[i], NameX, Y + 62.f, 9.5f, bOn ? FPaint::Col(190, 208, 214) : BodyCol);
+		AddHit(P, X, Y, 403.f, 90.f, HitItem, i);
+	}
+	P.Paragraph(About[FMath::Clamp(Focus, 0, HomeNum - 1)], 121.f, 209.f + HomeNum * 104.f + 22.f, 370.f, BodyCol);
+}
+
+void AMW19Frontend::DrawSetup(const FMW19MenuPaint& P, float ScreenW) const
+{
+	// Izquierda: una fila por ajuste y COMENZAR. Derecha: la foto del mapa con el modo encima.
+	const float X = 97.f + (P.Alpha - 1.f) * 24.f, RowW = 590.f, RowH = 54.f, Pitch = 62.f;
+	for (int32 i = 0; i < FMW19MatchSetup::RowNum; ++i)
+	{
+		const float Y = 209.f + i * Pitch;
+		P.Row(X, Y, RowW, RowH, i == Focus, Setup.RowName(i), Setup.RowValue(i), Setup.CanStep(i, -1), Setup.CanStep(i, 1));
+		AddHit(P, X, Y, RowW, RowH, HitItem, i);
+		AddHit(P, X + RowW - 280.f, Y, 44.f, RowH, HitLess, i);
+		AddHit(P, X + RowW - 44.f, Y, 44.f, RowH, HitMore, i);
+	}
+	const float SY = 209.f + FMW19MatchSetup::RowNum * Pitch + 14.f;
+	const bool bStart = Focus == FMW19MatchSetup::RowNum;
+	P.Card(X, SY, RowW, 84.f, bStart, FPaint::LookLoadout());
+	P.Text(TEXT("COMENZAR"), X + RowW * 0.5f, SY + 42.f, 19.f, bStart ? FPaint::Col(214, 238, 246) : LabelCol, TEXT("Bold"), 0.5f);
+	AddHit(P, X, SY, RowW, 84.f, HitItem, FMW19MatchSetup::RowNum);
+	P.Paragraph(bStart ? TEXT("El arma y los accesorios salen de tu equipo en la armería.") : Setup.RowAbout(Focus), X + 24.f, SY + 124.f, RowW - 60.f, BodyCol);
+
+	const float PX = 727.f, PW = FMath::Min(ScreenW, 1920.f) - PX - 97.f, PH = PW * 9.f / 16.f, PY = 209.f, Sel = FMath::Clamp(SelectTime / 0.25f, 0.f, 1.f);
+	const FMW19MapInfo& M = Setup.GetMap();
+	P.Box(PX, PY, PW, PH, FPaint::Col(9, 11, 13));
+	P.Photo(FMW19MatchSetup::MapPicture(&M), PX, PY, PW, PH, FLinearColor(1.f, 1.f, 1.f, Sel));
+	P.Fade(PX, PY + PH - 230.f, PW, 230.f, FPaint::Col(0, 0, 0, 0.86f));
+	P.Grid(PX, PY, PW, PH, 0.1f);
+	for (const float LY : { PY, PY + PH - 3.f })
+	{
+		P.Box(PX, LY, PW, 3.f, FPaint::Col(22, 54, 58));
+		P.Light(MW19UI::LineGlow(false), PX, LY, PW, 3.f, 6, 68, 84);
+	}
+	P.Tex(FMW19MatchSetup::ModeBadge(Setup.Mode), PX + 34.f, PY + PH - 132.f, 96.f, 96.f, FLinearColor::White);
+	P.Text(Upper(FMW19MatchSetup::ModeName(Setup.Mode)), PX + 148.f, PY + PH - 108.f, 12.f, FEAmber, TEXT("Medium"));
+	P.Text(Upper(M.Title), PX + 146.f, PY + PH - 68.f, 34.f, FPaint::Col(236, 236, 232), TEXT("Bold"));
+	P.Paragraph(M.About, PX + 4.f, PY + PH + 34.f, PW - 40.f, BodyCol);
 }
 
 void AMW19Frontend::DrawLoadout(const FMW19MenuPaint& P) const

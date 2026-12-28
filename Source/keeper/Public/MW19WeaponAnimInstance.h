@@ -486,6 +486,8 @@ public:
 	bool bPlayADSFireAction = true;
 
 	UFUNCTION(BlueprintCallable, Category = "MW19|Anim")
+	/** El gatillo cortó el sprint: los brazos salen ya de la pose de correr (aunque la velocidad tarde en bajar) y llegan a la cadera en Seconds. */
+	void CutSprint(float Seconds);
 	void PlayFire(bool bLastRoundInMag = false);
 
 	UFUNCTION(BlueprintCallable, Category = "MW19|Anim")
@@ -661,6 +663,7 @@ private:
 	float TimeSinceLanded = 100.f;
 	// Sprint cortado en el aire (cg_airSprintCut): qué sprint había para retomarlo al aterrizar.
 	bool bAirSprintCut = false;
+	bool bSprintCutByFire = false;
 	EMW19LocomotionAnimState AirCutSprintState = EMW19LocomotionAnimState::Sprint;
 	bool bSkipLocoTransition = false; // este cuadro el cambio de locomoción va sin clip de transición
 	float PendingInertiaDuration = -1.f; // > 0: duración de la próxima mezcla inercial (si no, cg_actionInertia)

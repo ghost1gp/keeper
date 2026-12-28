@@ -13,6 +13,7 @@
 #include "MW19MovementComponent.h"
 #include "MW19Melee.h"
 #include "MW19Equipment.h"
+#include "MW19Loadout.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
@@ -110,12 +111,16 @@ struct FMW19Bullet
 	float PenMinDamage = 0.35f;
 	float PenSpreadDeg = 0.f;
 	float DamageScale = 1.f;
+	/** La de otro: silba y pega contra las paredes, pero el daño ya lo resolvió quien disparó (MW19RemoteFire.cpp). */
+	bool bCosmetic = false;
 };
 
 UCLASS()
 class AMW19Character : public ACharacter
 {
 	GENERATED_BODY()
+	/** El bot maneja al personaje con las mismas teclas que una persona (Input_*). */
+	friend class AMW19BotController;
 
 public:
 	AMW19Character(const FObjectInitializer& ObjectInitializer);
@@ -383,6 +388,10 @@ public:
 	void GiveWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, int32 SlotIndex = -1, int32 InAmmoInMagazine = -1, int32 InReserveAmmo = -1);
 	// Servidor: equipo completo de la armería (primaria en la mano y secundaria guardada), cargadores llenos.
 	void SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts, UWeaponReceiverDataAsset* MeleeWeapon = nullptr);
+	/** Servidor, antes de BeginPlay: aparece con este equipo en vez del de fábrica (partidas). */
+	void SetSpawnLoadout(const FMW19Loadout& L) { SpawnLoadout = L; }
+	/** Carga una vez por proceso todo lo que el juego usa de golpe (efectos, sonidos, animaciones). */
+	static void PreloadGameplayAssets();
 	// Prueba: el próximo arma que se saque usa raise_first (primer desenfunde), como al aparecer.
 	void ResetFirstEquipForTest() { bHasEquippedWeaponBefore = false; }
 
@@ -413,6 +422,8 @@ public:
 protected:
 	UPROPERTY(ReplicatedUsing = OnRep_WeaponInventory, BlueprintReadOnly, Category = "MW19|Inventory")
 	TArray<FMW19WeaponSlot> WeaponSlots;
+	UPROPERTY(Transient)
+	FMW19Loadout SpawnLoadout;
 
 	UPROPERTY(ReplicatedUsing = OnRep_WeaponInventory, BlueprintReadOnly, Category = "MW19|Inventory")
 	int32 ActiveWeaponSlot = 0;
@@ -734,6 +745,7 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void PawnClientRestart() override;
 	virtual void Tick(float DeltaTime) override;
 	virtual void SetupPlayerInputComponent(UInputComponent* PlayerInputComponent) override;
 
@@ -846,6 +858,7 @@ private:
 	float AdsSettleRollSign = 1.f;
 	bool bAdsSettleArmed = false, bAdsSettlePrevAim = false;
 	bool bFeelInitialized = false;
+	TWeakObjectPtr<const UWeaponReceiverDataAsset> FeelOf;
 	void UpdateWeaponFeel(float DeltaTime);
 	void ClampADSFrontPost();
 public:
@@ -1036,6 +1049,9 @@ private:
 		float Rate = 90.f;
 	};
 	TArray<FMW19AutoTestStep> AutoTestQueue;
+	/** Al cambiar de mapa, lo que falta de la prueba sigue en el personaje del mapa nuevo. */
+	void CarryAutoTest();
+	static TArray<FMW19AutoTestStep> CarriedAutoTest;
 	float AutoTestStepElapsed = 0.f;
 	bool bAutoTestStepStarted = false;
 	FVector AutoTestPrevPose = FVector::ZeroVector;
@@ -1327,8 +1343,27 @@ private:
 public:
 	// Flinch: al recibir daño la mira salta (menos con FlinchResistance del arma). Solo en el jugador que controla.
 	virtual float TakeDamage(float DamageAmount, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, AActor* DamageCauser) override;
+	/** En una partida no hay daño entre compañeros, ni antes de empezar ni después de terminar. */
+	virtual bool ShouldTakeDamage(float Damage, struct FDamageEvent const& DamageEvent, class AController* EventInstigator, AActor* DamageCauser) const override;
 	/** Controlado por la persona de esta máquina. IsLocallyControlled() también es verdadero para los bots en el servidor. */
 	bool IsLocalHuman() const { return Controller && Controller->IsLocalController() && Controller->IsPlayerController(); }
+	/** Alguien mira por los ojos de este personaje: la persona de esta máquina o quien lo observa (cg_watchBot). */
+	bool bFirstPersonLive = true;
+	TWeakObjectPtr<AMW19WeaponActor> FirstPersonOffWeapon;
+	void UpdateFirstPersonLive();
+	/** Cuándo tomó el control la persona de esta máquina (la pantalla abre desde negro). */
+	float SpawnFadeStart = -100.f;
+	/** Fuera de la zona de juego: hora del servidor en que muere si no vuelve (0 = adentro). Le llega solo al dueño. */
+	UPROPERTY(Replicated)
+	float OutOfBoundsEnd = 0.f;
+	/** Servidor: lo que le quedaba al volver, y cuándo volvió. */
+	float OutOfBoundsLeft = 0.f, OutOfBoundsBack = -100.f;
+	/** Cuenta regresiva o final de la partida: no se mueve, no salta, no dispara. */
+	bool IsMatchFrozen() const;
+	/** La partida terminó: tampoco se mira ni se apunta. */
+	bool IsMatchOver() const;
+	/** Lo que se ve y se oye de los disparos de los demás: fogonazo, casquillo, trazadora, impactos y el arma según la distancia (MW19RemoteFire.cpp). */
+	void TickRemoteFire(float DeltaTime);
 	// Público para cg_testFlinch (probar el flinch sin que nadie dispare).
 	void ApplyFlinch(float Damage);
 
@@ -1416,6 +1451,16 @@ private:
 	float DeathCamYaw = 0.f;
 	bool FindDeathCameraSpot(const FVector& Hip, FVector& Out);
 	FTimerHandle RespawnTimer;
+	uint8 LastFireSeen = 0;			// disparos de este personaje ya mostrados en esta máquina
+	bool bFireSeenInit = false;
+	int32 RemoteShotsLeft = 0, RemoteBurst = 0;
+	float NextRemoteShot = 0.f, LastRemoteShot = -100.f;
+	void ShowRemoteShot(bool bFirstOfBurst);
+	/** Hacia dónde salió de verdad el último tiro de este personaje, si su bala se simula acá (bots en el servidor). */
+	FVector LastShotDir = FVector::ForwardVector;
+	/** Bala con la velocidad y la penetración del arma que tiene en la mano. */
+	FMW19Bullet MakeBullet(const FVector& Start, const FVector& Dir, const FVector& Eye) const;
+	void EjectCasing(const FVector& Where, const FRotator& View, class AMW19WeaponActor* From);
 	void HandleDeath(const FMW19DeathInfo& Info);
 	void TickDeath(float DeltaTime);
 	void Respawn();
@@ -1622,4 +1667,23 @@ private:
 	/** Giro pedido con el mouse o el palanca, frenado mientras está aturdido (grados). */
 	FVector2D ScaleStunLook(const FVector2D& Raw, const FVector2D& DegPerUnit);
 	float StunLookLeft = 0.f;
+};
+
+/** Todos los personajes de un mundo, vivos y muertos. Se usa como TActorIterator<AMW19Character>, que arma una lista nueva cada vez (0,05 ms): con 12
+    jugadores se recorren cientos de veces por cuadro. */
+class KEEPER_API FMW19Characters
+{
+public:
+	explicit FMW19Characters(const UWorld* InWorld) : World(InWorld) { ++*this; }
+	FMW19Characters& operator++();
+	explicit operator bool() const { return Now != nullptr; }
+	AMW19Character* operator*() const { return Now; }
+	AMW19Character* operator->() const { return Now; }
+
+private:
+	friend class AMW19Character;
+	static TArray<TWeakObjectPtr<AMW19Character>> All;
+	const UWorld* World = nullptr;
+	int32 Next = 0;
+	AMW19Character* Now = nullptr;
 };

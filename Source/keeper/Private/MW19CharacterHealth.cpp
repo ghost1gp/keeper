@@ -2,13 +2,16 @@
 // Vida de AMW19Character: daño, regeneración, caída, puertas de la muerte, muerte, cámaras de muerte y reaparición.
 // Números de MW19 (scripts mp de 1.64.5: healthoverlay.gsc, globallogic.gsc) y del video 2026-12-26 21-04-33. Ver Docs/LIFE.md.
 #include "MW19Character.h"
+#include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "keeper.h"
 #include "MW19Combat.h"
 #include "MW19AudioComponent.h"
+#include "MW19Bot.h"
 #include "MW19BodyAnimInstance.h"
 #include "MW19CameraComponent.h"
 #include "MW19Grenade.h"
 #include "MW19Look.h"
+#include "MW19Match.h"
 #include "MW19MovementComponent.h"
 #include "MW19Ragdoll.h"
 #include "MW19WeaponActor.h"
@@ -55,8 +58,30 @@ EMW19DamageKind UMW19DamageType::KindOf(const FDamageEvent& E)
 }
 
 // ---------------- Daño ----------------
+bool AMW19Character::IsMatchFrozen() const
+{
+	const AMW19GameState* G = AMW19GameState::Get(this);
+	return G && G->IsFrozen();
+}
+
+bool AMW19Character::IsMatchOver() const
+{
+	const AMW19GameState* G = AMW19GameState::Get(this);
+	return G && G->IsMatch() && G->Phase >= EMW19Phase::Ended;
+}
+
+bool AMW19Character::ShouldTakeDamage(float Damage, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser) const
+{
+	if (!Super::ShouldTakeDamage(Damage, DamageEvent, EventInstigator, DamageCauser)) return false;
+	const AMW19GameState* G = AMW19GameState::Get(this);
+	if (!G || !G->IsMatch()) return true;
+	if (G->Phase != EMW19Phase::Playing) return false;
+	return !EventInstigator || EventInstigator == GetController() || AMW19GameState::AreEnemies(EventInstigator->PlayerState, GetPlayerState());
+}
+
 float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageEvent, AController* EventInstigator, AActor* DamageCauser)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_TakeDamage);
 	if (bDead) return 0.f;
 	const float Applied = Super::TakeDamage(DamageAmount, DamageEvent, EventInstigator, DamageCauser);
 	if (Applied <= 0.f || !HasAuthority()) return Applied; // la vida la lleva el servidor
@@ -89,18 +114,24 @@ float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 	if (Attacker && Attacker != this)
 	{
 		Entry = Attackers.FindByPredicate([Attacker](const FMW19Attacker& A) { return A.Pawn == Attacker || (A.Player.IsValid() && A.Player == Attacker->GetPlayerState()); });
-		if (!Entry) Entry = &Attackers.AddDefaulted_GetRef();
+		if (!Entry)
+		{
+			Entry = &Attackers.AddDefaulted_GetRef();
+			Entry->FirstTime = LastDamageTime;
+		}
 		Entry->Pawn = Attacker;
 		Entry->Player = Attacker->GetPlayerState();
 		Entry->Damage += Applied;
 		++Entry->Hits;
 		Entry->Time = LastDamageTime;
+		if (AMW19PlayerState* P = Cast<AMW19PlayerState>(Attacker->GetPlayerState()); P && Kind == EMW19DamageKind::Bullet) ++P->BulletHits;
 	}
 	UE_LOG(LogKeeper, Display, TEXT("[LIFE] %s: -%.1f -> vida %.1f/%.0f (%s)"), *GetName(), Applied, Health, MaxHealth, *StaticEnum<EMW19DamageKind>()->GetNameStringByValue((int64)Kind));
 
 	// Un cascotazo o un cuchillo tirado se sienten como una bala: el sacudón de la vista es solo del culatazo.
 	const EMW19DamageKind Felt = Kind == EMW19DamageKind::Melee && Cast<AMW19Grenade>(DamageCauser) ? EMW19DamageKind::Bullet : Kind;
 	if (IsLocalHuman()) OnLocalDamage(Applied, From, Felt, bHead);
+	else if (AMW19BotController* Bot = Cast<AMW19BotController>(GetController())) Bot->NotifyDamaged(Attacker, From, Applied);
 	else if (Cast<APlayerController>(GetController())) Client_DamageFeedback(Applied, From, Felt, bHead);
 
 	// Con 0,01 de margen (dos tiros de 50 tienen que matar, ver el dummy).
@@ -113,6 +144,7 @@ float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 		K.bHeadshot = bHead && Kind == EMW19DamageKind::Bullet;
 		K.Weapon = Shooter ? Shooter->GetDamageItem(Kind, DamageCauser) : nullptr;
 		K.From = From;
+		K.KillerPlayer = EventInstigator ? EventInstigator->PlayerState.Get() : Attacker ? Attacker->GetPlayerState() : nullptr;
 		K.Attackers = static_cast<uint8>(FMath::Min(Attackers.Num(), 255));
 		if (Entry)
 		{
@@ -207,6 +239,7 @@ void AMW19Character::Die(EWeaponHitZone Zone, FName HitBone, const FVector& Shot
 	I.Kill = Kill;
 	if (Kill.Kind == EMW19DamageKind::Explosive) FMW19DeathInfo::ApplyBlast(I, Kill.From, GetActorLocation());
 	Health = 0.f;
+	if (AMW19GameMode* Match = AMW19GameMode::Get(this)) Match->NotifyDeath(this, Kill, Cast<AMW19PlayerState>(Kill.KillerPlayer.Get()));
 	DropLiveEquipment();
 	DropWeaponOnDeath(I.ShotDir);
 	SetReplicateMovement(false); // desde acá cada máquina mueve el cuerpo con la misma información (FMW19DeathMotion)
@@ -221,6 +254,7 @@ void AMW19Character::Multicast_Die_Implementation(const FMW19DeathInfo& Info)
 
 void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_HandleDeath);
 	if (bDead)
 	{
 		return;
@@ -393,6 +427,7 @@ bool AMW19Character::FindDeathCameraSpot(const FVector& Hip, FVector& Out)
 
 void AMW19Character::TickDeath(float DeltaTime)
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_TickDeath);
 	DeathTimer += DeltaTime;
 	static IConsoleVariable* HeadLogVar = IConsoleManager::Get().FindConsoleVariable(TEXT("cg_headLog"));
 	if (HeadLogVar && HeadLogVar->GetInt() != 0 && (HeadLogTimer += DeltaTime) >= 0.5f)
@@ -425,6 +460,7 @@ void AMW19Character::TickDeath(float DeltaTime)
 		}
 	}
 	TickDeathCamera(DeltaTime);
+	if (DeathCamera && DeathCamera->GetLifeSpan() < 5.f && IsMatchOver()) DeathCamera->SetLifeSpan(30.f);
 	// F (o el botón de interactuar del mando): reaparecer sin esperar.
 	if (const APlayerController* PC = IsLocalHuman() ? Cast<APlayerController>(GetController()) : nullptr)
 	{
@@ -446,6 +482,9 @@ void AMW19Character::Server_RequestRespawn_Implementation()
 
 void AMW19Character::Respawn()
 {
+	TRACE_CPUPROFILER_EVENT_SCOPE(MW19_Respawn);
+	// La partida terminó: el cuerpo se queda donde está hasta la próxima.
+	if (const AMW19GameMode* Match = AMW19GameMode::Get(this); Match && !Match->CanRespawn()) return;
 	AController* C = GetController();
 	AGameModeBase* GM = GetWorld() ? GetWorld()->GetAuthGameMode() : nullptr;
 	UE_LOG(LogKeeper, Display, TEXT("[DEATH] %s: reaparece (%s)"), *GetName(), C && GM ? TEXT("RestartPlayer") : TEXT("sin controlador o GameMode"));
@@ -499,7 +538,7 @@ static void HurtCommand(const TArray<FString>& Args, UWorld* World, bool bOtherI
 	AMW19Character* Other = nullptr;
 	if (bOtherIsVictim || Args.Num() > 4)
 	{
-		for (TActorIterator<AMW19Character> It(World); It; ++It) if (*It != Me && !It->IsDead()) { Other = *It; break; }
+		for (TActorIterator<AMW19Character> It(World); It; ++It) if (AMW19GameState::AreEnemies(Me, *It) && !It->IsDead()) { Other = *It; break; }
 		if (!Other) { UE_LOG(LogKeeper, Warning, TEXT("[LIFE] cg_hurt: no hay otro personaje vivo.")); return; }
 	}
 	AMW19Character* Victim = bOtherIsVictim ? Other : Me;

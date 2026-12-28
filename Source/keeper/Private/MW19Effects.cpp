@@ -171,14 +171,14 @@ USoundBase* MW19Effects::RandomSound(const TCHAR* Folder, const TCHAR* Group, in
 	return LoadCached<USoundBase>(FString::Printf(TEXT("%s%s_%02d.%s_%02d"), Folder, Group, I, Group, I));
 }
 
-void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, const FVector& Forward, bool bADS, int32 ShotIndexInBurst)
+void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, const FVector& Forward, bool bADS, int32 ShotIndexInBurst, float Scale)
 {
 	if (!World || CVarMuzzleFX.GetValueOnGameThread() == 0)
 	{
 		return;
 	}
 	const FVector F = Forward.GetSafeNormal();
-	const float Size = CVarMuzzleFlashSize.GetValueOnGameThread() * (bADS ? 0.7f : 1.f);
+	const float Size = CVarMuzzleFlashSize.GetValueOnGameThread() * (bADS ? 0.7f : 1.f) * Scale;
 
 	// Fogonazo frontal (estrella), 8 variaciones al azar, ~2 cuadros.
 	FMW19SpriteParams Front;
@@ -208,7 +208,7 @@ void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, cons
 	if (APointLight* L = World->SpawnActor<APointLight>(VisualMuzzle + F * 10.f, FRotator::ZeroRotator, SP))
 	{
 		L->PointLightComponent->SetIntensity(bADS ? 2500.f : 4000.f);
-		L->PointLightComponent->SetAttenuationRadius(350.f);
+		L->PointLightComponent->SetAttenuationRadius(350.f * FMath::Max(Scale, 1.f));
 		L->PointLightComponent->SetLightColor(FLinearColor(1.f, 0.7f, 0.4f));
 		L->PointLightComponent->SetCastShadows(false);
 		L->SetLifeSpan(0.04f);
