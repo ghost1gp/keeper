@@ -1,8 +1,10 @@
 // MW19Effects.cpp
 #include "MW19Effects.h"
 #include "MW19SpriteFX.h"
+#include "Components/DecalComponent.h"
 #include "Components/PrimitiveComponent.h"
 #include "Components/PointLightComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/PointLight.h"
 #include "Engine/World.h"
 #include "Engine/HitResult.h"
@@ -17,6 +19,8 @@ static TAutoConsoleVariable<int32> CVarMuzzleFX(TEXT("cg_muzzleFX"), 1, TEXT("Fo
 static TAutoConsoleVariable<float> CVarMuzzleSmoke(TEXT("cg_muzzleSmoke"), 0.12f, TEXT("Opacidad del humo de boca en cadera (en ADS se usa un tercio)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarMuzzleFlashSize(TEXT("cg_muzzleFlashSize"), 14.f, TEXT("Tamaño (cm) del fogonazo frontal."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarImpactFX(TEXT("cg_impactFX"), 1, TEXT("Efectos y sonido de impacto de bala."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarMarks(TEXT("cg_marks"), 160, TEXT("Cuántas marcas (agujeros de bala y quemaduras) quedan a la vez; 0 = ninguna."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMarkLife(TEXT("cg_markLife"), 45.f, TEXT("Segundos que dura una marca antes de borrarse."), ECVF_Default);
 
 namespace
 {
@@ -39,6 +43,59 @@ namespace
 
 	UMaterialInterface* Mat(const TCHAR* Name) { return LoadCached<UMaterialInterface>(FString::Printf(TEXT("/Game/_main/fx/%s.%s"), Name, Name)); }
 	UTexture* Tex(const TCHAR* Name) { return LoadCached<UTexture>(FString::Printf(TEXT("/Game/_main/fx/tex/%s.%s"), Name, Name)); }
+
+	/** Calcomanía de Size cm de lado mirando a N. Pasado cg_marks se borra la más vieja. */
+	void SpawnMark(UWorld* World, const FString& Set, int32 Variants, const FVector& At, const FVector& N, float Size, float Depth, USceneComponent* On, FName Bone)
+	{
+		static TArray<TWeakObjectPtr<UDecalComponent>> Marks;
+		const int32 Max = CVarMarks.GetValueOnGameThread();
+		if (!World || Max <= 0 || World->GetNetMode() == NM_DedicatedServer) return;
+		const FString Name = FString::Printf(TEXT("MI_decal_%s_%d"), *Set, FMath::RandRange(1, Variants));
+		UMaterialInterface* M = LoadCached<UMaterialInterface>(FString::Printf(TEXT("/Game/_main/fx/sheet/%s.%s"), *Name, *Name));
+		if (!M) return;
+		Marks.RemoveAll([World](const TWeakObjectPtr<UDecalComponent>& D) { return !D.IsValid() || D->GetWorld() != World; });
+		while (Marks.Num() >= Max)
+		{
+			Marks[0]->DestroyComponent();
+			Marks.RemoveAt(0);
+		}
+		const FQuat Face = FQuat(N, FMath::FRandRange(0.f, 2.f * PI)) * FRotationMatrix::MakeFromX(-N).ToQuat();
+		const FVector Half(Depth, Size * 0.5f, Size * 0.5f);
+		const float Life = FMath::Max(CVarMarkLife.GetValueOnGameThread(), 1.f);
+		const bool bMoves = On && On->Mobility == EComponentMobility::Movable;
+		UDecalComponent* D = bMoves ? UGameplayStatics::SpawnDecalAttached(M, Half, On, Bone, At, Face.Rotator(), EAttachLocation::KeepWorldPosition, Life)
+			: UGameplayStatics::SpawnDecalAtLocation(World, M, Half, At, Face.Rotator(), Life);
+		if (!D) return;
+		D->SetFadeOut(Life - 2.f, 2.f, false);
+		D->FadeScreenSize = 0.003f; // de lejos no se ve: no se dibuja
+		Marks.Add(D);
+	}
+}
+
+void MW19Effects::SpawnBulletHole(UWorld* World, const FHitResult& Hit, EMW19Surface Surface)
+{
+	if (Cast<USkeletalMeshComponent>(Hit.GetComponent())) return;
+	const TCHAR* Set = nullptr;
+	int32 N = 3;
+	float Size = 10.f; // cm de la textura entera: el agujero ocupa el medio
+	switch (Surface)
+	{
+	case EMW19Surface::Concrete: case EMW19Surface::Brick: case EMW19Surface::Gravel: Set = TEXT("concrete"); N = 4; Size = 15.f; break;
+	case EMW19Surface::Plaster: Set = TEXT("plaster"); Size = 17.f; break;
+	case EMW19Surface::Dirt: case EMW19Surface::Sand: case EMW19Surface::Grass: Set = TEXT("dirt"); Size = 20.f; break;
+	case EMW19Surface::Wood: Set = TEXT("wood"); Size = 11.f; break;
+	case EMW19Surface::Metal: Set = TEXT("metal"); Size = 9.f; break;
+	case EMW19Surface::MetalThin: Set = TEXT("metal_pen"); Size = 8.f; break;
+	case EMW19Surface::Glass: Set = TEXT("glass"); Size = 20.f; break;
+	default: return;
+	}
+	SpawnMark(World, Set, N, Hit.ImpactPoint, Hit.ImpactNormal, Size * FMath::FRandRange(0.88f, 1.12f), 5.f, Hit.GetComponent(), Hit.BoneName);
+}
+
+void MW19Effects::SpawnScorch(UWorld* World, const FVector& At, const FVector& Normal, EMW19Surface Surface)
+{
+	if (Surface == EMW19Surface::Flesh || Surface == EMW19Surface::Glass) return;
+	SpawnMark(World, TEXT("scorch"), 3, At, Normal, FMath::FRandRange(300.f, 360.f), 45.f, nullptr, NAME_None);
 }
 
 EMW19Surface MW19Effects::GetSurface(const FHitResult& Hit)
@@ -211,6 +268,8 @@ void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVec
 			UGameplayStatics::PlaySoundAtLocation(World, Sound, Hit.ImpactPoint, 1.f, FMath::FRandRange(0.95f, 1.05f));
 		}
 	}
+
+	SpawnBulletHole(World, Hit, S);
 
 	if (S == EMW19Surface::Metal || S == EMW19Surface::MetalThin)
 	{

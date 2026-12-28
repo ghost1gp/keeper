@@ -510,14 +510,72 @@ void UMW19BodyAnimInstance::StartMelee(const FMW19TPAnimState& S)
 	}
 	VMAction = FLayer();
 	VMActionKind = EMW19TPAction::None;
-	MeleePrev = CurrentAction == EMW19TPAction::Melee ? Action : FLayer();
+	PrevAction = CurrentAction == EMW19TPAction::Melee ? Action : FLayer();
 	Action = FLayer();
 	Action.Clip = Clip;
 	Action.FadeIn = 0.07f;
 	Action.FadeOut = 0.25f;
 	CurrentAction = EMW19TPAction::Melee;
-	bMeleeProneClip = St == 2;
+	bActionProneClip = St == 2;
 	if (CVarTPAnimLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: golpe -> %s"), *GetNameSafe(GetOwningActor()), *Clip->Name);
+}
+
+static bool IsTwoHandedEquip(uint8 Kind) { return Kind <= (uint8)EMW19EquipmentKind::ThrowingKnife; }
+
+void UMW19BodyAnimInstance::StartEquip(const FMW19TPAnimState& S)
+{
+	if (S.Action == EMW19TPAction::EquipCancel)
+	{
+		// Guardar no tiene clip de cuerpo: el de sacar se funde desde donde esté.
+		if (CurrentAction != EMW19TPAction::EquipPrepare || !Action.Clip) return;
+		Action.bHoldEnd = false;
+		Action.FadeOut = 0.2f;
+		Action.Time = FMath::Min(Action.Time, FMath::Max(Action.Clip->GetLength() - 0.2f, 0.f));
+		CurrentAction = EMW19TPAction::EquipCancel;
+		return;
+	}
+	const int32 St = FMath::Clamp((int32)S.Stance, 0, 2);
+	const bool bThrow = S.Action == EMW19TPAction::EquipThrow, bKnife = S.ActionVariant == (uint8)EMW19EquipmentKind::ThrowingKnife, bTwo = IsTwoHandedEquip(S.ActionVariant);
+	static const TCHAR* P[] = { TEXT("stand"), TEXT("crouch"), TEXT("prone") };
+	const TCHAR* Verb = bThrow ? TEXT("throw") : TEXT("prepare");
+	const TCHAR* Item = bKnife ? TEXT("throwstar") : bTwo ? TEXT("eq_mike67") : TEXT("eq_offhand");
+	const FMW19BakedClip* Clip = FindClip({ FString::Printf(TEXT("iw9_mp_%s_%s_%s"), P[St], Verb, Item), FString::Printf(TEXT("sdr_mp_%s_%s_%s"), P[St], Verb, Item) });
+	if (!Clip) return;
+	VMAction = FLayer();
+	VMActionKind = EMW19TPAction::None;
+	PrevAction = bThrow && CurrentAction == EMW19TPAction::EquipPrepare ? Action : FLayer();
+	Action = FLayer();
+	Action.Clip = Clip;
+	Action.FadeIn = bThrow ? 0.08f : 0.12f;
+	Action.FadeOut = 0.25f;
+	Action.bHoldEnd = !bThrow; // apretado: se queda con el brazo listo
+	Action.HoldMax = 3600.f;
+	CurrentAction = S.Action;
+	bActionProneClip = St == 2;
+	EquipKind = S.ActionVariant;
+	// Marcas grenade_on / grenade_off de los clips (cuadros a 30 por segundo).
+	static const float On1[] = { 10.f, 11.f, 13.f }, Off1[] = { 10.f, 9.f, 8.f }, Off2[] = { 11.f, 11.f, 10.f };
+	EquipItemTime = (bThrow ? (bKnife ? 7.f : bTwo ? Off2[St] : Off1[St]) : (bTwo ? 7.f : On1[St])) / 30.f;
+	if (CVarTPAnimLog.GetValueOnGameThread() != 0) UE_LOG(LogKeeper, Display, TEXT("[TPANIM] %s: equipo %s -> %s"), *GetNameSafe(GetOwningActor()), Verb, *Clip->Name);
+}
+
+void UMW19BodyAnimInstance::UpdateEquipItem()
+{
+	if (!Character) return;
+	const bool bPrep = CurrentAction == EMW19TPAction::EquipPrepare && Action.Clip, bThrow = CurrentAction == EMW19TPAction::EquipThrow && Action.Clip;
+	const bool bShow = (bPrep && Action.Time >= EquipItemTime) || (bThrow && Action.Time < EquipItemTime);
+	// Con dos manos el arma no se ve: se va mientras baja el brazo y vuelve cuando el clip se está fundiendo.
+	const bool bHideGun = IsTwoHandedEquip(EquipKind) && ((bPrep && Action.Time > 0.13f) || (bThrow && Action.Time < Action.Clip->GetLength() - 0.2f));
+	if (bShow == bEquipShown && bHideGun == bEquipGunHidden) return;
+	bEquipShown = bShow;
+	bEquipGunHidden = bHideGun;
+	UMW19EquipmentDataAsset* Item = nullptr;
+	for (const EMW19EquipmentSlot Slot : { EMW19EquipmentSlot::Lethal, EMW19EquipmentSlot::Tactical })
+	{
+		UMW19EquipmentDataAsset* D = Character->GetEquipment(Slot);
+		if (D && (uint8)D->Kind == EquipKind) Item = D;
+	}
+	Character->ShowBodyEquipment(bShow ? Item : nullptr, bHideGun);
 }
 
 void UMW19BodyAnimInstance::StartFire(bool bADS, const FString& K)
@@ -650,6 +708,20 @@ EMW19DeathZone FMW19DeathInfo::ZoneFromHit(uint8 WeaponHitZone, FName Bone)
 	}
 }
 
+void FMW19DeathInfo::ApplyBlast(FMW19DeathInfo& I, const FVector& From, const FVector& Body)
+{
+	const FVector To = Body - From;
+	FVector Away = To.GetSafeNormal2D();
+	if (Away.IsNearlyZero()) Away = FVector(I.ShotDir).GetSafeNormal2D();
+	I.ShotDir = Away;
+	I.Zone = EMW19DeathZone::Torso;
+	I.HitBone = NAME_None;
+	I.HitPoint = Body;
+	if (I.Context == EMW19DeathContext::Slide) I.Context = EMW19DeathContext::Normal;
+	// En el aire no hay clip que lo levante: lo empuja la onda.
+	if (I.bInAir) I.Velocity = FVector(I.Velocity) * 0.6f + (Away * 1.f + FVector(0.f, 0.f, 0.9f)) * FMath::GetMappedRangeValueClamped(FVector2f(100.f, 600.f), FVector2f(420.f, 220.f), float(To.Size()));
+}
+
 // Clips de muerte de la librería (no hay iw9_mp_ ni iw8 de cuerpo entero: los iw9 son de vehículos). Nombres:
 //   de pie:    sdr_mp_exposed_stand_deathNN_{head_med_D | torso_med_D[_center] | lleg_med_D | rleg_med_D}
 //   agachado:  sdr_mp_exposed_crouch_deathNN_{head_med_D | torso_med_D[_center] | leg_D | leg_left | leg_right}
@@ -723,6 +795,32 @@ const FMW19BakedClip* UMW19BodyAnimInstance::PickDeathClip(const FMW19DeathInfo&
 		return nullptr;
 	};
 	const FMW19BakedClip* Clip = nullptr;
+	if (Info.Kill.Kind == EMW19DamageKind::Explosive)
+	{
+		// El número de estos clips es hacia dónde sale el cuerpo (como HitNumpad); en los de corriendo, de dónde vino el estallido.
+		auto Blast = [&](const FString& Prefix, int32 Variants) -> const FMW19BakedClip*
+		{
+			for (const int32 D : DirOrder(HitNumpad))
+			{
+				TArray<const FMW19BakedClip*> Found;
+				if (Variants == 0) { if (const FMW19BakedClip* C = FindClip({ FString::Printf(TEXT("%s_%d"), *Prefix, D) })) Found.Add(C); }
+				for (int32 V = 1; V <= Variants; ++V) if (const FMW19BakedClip* C = FindClip({ FString::Printf(TEXT("%s_%d_%02d"), *Prefix, D, V) })) Found.Add(C);
+				if (Found.Num() > 0) return Found[Info.Variant % Found.Num()];
+			}
+			return nullptr;
+		};
+		if (Info.bInAir) Clip = Blast(TEXT("sdr_mp_death_inair_explosion"), 0);
+		else if (Info.Stance == EMW19TPStance::Prone) Clip = Blast(TEXT("sdr_com_exposed_prone_death_explode"), 2);
+		else if (Info.Stance == EMW19TPStance::Crouch && HitNumpad == 8) Clip = Blast(TEXT("sdr_com_exposed_crouch_death_explode"), 2);
+		else if (RunNumpad == 8)
+		{
+			TArray<const FMW19BakedClip*> Found;
+			for (int32 V = 1; V <= 3; ++V) if (const FMW19BakedClip* C = FindClip({ FString::Printf(TEXT("sdr_mp_strafe_jog_8_death%02d_explode_%d"), V, 10 - HitNumpad) })) Found.Add(C);
+			if (Found.Num() > 0) Clip = Found[Info.Variant % Found.Num()];
+		}
+		if (!Clip) Clip = Blast(TEXT("sdr_com_exposed_stand_death_explode"), 2);
+		if (Clip) return Clip;
+	}
 	if (Info.bInAir) Clip = Try(TEXT("air"), TEXT("sdr_mp_death_inair"), false);
 	if (!Clip && Info.Stance == EMW19TPStance::Prone) Clip = Try(TEXT("prone"), TEXT("sdr_mp_exposed_prone"), true);
 	if (!Clip && Info.Stance == EMW19TPStance::Crouch) Clip = Try(TEXT("crouch"), TEXT("sdr_mp_exposed_crouch"), true);
@@ -1741,6 +1839,15 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 			StartMelee(S);
 			if (Character && !Character->OwnsAmmoState()) Character->PlayRemoteMeleeSwing(); // el que pega (o el bot, en el servidor) lo hace sonar él
 		}
+		else if (S.Action == EMW19TPAction::EquipPrepare || S.Action == EMW19TPAction::EquipThrow || S.Action == EMW19TPAction::EquipCancel)
+		{
+			StartEquip(S);
+			for (const EMW19EquipmentSlot Slot : { EMW19EquipmentSlot::Lethal, EMW19EquipmentSlot::Tactical })
+			{
+				UMW19EquipmentDataAsset* D = Character && !Character->OwnsAmmoState() ? Character->GetEquipment(Slot) : nullptr;
+				if (D && (uint8)D->Kind == S.ActionVariant) Character->PlayRemoteEquipment(S.Action == EMW19TPAction::EquipPrepare ? EMW19EquipPhase::In : S.Action == EMW19TPAction::EquipThrow ? EMW19EquipPhase::Throw : EMW19EquipPhase::Cancel, D);
+			}
+		}
 		else StartAction(S.Action, Key);
 	}
 	const bool bNewShot = S.FireCount != LastFireCount;
@@ -1762,15 +1869,15 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		const float Len = L.Clip->GetLength();
 		if (L.bHoldEnd && L.Time >= Len)
 		{
-			// Bajar el arma: queda en el último cuadro hasta que entra subir (tope 1 s, después se funde en 0,2 s).
+			// Bajar el arma: queda en el último cuadro hasta que entra subir (tope HoldMax, después se funde en 0,2 s).
 			const float Over = L.Time - Len;
-			if (Over >= 1.2f) { L = FLayer(); return; }
-			L.Weight = 1.f - FMath::Clamp((Over - 1.f) / 0.2f, 0.f, 1.f);
+			if (Over >= L.HoldMax + 0.2f) { L = FLayer(); return; }
+			L.Weight = 1.f - FMath::Clamp((Over - L.HoldMax) / 0.2f, 0.f, 1.f);
 			return;
 		}
 		if (L.Time >= Len) { L = FLayer(); return; }
 		const float In = L.FadeIn > 0.f ? FMath::Clamp(L.Time / L.FadeIn, 0.f, 1.f) : 1.f;
-		const float Out = L.FadeOut > 0.f ? FMath::Clamp((Len - L.Time) / L.FadeOut, 0.f, 1.f) : 1.f;
+		const float Out = L.FadeOut > 0.f && !L.bHoldEnd ? FMath::Clamp((Len - L.Time) / L.FadeOut, 0.f, 1.f) : 1.f;
 		L.Weight = FMath::Min(In, Out);
 		if (L.Kill >= 0.f)
 		{
@@ -1781,18 +1888,21 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	};
 	TickLayer(Action);
 	if (!Action.Clip) CurrentAction = EMW19TPAction::None;
+	UpdateEquipItem();
 	const bool bMeleeAction = CurrentAction == EMW19TPAction::Melee && Action.Clip;
-	if (bMeleeAction && Action.Weight < 1.f) TickLayer(MeleePrev);
-	else MeleePrev = FLayer();
+	const bool bEquipAction = Action.Clip && (CurrentAction == EMW19TPAction::EquipPrepare || CurrentAction == EMW19TPAction::EquipThrow || CurrentAction == EMW19TPAction::EquipCancel);
+	const bool bOwnStance = bMeleeAction || bEquipAction; // tienen un clip por postura
+	if (bOwnStance && Action.Weight < 1.f) TickLayer(PrevAction);
+	else PrevAction = FLayer();
 	MeleeLegsW = FMath::FInterpConstantTo(MeleeLegsW, bMeleeAction && SmoothedSpeed < 60.f && !bFalling && !S.bSliding ? 1.f : 0.f, Dt, 1.f / 0.15f);
 	// Las acciones son de pie: solo mandan de j_spineupper para arriba (piernas y cadera siguen la postura y el andar). Cuerpo a
 	// tierra no se aplican (los brazos de una recarga de pie sobre un torso acostado quedan en el aire).
-	ActionAppliedW = !Action.Clip ? 0.f : bMeleeAction ? Action.Weight * (bMeleeProneClip ? StanceW[2] : 1.f - StanceW[2]) : Action.Weight * (1.f - SprintAlpha * 0.5f) * (1.f - StanceW[2]);
-	if (MeleePrev.Clip)
+	ActionAppliedW = !Action.Clip ? 0.f : bOwnStance ? Action.Weight * (bActionProneClip ? StanceW[2] : 1.f - StanceW[2]) : Action.Weight * (1.f - SprintAlpha * 0.5f) * (1.f - StanceW[2]);
+	if (PrevAction.Clip)
 	{
-		const float PrevW = MeleePrev.Weight * (bMeleeProneClip ? StanceW[2] : 1.f - StanceW[2]);
-		ApplyClip(MeleePrev.Clip, MeleePrev.Time, PrevW, false, true);
-		ApplyClip(MeleePrev.Clip, MeleePrev.Time, PrevW * MeleeLegsW, false, false, true);
+		const float PrevW = PrevAction.Weight * (bActionProneClip ? StanceW[2] : 1.f - StanceW[2]);
+		ApplyClip(PrevAction.Clip, PrevAction.Time, PrevW, false, true);
+		ApplyClip(PrevAction.Clip, PrevAction.Time, PrevW * MeleeLegsW, false, false, true);
 		ApplyClip(Action.Clip, Action.Time, ActionAppliedW, Action.bFingersOnly, true);
 		ApplyClip(Action.Clip, Action.Time, ActionAppliedW * MeleeLegsW, false, false, true);
 		ActionAppliedW = FMath::Max(ActionAppliedW, PrevW);
@@ -1944,7 +2054,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	CrawlVMW = FMath::FInterpConstantTo(CrawlVMW, bCrawl ? 0.f : 1.f, Dt, 1.f / 0.15f);
 	// Cambio de arma con clips TP (cg_tpVMRaiseClips 2): mientras dura, el clip TP manda sobre la mitad de arriba del viewmodel.
 	// Un golpe (culatazo, puño, cuchillo) también.
-	TPSwitchW = VMSet && Action.Clip && (CurrentAction == EMW19TPAction::Raise || CurrentAction == EMW19TPAction::Lower || CurrentAction == EMW19TPAction::Melee)
+	TPSwitchW = VMSet && Action.Clip && (CurrentAction == EMW19TPAction::Raise || CurrentAction == EMW19TPAction::Lower || bOwnStance)
 		? ActionAppliedW : 0.f; // el mismo peso con que se aplicó el clip
 	ApplyUpperFromVM(S, Dt, (1.f - DeathW) * CrawlVMW * (1.f - MantleW) * (1.f - TPSwitchW));
 	LogFeet(Dt);

@@ -31,6 +31,10 @@ void UMW19ArmsMeshComponent::FinalizeBoneTransform()
 	{
 		StowRightArm(AI->GunStowWeight);
 	}
+	if (AI && !AI->GunGesture.Equals(FTransform::Identity, 1e-4f))
+	{
+		MoveGunArm(AI->GunGesture);
+	}
 	if (AI && AI->LedgePlantWeight > 0.001f)
 	{
 		PlantLeftHandOnLedge();
@@ -53,6 +57,8 @@ void UMW19ArmsMeshComponent::CacheBones()
 	WristIdx = Ref.FindBoneIndex(TEXT("j_wrist_le"));
 	GunIdx = Ref.FindBoneIndex(TEXT("j_gun"));
 	RShoulderIdx = Ref.FindBoneIndex(TEXT("j_shoulder_ri"));
+	TagWeaponIdx = Ref.FindBoneIndex(TEXT("tag_weapon"));
+	TagTorsoIdx = Ref.FindBoneIndex(TEXT("tag_torso"));
 	RightArmBones.Reset();
 	bool bGunInArm = false;
 	for (int32 i = 0; i < Ref.GetNum(); ++i)
@@ -170,6 +176,25 @@ void UMW19ArmsMeshComponent::StowRightArm(float Weight)
 		FTransform& X = CS[i];
 		X.SetLocation(S + Q.RotateVector(X.GetLocation() - S) + Move);
 		X.SetRotation(Q * X.GetRotation());
+	}
+}
+
+void UMW19ArmsMeshComponent::MoveGunArm(const FTransform& Delta)
+{
+	if (!GetSkeletalMeshAsset()) return;
+	CacheBones();
+	TArray<FTransform>& CS = GetEditableComponentSpaceTransforms();
+	if (!CS.IsValidIndex(TagWeaponIdx) || !CS.IsValidIndex(TagTorsoIdx)) return;
+	// El delta del clip gira alrededor de tag_weapon y está en los ejes de tag_torso (igual que el del slide).
+	const FVector P = CS[TagWeaponIdx].GetLocation();
+	const FQuat Torso = CS[TagTorsoIdx].GetRotation(), Q = Torso * Delta.GetRotation() * Torso.Inverse();
+	const FVector T = Torso.RotateVector(Delta.GetTranslation());
+	for (const int32 i : RightArmBones)
+	{
+		if (!CS.IsValidIndex(i)) continue;
+		FTransform& X = CS[i];
+		X.SetLocation(P + Q.RotateVector(X.GetLocation() - P) + T);
+		X.SetRotation((Q * X.GetRotation()).GetNormalized());
 	}
 }
 

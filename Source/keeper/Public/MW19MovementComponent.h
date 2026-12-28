@@ -116,6 +116,8 @@ public:
 	// ---------------- CUERPO A CUERPO ----------------
 	// Mientras dura un golpe no se esprinta (vuelve solo al terminar si se sigue pidiendo).
 	void SetMeleeBlocksSprint(bool bNewBlocks) { bMeleeBlocksSprint = bNewBlocks; }
+	/** Aturdido (0..1): camina a los tumbos, más lento, y no esprinta. Lo pone la máquina que lo controla: al servidor le llega con el tope de cada movimiento. */
+	void SetStunAlpha(float InAlpha) { StunAlpha = InAlpha; }
 	// Envión del golpe: velocidad fija en el piso hacia Dir durante Seconds. Va con cada movimiento a la red (MW19MovementNet).
 	void StartMeleeLunge(const FVector& Dir, float SpeedCmS, float Seconds);
 	void StopMeleeLunge() { LungeSpeed = 0; LungeTimeLeft = 0.f; }
@@ -398,6 +400,7 @@ private:
 	float ForwardInputValue = 0.f;
 	bool bAimingBlocksSprint = false;
 	bool bMeleeBlocksSprint = false;
+	float StunAlpha = 0.f;
 	uint16 LungeYaw = 0, LungeSpeed = 0; // redondeados como viajan, así los dos lados simulan lo mismo
 	float LungeTimeLeft = 0.f;
 	float LungeStampStart = -999.f;      // servidor: reloj del cliente al empezar el envión

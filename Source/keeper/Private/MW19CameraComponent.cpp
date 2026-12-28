@@ -331,7 +331,46 @@ void UMW19CameraComponent::TickComponent(float DeltaTime, ELevelTick TickType, F
 			TurnRoll += TurnRollVel * Hs;
 		}
 	}
-	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(FRotator(ShotShakeAngle.Y + HeadBobRot.Pitch, ShotShakeAngle.X + HeadBobRot.Yaw, ShotShakeRoll + TurnRoll + HeadBobRot.Roll))).Rotator());
+	const FRotator Quake = StepQuakes(DeltaTime);
+	SetRelativeRotation((StanceCamOffset.GetRotation() * FQuat(FRotator(ShotShakeAngle.Y + HeadBobRot.Pitch + Quake.Pitch, ShotShakeAngle.X + HeadBobRot.Yaw + Quake.Yaw,
+		ShotShakeRoll + TurnRoll + HeadBobRot.Roll + Quake.Roll))).Rotator());
+}
+
+static TAutoConsoleVariable<float> CVarQuakeScale(TEXT("cg_quakeScale"), 1.f, TEXT("Cuánto tiembla la vista con las explosiones y el balanceo de aturdido (1 = normal, 0 = nada)."), ECVF_Default);
+
+void UMW19CameraComponent::AddQuake(float Scale, float Duration)
+{
+	if (Scale <= 0.01f || Duration <= 0.f) return;
+	if (Quakes.Num() >= 4) Quakes.RemoveAt(0);
+	Quakes.Add({ Scale, Duration, 0.f, FVector(FMath::FRandRange(0.f, 200.f), FMath::FRandRange(0.f, 200.f), FMath::FRandRange(0.f, 200.f)) });
+}
+
+FRotator UMW19CameraComponent::StepQuakes(float DeltaTime)
+{
+	// Grados del pico con Scale = 1. El golpe entra entero en el primer cuadro y se apaga parejo.
+	constexpr float Degrees = 5.f, Hz = 13.f;
+	FRotator R = FRotator::ZeroRotator;
+	for (int32 i = Quakes.Num() - 1; i >= 0; --i)
+	{
+		FQuake& Q = Quakes[i];
+		const float A = Q.Scale * Degrees * FMath::Square(1.f - Q.Time / Q.Duration), T = Q.Time * Hz;
+		R.Pitch += A * FMath::PerlinNoise1D(float(Q.Seed.X) + T);
+		R.Yaw += A * 0.8f * FMath::PerlinNoise1D(float(Q.Seed.Y) + T * 0.9f);
+		R.Roll += A * 1.1f * FMath::PerlinNoise1D(float(Q.Seed.Z) + T * 0.8f);
+		Q.Time += DeltaTime;
+		if (Q.Time >= Q.Duration) Quakes.RemoveAt(i);
+	}
+	if (StunSway > 0.001f)
+	{
+		// concussion_grenade_mp: la vista se hamaca con un período de 0,75 s, más de costado que de arriba abajo.
+		StunSwayTime += DeltaTime;
+		const float W = StunSwayTime * 2.f * PI / 0.75f, K = StunSway * (1.f - 0.6f * ADSAlpha);
+		R.Pitch += K * 0.9f * FMath::Sin(W * 0.5f + 0.7f);
+		R.Yaw += K * 1.1f * FMath::Sin(W * 0.31f);
+		R.Roll += K * 2.2f * FMath::Sin(W * 0.42f + 1.3f);
+	}
+	else StunSwayTime = 0.f;
+	return R * FMath::Max(CVarQuakeScale.GetValueOnGameThread(), 0.f);
 }
 
 void UMW19CameraComponent::GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView)

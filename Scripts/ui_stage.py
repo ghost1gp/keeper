@@ -9,7 +9,8 @@ EQUIP = ('frag', 'flash', 'semtex', 'smoke', 'stun', 'throwing_knife', 'stim', '
 SETS = {
     'match': [UI + '/' + n for n in ('icon_skull_large', 'icon_skull_small', 'icon_obit_headshot', 'icon_faction_west_large', 'icon_faction_east_large', 'icon_faction_west_friendly_large',
                                      'icon_faction_west_enemy_large', 'icon_faction_east_friendly_large', 'icon_faction_east_enemy_large', 'hud_icon_grenade_direction_indicator',
-                                     'hud_icon_grenade_throwback', 'hud_icon_weapon_melee', 'hud_icon_death', 'icon_splash_lastalive_skull')],
+                                     'hud_icon_grenade_throwback', 'hud_grenade_cook_full', 'hud_grenade_cook_qtr', 'hud_grenade_cook_glow', 'hud_icon_weapon_melee', 'hud_icon_death',
+                                     'icon_splash_lastalive_skull')],
     'equipment': [f'{UI}/hud_icon_equipment_{e}' for e in EQUIP] + [f'{UI}/icon_equipment_{e}' for e in EQUIP],
     'hud/weapons': [WPN + '/' + n for n in ('hud_icon_weapon_me_fist', 'hud_icon_weapon_me_knife')],
 }

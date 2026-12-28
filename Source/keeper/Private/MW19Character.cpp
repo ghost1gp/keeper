@@ -420,6 +420,8 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	DefaultSecondaryWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_AR15.DA_Weapon_AR15")));
 	DefaultMeleeWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_Knife.DA_Weapon_Knife")));
 	FistsWeapon = TSoftObjectPtr<UWeaponReceiverDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Weapon_Fists.DA_Weapon_Fists")));
+	DefaultLethal = TSoftObjectPtr<UMW19EquipmentDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Equip_Frag.DA_Equip_Frag")));
+	DefaultTactical = TSoftObjectPtr<UMW19EquipmentDataAsset>(FSoftObjectPath(TEXT("/Game/_main/DA_Equip_Flash.DA_Equip_Flash")));
 	bReplicates = true;
 
 	bUseControllerRotationYaw = true;
@@ -457,7 +459,7 @@ static void PreloadGameplayAssets()
 	if (bDone) return;
 	bDone = true;
 	const double T0 = FPlatformTime::Seconds();
-	const TCHAR* Folders[] = { TEXT("/Game/_main/fx"), TEXT("/Game/_main/audio"), TEXT("/Game/_main/placeholder/anim/gesture"), TEXT("/Game/_main/placeholder/anim/wp") };
+	const TCHAR* Folders[] = { TEXT("/Game/_main/fx"), TEXT("/Game/_main/audio"), TEXT("/Game/_main/placeholder/anim/gesture"), TEXT("/Game/_main/placeholder/anim/wp"), TEXT("/Game/_main/placeholder/weapon/equip") };
 	// Fuera de un juego empaquetado (modo juego desde el editor) el registro todavía se está escaneando al empezar la
 	// partida: sin esto encontraba 2 assets de unos 1500.
 	{
@@ -564,6 +566,7 @@ void AMW19Character::BeginPlay()
 			}
 		}
 		GiveMeleeSlots(nullptr);
+		SetEquipment(LethalItem ? LethalItem.Get() : DefaultLethal.LoadSynchronous(), TacticalItem ? TacticalItem.Get() : DefaultTactical.LoadSynchronous());
 	}
 	EnsureInventoryInput();
 	AddInventoryMappingContext(this, InventoryMappingContext);
@@ -821,6 +824,7 @@ void AMW19Character::Tick(float DeltaTime)
 	TickAutoTest(DeltaTime);
 	TickWeaponSwitch(DeltaTime);
 	TickMelee(DeltaTime);
+	TickEquipment(DeltaTime);
 	UpdateActionCamera();
 	UpdateTPAnimState(DeltaTime);
 	TickMantleNet(DeltaTime);
@@ -828,6 +832,7 @@ void AMW19Character::Tick(float DeltaTime)
 	if (IsMantling() && bCommittedAimState) CommitAimState(false);
 	UpdateFPBody();
 	UpdateSlideAnimation();
+	UpdateEquipmentGesture();
 	if (bSlideCancelJump && GetCharacterMovement() && GetCharacterMovement()->IsFalling()) bSlideCancelJump = false;
 	UpdatePickupFocus(DeltaTime);
 
@@ -983,12 +988,12 @@ void AMW19Character::Tick(float DeltaTime)
 		}
 		// Pegado a la pared se puede apuntar (2026-12-04): apuntar saca el arma del retraído (o corta el RetractedOut) con
 		// mezcla inercial y entra a ADS; mientras se apunta no se vuelve a recoger (UpdateWallObstruction).
-		if (bAimHeld && !bCommittedAimState && (bWeaponRetracted || bRetractOutPlaying) && !bSwitchingWeapon
+		if (bAimHeld && !bCommittedAimState && (bWeaponRetracted || bRetractOutPlaying) && !bSwitchingWeapon && !IsUsingEquipment()
 			&& (!WeaponComponent->IsReloading() || IsReloadADSEnabled()))
 		{
 			ExitRetractForADS();
 		}
-		if ((!WeaponComponent->IsReloading() || IsReloadADSEnabled()) && !bWeaponRetracted && !bSwitchingWeapon && !bRaiseBlocksADS && !Melee.bActive && bAimHeld != bCommittedAimState)
+		if ((!WeaponComponent->IsReloading() || IsReloadADSEnabled()) && !bWeaponRetracted && !bSwitchingWeapon && !bRaiseBlocksADS && !Melee.bActive && !IsUsingEquipment() && bAimHeld != bCommittedAimState)
 		{
 			CommitAimState(bAimHeld);
 		}
@@ -1899,6 +1904,12 @@ void AMW19Character::SetupPlayerInputComponent(UInputComponent* PlayerInputCompo
 		EIC->BindAction(WeaponSlot3Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot3);
 		EIC->BindAction(WeaponSlot4Action, ETriggerEvent::Started, this, &AMW19Character::Input_WeaponSlot4);
 		EIC->BindAction(MeleeAction, ETriggerEvent::Started, this, &AMW19Character::Input_Melee);
+		EIC->BindAction(LethalAction, ETriggerEvent::Started, this, &AMW19Character::Input_LethalPressed);
+		EIC->BindAction(LethalAction, ETriggerEvent::Completed, this, &AMW19Character::Input_LethalReleased);
+		EIC->BindAction(LethalAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_LethalReleased);
+		EIC->BindAction(TacticalAction, ETriggerEvent::Started, this, &AMW19Character::Input_TacticalPressed);
+		EIC->BindAction(TacticalAction, ETriggerEvent::Completed, this, &AMW19Character::Input_TacticalReleased);
+		EIC->BindAction(TacticalAction, ETriggerEvent::Canceled, this, &AMW19Character::Input_TacticalReleased);
 	}
 }
 
@@ -1932,7 +1943,19 @@ void AMW19Character::Input_MoveReleased()
 void AMW19Character::Input_Look(const FInputActionValue& Value)
 {
 	MW19_REC(Look, Value.Get<FVector2D>())
-	const FVector2D RawLookInput = Value.Get<FVector2D>();
+	FVector2D RawLookInput = Value.Get<FVector2D>();
+	float YawScale = 1.f, PitchScale = 1.f;
+	if (const APlayerController* PC = Cast<APlayerController>(GetController()))
+	{
+PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		if (GetDefault<UInputSettings>()->bEnableLegacyInputScales)
+		{
+			YawScale = PC->InputYawScale_DEPRECATED;
+			PitchScale = PC->InputPitchScale_DEPRECATED;
+		}
+PRAGMA_ENABLE_DEPRECATION_WARNINGS
+	}
+	RawLookInput = ScaleStunLook(RawLookInput, FVector2D(YawScale, PitchScale) * LookSensitivity); // aturdido gira más lento
 
 	// Para el sway del arma, guardamos SIEMPRE el input crudo de este frame (sin importar si
 	// hay suavizado de cámara activo o no) — es intencional que el sway reaccione al
@@ -1941,21 +1964,8 @@ void AMW19Character::Input_Look(const FInputActionValue& Value)
 	LastRawLookInput += RawLookInput;
 
 	// Grados de giro pedidos (para el desfase de miras al girar en ADS): solo el mouse, sin el recoil de la Control Rotation.
-	{
-		float YawScale = 1.f, PitchScale = 1.f;
-		if (const APlayerController* PC = Cast<APlayerController>(GetController()))
-		{
-PRAGMA_DISABLE_DEPRECATION_WARNINGS
-			if (GetDefault<UInputSettings>()->bEnableLegacyInputScales)
-			{
-				YawScale = PC->InputYawScale_DEPRECATED;
-				PitchScale = PC->InputPitchScale_DEPRECATED;
-			}
-PRAGMA_ENABLE_DEPRECATION_WARNINGS
-		}
-		TurnGapLookDeg += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
-		LookDegThisFrame += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
-	}
+	TurnGapLookDeg += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
+	LookDegThisFrame += FVector2D(RawLookInput.X * YawScale, RawLookInput.Y * PitchScale) * LookSensitivity;
 
 	if (LookSmoothingSpeed <= 0.f)
 	{
@@ -2107,7 +2117,7 @@ static TAutoConsoleVariable<int32> CVarMantleHitchLog(TEXT("cg_mantleHitchLog"),
 
 bool AMW19Character::TryStartMantleFromInput()
 {
-	if (!MantleComponent || bDead || bSwitchingWeapon)
+	if (!MantleComponent || bDead || bSwitchingWeapon || IsUsingEquipment())
 	{
 		return false;
 	}
@@ -2288,7 +2298,7 @@ void AMW19Character::Input_AimStart()
 	}
 	bAimHeld = true;
 
-	if (bSwitchingWeapon || Melee.bActive)
+	if (bSwitchingWeapon || Melee.bActive || IsUsingEquipment())
 	{
 		return;
 	}
@@ -2322,7 +2332,7 @@ bool AMW19Character::IsReloadADSEnabled() const
 
 void AMW19Character::CommitAimState(bool bNewIsAiming)
 {
-	if (bNewIsAiming && (IsMantling() || Melee.bActive || IsHoldingMelee()))
+	if (bNewIsAiming && (IsMantling() || Melee.bActive || IsHoldingMelee() || IsUsingEquipment()))
 	{
 		return;
 	}
@@ -2373,7 +2383,7 @@ void AMW19Character::Input_FireStarted()
 
 bool AMW19Character::CanReactToEmptyMagazine() const
 {
-	if (bSwitchingWeapon || !CurrentWeapon || !GetWorld() || GetWorld()->GetTimeSeconds() - LastSagShotTime < CurrentFeel.EmptyReloadDelaySec)
+	if (bSwitchingWeapon || IsUsingEquipment() || !CurrentWeapon || !GetWorld() || GetWorld()->GetTimeSeconds() - LastSagShotTime < CurrentFeel.EmptyReloadDelaySec)
 	{
 		return false;
 	}
@@ -2410,7 +2420,7 @@ void AMW19Character::Input_Fire()
 {
 	MW19_REC(Fire, FVector2D::ZeroVector)
 	if (bDead) return;
-	if (!WeaponComponent || !bFireHeld || Melee.bActive || IsHoldingMelee())
+	if (!WeaponComponent || !bFireHeld || Melee.bActive || IsHoldingMelee() || IsUsingEquipment())
 	{
 		return;
 	}
@@ -2615,7 +2625,7 @@ void AMW19Character::ApplyAimRecoil(const FVector2D& RecoilDegrees)
 
 void AMW19Character::RequestReload()
 {
-	if (!WeaponComponent || !WeaponComponent->CanReload() || bSwitchingWeapon || IsHoldingMelee() || !TryCutMelee())
+	if (!WeaponComponent || !WeaponComponent->CanReload() || bSwitchingWeapon || IsUsingEquipment() || IsHoldingMelee() || !TryCutMelee())
 	{
 		return;
 	}
@@ -2683,7 +2693,7 @@ void AMW19Character::Input_Reload()
 void AMW19Character::Input_Inspect()
 {
 	MW19_REC(Inspect, FVector2D::ZeroVector)
-	if (bCommittedAimState || bSwitchingWeapon || (WeaponComponent && WeaponComponent->IsReloading()) || !TryCutMelee())
+	if (bCommittedAimState || bSwitchingWeapon || IsUsingEquipment() || (WeaponComponent && WeaponComponent->IsReloading()) || !TryCutMelee())
 	{
 		return;
 	}
@@ -3353,7 +3363,7 @@ void AMW19Character::UpdateWallObstruction(float DeltaTime)
 			UE_LOG(LogKeeper, VeryVerbose, TEXT("[RETRACT] pared %.2f retraida %d ocupado %d accion %d"), TargetAlpha, bWeaponRetracted, bBusy, (int32)Cur);
 			// Apuntando (o con apuntar apretado) no se recoge: el ADS manda y el arma solo se acerca al ojo (ver
 			// WallADSPullBackDistance en UpdateArmsADSAlignment). Antes la pared sacaba del ADS y lo bloqueaba.
-			const bool bAimingNow = bCommittedAimState || bAimHeld;
+			const bool bAimingNow = bCommittedAimState || bAimHeld || IsUsingEquipment();
 			if (!bWeaponRetracted && !bAimingNow && TargetAlpha > RetractEnterAlpha && !bReloading && (!bBusy || bInRetractAnim))
 			{
 				bWeaponRetracted = true;
@@ -3400,6 +3410,10 @@ void AMW19Character::ApplyViewmodelDepthScale()
 		{
 			ViewmodelComps.Add(MeshComp);
 		}
+	}
+	if (EquipViewMesh)
+	{
+		ViewmodelComps.Add(EquipViewMesh);
 	}
 
 	for (UMeshComponent* Comp : ViewmodelComps)
@@ -3946,7 +3960,7 @@ void AMW19Character::Input_FireReleased()
 void AMW19Character::Input_ToggleFireMode()
 {
 	MW19_REC(ToggleFireMode, FVector2D::ZeroVector)
-	if (!WeaponComponent || WeaponComponent->IsReloading() || bWeaponRetracted || Melee.bActive || IsHoldingMelee())
+	if (!WeaponComponent || WeaponComponent->IsReloading() || bWeaponRetracted || Melee.bActive || IsHoldingMelee() || IsUsingEquipment())
 	{
 		return;
 	}
@@ -4222,6 +4236,10 @@ void AMW19Character::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 	DOREPLIFETIME_CONDITION(AMW19Character, MantleRep, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AMW19Character, MoveRep, COND_SkipOwner);
 	DOREPLIFETIME(AMW19Character, Health);
+	DOREPLIFETIME(AMW19Character, LethalItem);
+	DOREPLIFETIME(AMW19Character, TacticalItem);
+	DOREPLIFETIME_CONDITION(AMW19Character, LethalCount, COND_OwnerOnly);
+	DOREPLIFETIME_CONDITION(AMW19Character, TacticalCount, COND_OwnerOnly);
 }
 
 void AMW19Character::PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker)
@@ -4349,6 +4367,7 @@ void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
 	const FMW19WeaponSlot& S = WeaponSlots[ActiveWeaponSlot];
 	if (!S.HasWeapon())
 	{
+		AbortEquipment();
 		if (CurrentWeapon)
 		{
 			CurrentWeapon->Destroy();
@@ -4365,6 +4384,7 @@ void AMW19Character::ApplyActiveWeapon(bool bPlayRaise)
 		return;
 	}
 
+	AbortEquipment(); // arma nueva en la mano: lo que hubiera en curso se corta
 	if (WeaponComponent)
 	{
 		WeaponComponent->CancelReload();
@@ -4449,6 +4469,11 @@ void AMW19Character::RequestSwitchWeapon(int32 SlotIndex)
 {
 	if (!OwnsAmmoState() || bSwitchingWeapon || !WeaponComponent)
 	{
+		return;
+	}
+	if (IsUsingEquipment())
+	{
+		CancelEquipment(); // con una granada en la mano, cambiar de arma es guardarla
 		return;
 	}
 	EnsureWeaponSlots();
@@ -4546,6 +4571,10 @@ void AMW19Character::Input_WeaponSlot2() { MW19_REC(Slot2, FVector2D::ZeroVector
 void AMW19Character::Input_WeaponSlot3() { MW19_REC(Slot3, FVector2D::ZeroVector) RequestSwitchWeapon(MeleeWeaponSlot); }
 void AMW19Character::Input_WeaponSlot4() { MW19_REC(Slot4, FVector2D::ZeroVector) RequestSwitchWeapon(FistsSlot); }
 void AMW19Character::Input_Melee() { MW19_REC(Melee, FVector2D::ZeroVector) RequestMelee(false); }
+void AMW19Character::Input_LethalPressed() { MW19_REC(LethalPressed, FVector2D::ZeroVector) RequestEquipment(EMW19EquipmentSlot::Lethal); }
+void AMW19Character::Input_LethalReleased() { MW19_REC(LethalReleased, FVector2D::ZeroVector) ReleaseEquipment(EMW19EquipmentSlot::Lethal); }
+void AMW19Character::Input_TacticalPressed() { MW19_REC(TacticalPressed, FVector2D::ZeroVector) RequestEquipment(EMW19EquipmentSlot::Tactical); }
+void AMW19Character::Input_TacticalReleased() { MW19_REC(TacticalReleased, FVector2D::ZeroVector) ReleaseEquipment(EMW19EquipmentSlot::Tactical); }
 
 // ---------------- Recoger del piso ----------------
 
@@ -4626,7 +4655,7 @@ void AMW19Character::UpdatePickupFocus(float DeltaTime)
 	}
 	FocusedPickup = Best;
 
-	if (bInteractHeld && !bInteractConsumed && Best && !bSwitchingWeapon)
+	if (bInteractHeld && !bInteractConsumed && Best && !bSwitchingWeapon && !IsUsingEquipment())
 	{
 		InteractHeldTime += DeltaTime;
 		if (InteractHeldTime >= WeaponPickupHoldTime)
@@ -4644,7 +4673,7 @@ void AMW19Character::UpdatePickupFocus(float DeltaTime)
 
 void AMW19Character::RequestPickupWeapon(AMW19WeaponPickup* Pickup)
 {
-	if (!Pickup || !OwnsAmmoState() || bSwitchingWeapon || !WeaponComponent || !TryCutMelee())
+	if (!Pickup || !OwnsAmmoState() || bSwitchingWeapon || IsUsingEquipment() || !WeaponComponent || !TryCutMelee())
 	{
 		return;
 	}
@@ -4829,6 +4858,8 @@ void AMW19Character::EnsureInventoryInput()
 	WeaponSlot3Action = MakeAction(TEXT("IA_WeaponSlot3_Runtime"));
 	WeaponSlot4Action = MakeAction(TEXT("IA_WeaponSlot4_Runtime"));
 	MeleeAction = MakeAction(TEXT("IA_Melee_Runtime"));
+	LethalAction = MakeAction(TEXT("IA_Lethal_Runtime"));
+	TacticalAction = MakeAction(TEXT("IA_Tactical_Runtime"));
 	InventoryMappingContext = NewObject<UInputMappingContext>(this, TEXT("IMC_Inventory_Runtime"));
 	InventoryMappingContext->MapKey(InteractAction, EKeys::F);
 	InventoryMappingContext->MapKey(InteractAction, EKeys::Gamepad_FaceButton_Left);
@@ -4841,6 +4872,9 @@ void AMW19Character::EnsureInventoryInput()
 	InventoryMappingContext->MapKey(WeaponSlot4Action, EKeys::Four);
 	// Cuerpo a cuerpo: las teclas de MW19 en PC (E y el botón 5 del mouse), V por costumbre de otros CoD, y R3 en el control.
 	for (const FKey& K : { EKeys::E, EKeys::V, EKeys::ThumbMouseButton2, EKeys::Gamepad_RightThumbstick }) InventoryMappingContext->MapKey(MeleeAction, K);
+	// Equipo, también con las teclas de MW19 en PC: letal en G o apretando la rueda (R1 en el control), táctica en Q (L1).
+	for (const FKey& K : { EKeys::G, EKeys::MiddleMouseButton, EKeys::Gamepad_RightShoulder }) InventoryMappingContext->MapKey(LethalAction, K);
+	for (const FKey& K : { EKeys::Q, EKeys::Gamepad_LeftShoulder }) InventoryMappingContext->MapKey(TacticalAction, K);
 }
 
 static void AddInventoryMappingContext(APawn* Pawn, UInputMappingContext* Context)
@@ -6459,7 +6493,8 @@ void AMW19Character::UpdateTPAnimState(float DeltaTime)
 		{
 			LastArmsActionForTP = Cur;
 			EMW19TPAction TP = EMW19TPAction::None;
-			switch (A->CurrentAction)
+			// Con una granada los brazos usan sus mismas acciones (Raise = sacarla): el cuerpo tiene sus propios clips (SetTPEquip).
+			switch (IsUsingEquipment() ? EMW19WeaponAction::None : A->CurrentAction)
 			{
 			case EMW19WeaponAction::Reload:			TP = EMW19TPAction::Reload; break;
 			case EMW19WeaponAction::ReloadEmpty:	TP = EMW19TPAction::ReloadEmpty; break;

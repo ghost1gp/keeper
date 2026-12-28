@@ -12,6 +12,7 @@
 #include "MW19HitMarker.h"
 #include "MW19MovementComponent.h"
 #include "MW19Melee.h"
+#include "MW19Equipment.h"
 #include "MW19Character.generated.h"
 
 class UMW19MovementComponent;
@@ -323,6 +324,11 @@ public:
 	TSoftObjectPtr<UWeaponReceiverDataAsset> DefaultMeleeWeapon;
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory")
 	TSoftObjectPtr<UWeaponReceiverDataAsset> FistsWeapon;
+	/** Equipo arrojadizo de quien no eligió otro (y de los bots). */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory")
+	TSoftObjectPtr<UMW19EquipmentDataAsset> DefaultLethal;
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory")
+	TSoftObjectPtr<UMW19EquipmentDataAsset> DefaultTactical;
 
 	// Distancia máxima (cm, desde los ojos) para que aparezca el aviso de recoger un arma del piso.
 	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "MW19|Inventory", meta = (ClampMin = "0"))
@@ -520,6 +526,10 @@ protected:
 	void Input_WeaponSlot3();
 	void Input_WeaponSlot4();
 	void Input_Melee();
+	void Input_LethalPressed();
+	void Input_LethalReleased();
+	void Input_TacticalPressed();
+	void Input_TacticalReleased();
 
 	// Acciones de input creadas por código (no hace falta crear assets): F interactuar, rueda / Y cambiar de arma, 1 y 2.
 	UPROPERTY(Transient)
@@ -536,6 +546,10 @@ protected:
 	TObjectPtr<UInputAction> WeaponSlot4Action;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputAction> MeleeAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> LethalAction;
+	UPROPERTY(Transient)
+	TObjectPtr<UInputAction> TacticalAction;
 	UPROPERTY(Transient)
 	TObjectPtr<UInputMappingContext> InventoryMappingContext;
 	void EnsureInventoryInput();
@@ -950,7 +964,7 @@ public:
 	{
 		Move, Look, SprintPressed, SlideOrCrouch, Prone, JumpOrMantle, AimStart, AimStop, FireStarted, Fire, FireReleased,
 		Reload, Inspect, ToggleFireMode, InteractStarted, InteractReleased, SwitchWeapon, Slot1, Slot2,
-		Melee, Slot3, Slot4, Num // los nuevos van al final: el archivo guarda el nombre, pero las pruebas comparan el orden
+		Melee, Slot3, Slot4, LethalPressed, LethalReleased, TacticalPressed, TacticalReleased, Num // los nuevos van al final: el archivo guarda el nombre, pero las pruebas comparan el orden
 	};
 	void StartInputRecording(const FString& Name);
 	void StopInputRecording();
@@ -1384,6 +1398,7 @@ private:
 	void UpdatePainView(float DeltaTime, float Target);
 	// Vista de muerte de MW19: ojos del que murió cayendo al piso, mirando al que lo mató.
 	bool bDeathFirstPerson = false, bDeathCamPlaced = false;
+	bool bDeathFar = false;		// con la propia granada: vista fija de atrás, a ras del piso, con el cuerpo volando
 	FVector DeathEye = FVector::ZeroVector, DeathLookAt = FVector::ZeroVector;
 	float DeathFloorZ = 0.f;
 	void StartDeathCamera(const FVector& Eye);
@@ -1475,4 +1490,136 @@ private:
 	void ApplyMeleeStagger(const FVector& From);
 	FVector2D MeleeStaggerLeft = FVector2D::ZeroVector; // grados que faltan aplicar (yaw, pitch)
 	void TickMeleeStagger(float DeltaTime);
+
+public:
+	// ---------------- EQUIPO ARROJADIZO (MW19CharacterEquipment.cpp) ----------------
+	/** Letal (G) o táctica (Q): saca el objeto y lo sostiene mientras se aprieta; al soltar lo tira. */
+	void RequestEquipment(EMW19EquipmentSlot Slot);
+	void ReleaseEquipment(EMW19EquipmentSlot Slot);
+	/** Guarda lo que tiene en la mano sin tirarlo. Falso si ya no se puede (la de fragmentación sin anilla). */
+	bool CancelEquipment();
+	/** Manos ocupadas: no se dispara, apunta, recarga, pega ni esprinta. */
+	bool IsUsingEquipment() const { return Equip.Phase != EMW19EquipPhase::None && !Equip.bFree; }
+	/** Las dos manos en el objeto: el arma está guardada. */
+	bool AreHandsOnEquipment() const { return Equip.bGunAway; }
+	/** Ya la tiró y el arma está subiendo. */
+	bool IsGunComingBack() const { return Equip.Phase == EMW19EquipPhase::Return; }
+	/** Lo que hay en la mano (null = nada). */
+	UMW19EquipmentDataAsset* GetEquipmentInHand() const { return IsUsingEquipment() && !Equip.bThrown ? EquipItem.Get() : nullptr; }
+	/** Parte de la mecha quemada en la mano (0..1); -1 si no se está cocinando. */
+	float GetCookFraction() const;
+	UMW19EquipmentDataAsset* GetEquipment(EMW19EquipmentSlot Slot) const { return Slot == EMW19EquipmentSlot::Lethal ? LethalItem : TacticalItem; }
+	int32 GetEquipmentCount(EMW19EquipmentSlot Slot) const { return Slot == EMW19EquipmentSlot::Lethal ? LethalCount : TacticalCount; }
+	/** Elige el equipo y lo deja lleno. En un cliente se lo pide al servidor. */
+	void SetEquipment(UMW19EquipmentDataAsset* Lethal, UMW19EquipmentDataAsset* Tactical);
+	/** Servidor: equipo lleno (al aparecer, caja de munición). */
+	void RefillEquipment();
+	/** Servidor: objeto recogido del piso. Falso si no es el suyo o ya está lleno. */
+	bool Auth_GiveEquipment(UMW19EquipmentDataAsset* Item);
+	/** DA_Equip_<Nombre> (Frag, Semtex, ThrowingKnife, Flash, Stun, Smoke). */
+	static UMW19EquipmentDataAsset* FindEquipmentAsset(const FString& Name);
+
+	/** Segundos que una cegadora o aturdidora deja fuera de combate a Victim (0 = no le llega) y su fuerza 0..1. */
+	static float StunSecondsFor(EMW19EquipmentKind Kind, const FVector& Where, const AMW19Character* Victim, bool bOwn, float* OutPower = nullptr);
+	/** Algo estalló cerca, en la máquina que controla a este personaje: temblor, ceguera, aturdimiento. */
+	void OnBurstNearby(EMW19EquipmentKind Kind, const FVector& Where, bool bOwn);
+	/** Cuánto le queda del efecto (0 = nada, 1 = entero). Los bots lo usan para no ver ni apuntar. */
+	float GetFlashView() const;
+	float GetStunView() const;
+	/** Con la pantalla en blanco no hay HUD. */
+	bool IsHudBlinded() const;
+	/** Cuerpo de tercera persona: el objeto en su mano (null = ninguno) y si el arma se esconde. Lo llama UMW19BodyAnimInstance. */
+	void ShowBodyEquipment(UMW19EquipmentDataAsset* Item, bool bHideGun);
+	/** Los sonidos de las manos de otro jugador. */
+	void PlayRemoteEquipment(EMW19EquipPhase Phase, UMW19EquipmentDataAsset* Item);
+	/** Cuántas tiró (pruebas). */
+	int32 EquipThrown = 0;
+
+	/** El que tira avisa que su cuchillo o semtex le dio a alguien. */
+	UFUNCTION(Server, Reliable)
+	void Server_EquipmentHit(AActor* Victim, FVector_NetQuantize Point, FName Bone, uint8 Seq);
+
+protected:
+	UPROPERTY(Replicated)
+	TObjectPtr<UMW19EquipmentDataAsset> LethalItem;
+	UPROPERTY(Replicated)
+	TObjectPtr<UMW19EquipmentDataAsset> TacticalItem;
+	UPROPERTY(Replicated)
+	uint8 LethalCount = 0;
+	UPROPERTY(Replicated)
+	uint8 TacticalCount = 0;
+
+	UFUNCTION(Server, Reliable)
+	void Server_SetEquipment(UMW19EquipmentDataAsset* Lethal, UMW19EquipmentDataAsset* Tactical);
+	/** Salió la anilla: desde acá corre la mecha (si muere, la granada queda ahí). */
+	UFUNCTION(Server, Reliable)
+	void Server_EquipmentPin(EMW19EquipmentSlot Slot);
+	UFUNCTION(Server, Reliable)
+	void Server_ThrowEquipment(EMW19EquipmentSlot Slot, FVector_NetQuantize10 Start, FVector_NetQuantize10 Velocity, float Cook, uint8 Seq);
+	/** El servidor no aceptó el tiro: la cuenta de verdad. */
+	UFUNCTION(Client, Reliable)
+	void Client_SetEquipCounts(uint8 Lethal, uint8 Tactical);
+	UFUNCTION(Client, Reliable)
+	void Client_EquipmentPickup(EMW19EquipmentKind Kind);
+
+private:
+	struct FMW19EquipState
+	{
+		EMW19EquipPhase Phase = EMW19EquipPhase::None;
+		EMW19EquipmentSlot Slot = EMW19EquipmentSlot::Lethal;
+		float Time = 0.f;			// en la fase
+		float Cook = 0.f;			// mecha quemada en la mano
+		float Weight = 0.f;			// una mano: peso del gesto del brazo izquierdo
+		float TailFade = 0.f;		// una mano: el brazo ya libre se necesita para otra cosa (recargar, apuntar)
+		float ReturnLen = 0.f;		// dos manos: cuánto tarda en volver el arma
+		uint32 Cues = 0;
+		bool bHeld = false, bPinned = false, bThrown = false, bShown = false;
+		bool bGunAway = false;		// dos manos: el arma está guardada
+		bool bFree = false;			// una mano: ya se puede disparar, el brazo está volviendo
+	} Equip;
+	/** Teclas (letal, táctica): apretada, y apretada sin haber arrancado todavía. */
+	bool bEquipKey[2] = { false, false }, bEquipFresh[2] = { false, false };
+	UPROPERTY(Transient)
+	TObjectPtr<UMW19EquipmentDataAsset> EquipItem;
+	UPROPERTY(Transient)
+	TObjectPtr<USkeletalMeshComponent> EquipViewMesh;
+	UPROPERTY(Transient)
+	TObjectPtr<USkeletalMeshComponent> EquipBodyMesh;
+	uint8 NextThrowSeq = 0;
+	float ServerPinTime = -1.f;		// servidor: cuándo salió la anilla (-1 = no hay ninguna viva en la mano)
+	EMW19EquipmentSlot ServerPinSlot = EMW19EquipmentSlot::Lethal;
+	bool bLocalEquipReady = false;
+	bool bEquipChosen = false;		// servidor: el cliente ya eligió su equipo en esta vida
+
+	void InitLocalEquipment();
+	uint8& EquipCountRef(EMW19EquipmentSlot Slot) { return Slot == EMW19EquipmentSlot::Lethal ? LethalCount : TacticalCount; }
+	bool TryStartEquipment(EMW19EquipmentSlot Slot);
+	void SetEquipPhase(EMW19EquipPhase Phase);
+	void TickEquipment(float DeltaTime);
+	void TickEquipmentCues();
+	void PutEquipmentInHands();
+	void ShowViewEquipment(bool bShow);
+	void BeginEquipmentThrow();
+	void ThrowEquipment(bool bInHand);
+	/** Una mano: el arma ya sirve aunque el brazo izquierdo todavía esté volviendo. */
+	void FreeHands();
+	/** Vuelve el arma a las manos; bPlayRaise falso = ya, sin animación. */
+	void TakeGunBack(bool bPlayRaise);
+	void EndEquipment();
+	/** Corta lo que haya en curso sin animación (muerte, arma nueva). */
+	void AbortEquipment();
+	/** Servidor: el que muere con la granada activada la suelta ahí mismo. */
+	void DropLiveEquipment();
+	/** Una mano: gesto del brazo izquierdo, el arma que se corre y la anilla del objeto. Después de UpdateSlideAnimation. */
+	void UpdateEquipmentGesture();
+	void SetTPEquip(EMW19TPAction Action);
+
+	// Cegadora, aturdidora y sacudón de una explosión, del jugador de esta máquina (o del bot en el servidor).
+	struct FMW19StunView { float Start = -100.f, Seconds = 0.f, Power = 0.f; };
+	FMW19StunView FlashView, StunView, ShockView;
+	void TickStun(float DeltaTime);
+	void ClearStun();
+	/** Giro pedido con el mouse o el palanca, frenado mientras está aturdido (grados). */
+	FVector2D ScaleStunLook(const FVector2D& Raw, const FVector2D& DegPerUnit);
+	float StunLookLeft = 0.f;
 };

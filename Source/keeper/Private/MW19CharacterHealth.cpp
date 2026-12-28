@@ -7,6 +7,7 @@
 #include "MW19AudioComponent.h"
 #include "MW19BodyAnimInstance.h"
 #include "MW19CameraComponent.h"
+#include "MW19Grenade.h"
 #include "MW19Look.h"
 #include "MW19MovementComponent.h"
 #include "MW19Ragdoll.h"
@@ -120,6 +121,7 @@ float AMW19Character::TakeDamage(float DamageAmount, FDamageEvent const& DamageE
 
 UObject* AMW19Character::GetDamageItem(EMW19DamageKind Kind, const AActor* Causer) const
 {
+	if (const AMW19Grenade* G = Cast<AMW19Grenade>(Causer)) return G->GetItem();
 	return Kind == EMW19DamageKind::Bullet || Kind == EMW19DamageKind::Melee ? const_cast<UWeaponReceiverDataAsset*>(GetActiveWeaponData()) : nullptr;
 }
 
@@ -135,6 +137,7 @@ void AMW19Character::OnLocalDamage(float Damage, const FVector& From, EMW19Damag
 	LastPainAmount = Damage;
 	if (Kind == EMW19DamageKind::Bullet) ApplyFlinch(Damage);
 	else if (Kind == EMW19DamageKind::Melee) ApplyMeleeStagger(From);
+	else if (Kind == EMW19DamageKind::Explosive && Damage > 10.f) ShockView = { Now, 0.9f, FMath::Clamp(0.5f + Damage / 150.f, 0.f, 1.f) }; // los oídos tapados un momento
 	// Arco de dirección: los que vienen del mismo lado (25°) son uno solo que se renueva.
 	if (Kind != EMW19DamageKind::Fall && !From.Equals(GetActorLocation(), 5.f))
 	{
@@ -197,7 +200,9 @@ void AMW19Character::Die(EWeaponHitZone Zone, FName HitBone, const FVector& Shot
 	I.Velocity = GetVelocity();
 	I.Variant = (uint8)FMath::RandRange(0, 255);
 	I.Kill = Kill;
+	if (Kill.Kind == EMW19DamageKind::Explosive) FMW19DeathInfo::ApplyBlast(I, Kill.From, GetActorLocation());
 	Health = 0.f;
+	DropLiveEquipment();
 	DropWeaponOnDeath(I.ShotDir);
 	SetReplicateMovement(false); // desde acá cada máquina mueve el cuerpo con la misma información (FMW19DeathMotion)
 	Multicast_Die(I);
@@ -217,6 +222,9 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 	}
 	bDead = true;
 	if (Melee.bActive) EndMelee();
+	AbortEquipment();
+	ShowBodyEquipment(nullptr, false);
+	ClearStun();
 	MeleeStaggerLeft = FVector2D::ZeroVector;
 	if (FirstPersonCamera) FirstPersonCamera->ActionCamLocal = FTransform::Identity;
 	bDeathsDoor = false;
@@ -273,7 +281,8 @@ void AMW19Character::StartDeathCamera(const FVector& Eye)
 	if (!DeathCamera) return;
 	DeathCamera->GetCameraComponent()->bConstrainAspectRatio = false;
 	DeathCamera->SetLifeSpan(RespawnDelay + 3.f);
-	bDeathFirstPerson = CVarDeathCam.GetValueOnGameThread() != 0 && DeathInfo.Kill.Killer && DeathInfo.Kill.Killer != this;
+	bDeathFar = DeathInfo.Kill.Killer == this && DeathInfo.Kill.Kind == EMW19DamageKind::Explosive;
+	bDeathFirstPerson = CVarDeathCam.GetValueOnGameThread() != 0 && DeathInfo.Kill.Killer && (DeathInfo.Kill.Killer != this || bDeathFar);
 	if (!bDeathFirstPerson)
 	{
 		DeathCamera->GetCameraComponent()->SetFieldOfView(80.f);
@@ -288,6 +297,22 @@ void AMW19Character::StartDeathCamera(const FVector& Eye)
 	const AActor* Killer = DeathInfo.Kill.Killer;
 	DeathLookAt = (Killer ? Killer->GetActorLocation() : FVector(DeathInfo.Kill.From)) + FVector(0.f, 0.f, 20.f);
 	DeathCamera->GetCameraComponent()->SetFieldOfView(FirstPersonCamera ? FirstPersonCamera->ToCurrentAspect(UMW19CameraComponent::GetCgFovEffective()) : 80.f);
+	if (bDeathFar)
+	{
+		// Video 2026-12-26 22-41-39, 147,9 s: 7 m atrás de donde estaba, a la altura de las rodillas, mirando para el mismo lado y sin moverse.
+		const FRotator Yaw(0.f, GetControlRotation().Yaw, 0.f);
+		const FVector Mid(Eye.X, Eye.Y, FMath::Min(DeathFloorZ + 75.f, Eye.Z));
+		FHitResult Wall;
+		const FVector Want = Mid - Yaw.Vector() * 700.f;
+		const FVector Loc = GetWorld()->SweepSingleByChannel(Wall, Mid, Want, FQuat::Identity, ECC_Camera, FCollisionShape::MakeSphere(14.f), Q) && !Wall.bStartPenetrating ? FVector(Wall.Location) : Want;
+		if (FVector::Dist(Loc, Mid) > 250.f)
+		{
+			DeathCamera->SetActorLocationAndRotation(Loc, FRotator(4.f, Yaw.Yaw, 0.f));
+			PC->SetViewTarget(DeathCamera);
+			return;
+		}
+		bDeathFar = false; // sin lugar atrás: desde los ojos, como siempre
+	}
 	for (UPrimitiveComponent* C : TArray<UPrimitiveComponent*>{ GetMesh(), HeadMesh }) if (C) PC->HiddenPrimitiveComponents.AddUnique(C);
 	PC->SetViewTarget(DeathCamera);
 	TickDeathCamera(0.f);
@@ -300,6 +325,7 @@ void AMW19Character::TickDeathCamera(float DeltaTime)
 	{
 		if (DeathTimer < CVarDeathViewTime.GetValueOnGameThread())
 		{
+			if (bDeathFar) return;
 			const float A = FMath::Square(FMath::Clamp(DeathTimer / DeathFallTime, 0.f, 1.f));
 			FVector Loc = DeathEye;
 			Loc.Z = FMath::Lerp(DeathEye.Z, FMath::Min(DeathFloorZ + DeathEyeHeight, DeathEye.Z), A);

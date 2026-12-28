@@ -164,7 +164,7 @@ void AMW19TargetDummy::Tick(float DeltaSeconds)
 
 // Muerte: cuerpo y cabeza siempre juntos. La cabeza es hija del cuerpo y copia su pose (leader pose), así que el ragdoll del
 // cuerpo la lleva; ocultar el cuerpo solo (SetHiddenInGame sin propagar) dejaba la cabeza flotando.
-void AMW19TargetDummy::GoDown(const FVector& HitDir, const FVector& HitPoint, FName HitBone, EMW19DeathZone Zone)
+void AMW19TargetDummy::GoDown(const FVector& HitDir, const FVector& HitPoint, FName HitBone, EMW19DeathZone Zone, const FVector* Blast)
 {
 	const UPhysicsAsset* PA = Body->GetPhysicsAsset();
 	// Un ragdoll sin restricciones se desarma en pedazos: en ese caso se oculta entero.
@@ -192,6 +192,11 @@ void AMW19TargetDummy::GoDown(const FVector& HitDir, const FVector& HitPoint, FN
 	PendingDeath.HitBone = HitBone;
 	PendingDeath.Velocity = GetActorTransform().TransformVectorNoScale(LocalV);
 	PendingDeath.Variant = (uint8)FMath::RandRange(0, 255);
+	if (Blast)
+	{
+		PendingDeath.Kill.Kind = EMW19DamageKind::Explosive;
+		FMW19DeathInfo::ApplyBlast(PendingDeath, *Blast, GetActorLocation() + FVector(0.f, 0.f, 90.f));
+	}
 	UMW19BodyAnimInstance* A = Cast<UMW19BodyAnimInstance>(Body->GetAnimInstance());
 	const FString Clip = A ? A->PlayDeath(PendingDeath) : FString();
 	Tracker.Reset();
@@ -264,6 +269,12 @@ float AMW19TargetDummy::TakeDamage(float DamageAmount, FDamageEvent const& Damag
 		Where = P.HitInfo.ImpactPoint;
 		Dir = P.ShotDirection;
 	}
+	const FRadialDamageEvent* Radial = DamageEvent.IsOfType(FRadialDamageEvent::ClassID) ? static_cast<const FRadialDamageEvent*>(&DamageEvent) : nullptr;
+	if (Radial)
+	{
+		if (Radial->ComponentHits.Num() > 0) Where = Radial->ComponentHits[0].ImpactPoint;
+		Dir = (GetActorLocation() - Radial->Origin).GetSafeNormal2D();
+	}
 	const AMW19Character* Shooter = Cast<AMW19Character>(DamageCauser);
 	const EWeaponHitZone Zone = Shooter ? Shooter->ResolveHitZone(Bone) : EWeaponHitZone::None;
 	const float Mult = Shooter ? Shooter->GetHitZoneMultiplier(Zone) : 1.f;
@@ -279,7 +290,7 @@ float AMW19TargetDummy::TakeDamage(float DamageAmount, FDamageEvent const& Damag
 	// La misma distancia con la que el tirador calculó el daño (ojo -> impacto); si no la hay, del actor al impacto.
 	const float DistM = (Shooter && Shooter->GetLastDamageDistanceCm() >= 0.f) ? Shooter->GetLastDamageDistanceCm() / 100.f
 		: (DamageCauser ? FVector::Dist(DamageCauser->GetActorLocation(), Where) / 100.f : 0.f);
-	const FString Msg = FString::Printf(TEXT("[DUMMY] tiro %d a %.1f m: %s -> %s, base %.1f x%.2f = %.1f de dano | vida %.0f/%.0f"), Shots, DistM,
+	const FString Msg = FString::Printf(TEXT("[DUMMY] %s %d a %.1f m: %s -> %s, base %.1f x%.2f = %.1f de dano | vida %.0f/%.0f"), Radial ? TEXT("explosion") : TEXT("tiro"), Shots, DistM,
 		Bone.IsNone() ? TEXT("(sin hueso)") : *Bone.ToString(), *ZoneName, Mult > 0.f ? DamageAmount / Mult : DamageAmount, Mult, DamageAmount,
 		FMath::Max(Health, 0.f), MaxHealth);
 	UE_LOG(LogKeeper, Display, TEXT("%s"), *Msg);
@@ -293,7 +304,8 @@ float AMW19TargetDummy::TakeDamage(float DamageAmount, FDamageEvent const& Damag
 		const FString Down = FString::Printf(TEXT("[DUMMY] abatido en %d tiros (%.1f de dano total)"), Shots, DamageTotal);
 		UE_LOG(LogKeeper, Display, TEXT("%s"), *Down);
 		if (GEngine && bShowDamageText) GEngine->AddOnScreenDebugMessage(-1, 4.f, FColor::Green, Down);
-		GoDown(Dir, Where, Bone, FMW19DeathInfo::ZoneFromHit((uint8)Zone, Bone));
+		const FVector From = Radial ? FVector(Radial->Origin) : FVector::ZeroVector;
+		GoDown(Dir, Where, Bone, FMW19DeathInfo::ZoneFromHit((uint8)Zone, Bone), Radial ? &From : nullptr);
 	}
 	return DamageAmount;
 }

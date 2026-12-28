@@ -29,6 +29,10 @@ namespace MW19Effects
 	// Polvo / chispas según la superficie + sonido de impacto.
 	void SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVector& BulletDir, bool bPlaySound = true);
 
+	// Marcas que quedan (cg_marks): el agujero de una bala según la superficie y la quemadura de una explosión.
+	void SpawnBulletHole(UWorld* World, const FHitResult& Hit, EMW19Surface Surface);
+	void SpawnScorch(UWorld* World, const FVector& At, const FVector& Normal, EMW19Surface Surface);
+
 	// Golpe de culata, puño o cuchillo contra algo que no es un cuerpo: un poco de polvo (chispas si es metal y el arma también).
 	void SpawnMeleeFX(UWorld* World, const FVector& Point, const FVector& Normal, bool bSparks, bool bDust, const FLinearColor& Dust);
 }

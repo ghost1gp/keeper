@@ -10,7 +10,7 @@ public class keeper : ModuleRules
 	
 		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "EnhancedInput", "RenderCore", "AudioMixer", "Synthesis", "AnimGraphRuntime", "AnimationCore", "AssetRegistry", "Slate", "SlateCore", "ApplicationCore" });
 
-		PrivateDependencyModuleNames.AddRange(new string[] { "PhysicsCore" });
+		PrivateDependencyModuleNames.AddRange(new string[] { "PhysicsCore", "RHI" });
 
 		// Herramientas de editor (cg_importWeaponAnims): solo en builds con editor.
 		if (Target.bBuildEditor)

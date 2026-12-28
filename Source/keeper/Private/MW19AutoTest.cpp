@@ -313,6 +313,9 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		if (Has(TEXT("slot4"))) RequestSwitchWeapon(FistsSlot);
 		if (Has(TEXT("melee"))) RequestMelee(false);
 		if (Has(TEXT("melee_alt"))) RequestMelee(true);
+		// "lethal" / "tactical" mantienen la tecla todo el paso (se suelta al terminar); "lethal@0.3" es un toque.
+		if (Has(TEXT("lethal"))) RequestEquipment(EMW19EquipmentSlot::Lethal);
+		if (Has(TEXT("tactical"))) RequestEquipment(EMW19EquipmentSlot::Tactical);
 		for (const FString& A : Step.Actions)
 		{
 			if (A.StartsWith(TEXT("spawn=")))
@@ -421,6 +424,9 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 		else if (Name == TEXT("sprintpress")) Input_SprintPressed();
 		else if (Name == TEXT("melee")) RequestMelee(false);
 		else if (Name == TEXT("melee_alt")) RequestMelee(true);
+		else if (Name == TEXT("lethal")) { RequestEquipment(EMW19EquipmentSlot::Lethal); ReleaseEquipment(EMW19EquipmentSlot::Lethal); }
+		else if (Name == TEXT("tactical")) { RequestEquipment(EMW19EquipmentSlot::Tactical); ReleaseEquipment(EMW19EquipmentSlot::Tactical); }
+		else if (Name == TEXT("switch")) RequestSwitchWeapon(-1);
 		else if (Name == TEXT("shot")) FScreenshotRequest::RequestScreenshot(FString(), false, true);
 		if (Name == TEXT("pos") || true)
 		{
@@ -648,6 +654,10 @@ void AMW19Character::EndAutoTestStep(const FMW19AutoTestStep& Step)
 	const bool bNextAims = AutoTestQueue.Num() > 0 && AutoTestQueue[0].Actions.Contains(TEXT("ads"));
 	if (Step.Actions.Contains(TEXT("ads")) && !bNextAims) Input_AimStop();
 	if (Step.Actions.Contains(TEXT("interact"))) SetInteractHeld(false);
+	for (const TPair<const TCHAR*, EMW19EquipmentSlot>& E : { MakeTuple(TEXT("lethal"), EMW19EquipmentSlot::Lethal), MakeTuple(TEXT("tactical"), EMW19EquipmentSlot::Tactical) })
+	{
+		if (Step.Actions.Contains(E.Key) && !(AutoTestQueue.Num() > 0 && AutoTestQueue[0].Actions.Contains(E.Key))) ReleaseEquipment(E.Value);
+	}
 	if (Step.Actions.Contains(TEXT("walk_forward")) || Step.Actions.Contains(TEXT("sprint")) || Step.Actions.Contains(TEXT("super_sprint")))
 	{
 		if (UMW19MovementComponent* Move = GetMW19Movement())

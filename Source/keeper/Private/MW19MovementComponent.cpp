@@ -173,6 +173,8 @@ float UMW19MovementComponent::ComputeMaxSpeed() const
 
 	// De costado / hacia atrás más lento, por arma (cadera o ADS).
 	Speed *= GetDirectionalSpeedMultiplier();
+	// Aturdidora encima: queda el 40 %.
+	if (CurrentState != EMW19MovementState::Sliding) Speed *= FMath::Lerp(1.f, 0.4f, StunAlpha);
 
 	return Speed;
 }
@@ -399,7 +401,7 @@ bool UMW19MovementComponent::CanSprintNow() const
 {
 	// Nunca mientras se apunta, y solo con input hacia adelante (W, W+A, W+D) — nunca de
 	// costado solo o hacia atrás.
-	return !bAimingBlocksSprint && !bMeleeBlocksSprint && ForwardInputValue > KINDA_SMALL_NUMBER && !(bStandBlocked && CharacterOwner && CharacterOwner->bIsCrouched);
+	return !bAimingBlocksSprint && !bMeleeBlocksSprint && StunAlpha < 0.25f && ForwardInputValue > KINDA_SMALL_NUMBER && !(bStandBlocked && CharacterOwner && CharacterOwner->bIsCrouched);
 }
 
 void UMW19MovementComponent::RememberAllowedCap()

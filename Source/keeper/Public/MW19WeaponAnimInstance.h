@@ -92,6 +92,10 @@ public:
 	float GestureWeight = 0.f;
 	// El personaje está deslizando (desde el primer cuadro, antes de que el gesto tenga peso): sin transiciones de locomoción.
 	bool bSlideActive = false;
+	/** Cuánto corre y gira el arma con su brazo mientras la izquierda hace un gesto (tag_weapon de los clips _r, en los ejes de tag_torso). */
+	FTransform GunGesture = FTransform::Identity;
+	/** El próximo cuadro parte de la pose actual y llega a la nueva en Seconds (cambio de clip que no pasa por una acción). */
+	void RequestPoseInertia(float Seconds) { bPendingActionInertia = true; PendingInertiaDuration = Seconds; }
 
 	UFUNCTION(BlueprintPure, Category = "MW19|Anim", meta = (BlueprintThreadSafe))
 	UWeaponAnimSet* GetAnimSet() const { return CurrentAnimSet; }

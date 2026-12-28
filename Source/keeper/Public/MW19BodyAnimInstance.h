@@ -45,7 +45,11 @@ enum class EMW19TPAction : uint8
 	Inspect,
 	Raise,
 	Lower,
-	Melee
+	Melee,
+	// Equipo arrojadizo: ActionVariant = EMW19EquipmentKind.
+	EquipPrepare,
+	EquipThrow,
+	EquipCancel
 };
 
 // Postura del cuerpo (replicada en FMW19TPAnimState).
@@ -131,6 +135,8 @@ struct FMW19DeathInfo
 
 	// Zona de muerte a partir de la zona de daño y el hueso (lado _le / _ri).
 	static EMW19DeathZone ZoneFromHit(uint8 WeaponHitZone, FName Bone);
+	// Muerte por explosión: el cuerpo sale para el otro lado del estallido (los clips de IW traen el vuelo; en el aire lo hace la inercia).
+	static void ApplyBlast(FMW19DeathInfo& I, const FVector& From, const FVector& Body);
 };
 
 // Clip muestreado a cuadros fijos (pose local por hueso), independiente del esqueleto.
@@ -221,7 +227,8 @@ private:
 		bool bLoop = false;
 		bool bFingersOnly = false;
 		float Kill = -1.f; // >= 0: reemplazado por un disparo nuevo, se apaga (1 -> 0 en 0,1 s)
-		bool bHoldEnd = false; // se queda en el último cuadro (bajar el arma) hasta que lo reemplace otra acción (tope 1 s)
+		bool bHoldEnd = false; // se queda en el último cuadro (bajar el arma) hasta que lo reemplace otra acción (tope HoldMax s)
+		float HoldMax = 1.f;
 		float Rate = 1.f;      // velocidad de reproducción (los clips TP de cambio de arma se ajustan al largo de los de primera persona)
 	};
 	// Peso del clip TP de cambio de arma (raise / lower) que reemplaza la mitad de arriba del viewmodel (cg_tpVMRaiseClips 2).
@@ -239,8 +246,14 @@ private:
 	void StartFire(bool bADS, const FString& WeaponKey);
 	// Culatazo, puño o cuchillo con los clips de cuerpo de IW: quieto mueve el cuerpo entero, andando de la cintura para arriba.
 	void StartMelee(const FMW19TPAnimState& S);
-	FLayer MeleePrev;            // golpe anterior de una cadena, mientras entra el nuevo
-	bool bMeleeProneClip = false;
+	/** Sacar, tirar o guardar una granada o un cuchillo (iw9_mp_*_prepare/throw_*). */
+	void StartEquip(const FMW19TPAnimState& S);
+	void UpdateEquipItem();
+	float EquipItemTime = 0.f;	// segundo del clip en que el objeto aparece (sacar) o sale de la mano (tirar)
+	uint8 EquipKind = 0;
+	bool bEquipShown = false, bEquipGunHidden = false;
+	FLayer PrevAction;           // golpe anterior de una cadena (o sacar la granada), mientras entra el nuevo
+	bool bActionProneClip = false; // el clip de la acción es de cuerpo a tierra (golpes y equipo tienen los suyos)
 	float MeleeLegsW = 0.f;
 	float ActionAppliedW = 0.f;  // peso con que se aplicó la capa de acción (el viewmodel le deja ese lugar)
 	FString GetWeaponKey() const;

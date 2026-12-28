@@ -98,7 +98,8 @@ private:
 	int32 RagdollLogCount = 0;
 	void StartRagdoll();
 
-	void GoDown(const FVector& HitDir, const FVector& HitPoint, FName HitBone, EMW19DeathZone Zone);
+	/** Blast: de dónde vino la explosión que lo mató (nulo si fue otra cosa). */
+	void GoDown(const FVector& HitDir, const FVector& HitPoint, FName HitBone, EMW19DeathZone Zone, const FVector* Blast = nullptr);
 	void ResetDummy();
 	void SetBodyQueryCollision();
 };

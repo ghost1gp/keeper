@@ -79,6 +79,10 @@ private:
 	// Siempre visibles (MW19HUDStatus.cpp): silueta, munición y modo de disparo; brújula; nombre del enemigo bajo la mira.
 	void DrawAmmo(float UIScale);
 	void DrawCompass(float CenterX, float UIScale) const;
+	// Letal y táctica, aviso de granada viva y círculo de cocinar (MW19HUDEquipment.cpp).
+	void DrawEquipment(float UIScale) const;
+	void DrawGrenadeWarning(float CenterX, float CenterY, float UIScale) const;
+	void DrawCook(float CenterX, float CenterY, float UIScale) const;
 	void DrawEnemyName(float CenterX, float CenterY, float UIScale);
 	TWeakObjectPtr<AActor> NamedEnemy;
 	float NamedTime = -100.f;

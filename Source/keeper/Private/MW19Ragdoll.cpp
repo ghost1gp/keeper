@@ -395,6 +395,11 @@ void FMW19DeathMotion::Begin(const AActor* Owner, const USkeletalMeshComponent* 
 		}
 		AnimTime = FMath::Min(Full, FMath::Clamp(TGround - 0.08f, 0.1f, 0.45f));
 	}
+	else if (Info.Kill.Kind == EMW19DamageKind::Explosive)
+	{
+		// Los clips de explosión traen el vuelo entero (4 a 6 m): el ragdoll entra cuando ya viene cayendo y el golpe lo hace la física.
+		AnimTime = ClipLength * 0.55f;
+	}
 	else
 	{
 		// En el piso el clip ya avanza (tag_origin): el actor sigue solo con lo que le falta.

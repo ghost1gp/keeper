@@ -156,7 +156,7 @@ AActor* AMW19Character::FindMeleeTarget(float RangeCm, float& OutDistance) const
 bool AMW19Character::CanMelee() const
 {
 	const UMW19WeaponAnimInstance* A = GetArmsAnimInstance();
-	return !bDead && !bSwitchingWeapon && !IsMantling() && OwnsAmmoState() && CurrentWeapon && WeaponComponent && A && A->GetMeleeVariantCount(EMW19MeleeOutcome::Hit) > 0;
+	return !bDead && !bSwitchingWeapon && !IsUsingEquipment() && !IsMantling() && OwnsAmmoState() && CurrentWeapon && WeaponComponent && A && A->GetMeleeVariantCount(EMW19MeleeOutcome::Hit) > 0;
 }
 
 void AMW19Character::RequestMelee(bool bAlternate)
@@ -495,7 +495,9 @@ void AMW19Character::UpdateActionCamera()
 	FTransform Want = FTransform::Identity;
 	const UMW19WeaponAnimInstance* AI = GetArmsAnimInstance();
 	const float K = CVarMeleeCam.GetValueOnGameThread();
-	const UAnimSequence* Clip = AI && K > 0.f && UMW19WeaponAnimInstance::IsMeleeAction(AI->CurrentAction) && AI->IsActionRunningPublic() ? AI->GetCurrentActionTriplet().Base.Get() : nullptr;
+	// Los golpes, y sacar y tirar lo que va con dos manos (Raise y golpe al aire del juego de clips del objeto).
+	const bool bHasCam = AI && (UMW19WeaponAnimInstance::IsMeleeAction(AI->CurrentAction) || (AreHandsOnEquipment() && AI->CurrentAction == EMW19WeaponAction::Raise));
+	const UAnimSequence* Clip = bHasCam && K > 0.f && AI->IsActionRunningPublic() ? AI->GetCurrentActionTriplet().Base.Get() : nullptr;
 	const USkeleton* Skel = Clip ? Clip->GetSkeleton() : nullptr;
 	const FReferenceSkeleton* RS = Skel ? &Skel->GetReferenceSkeleton() : nullptr;
 	const int32 Cam = RS ? RS->FindBoneIndex(TEXT("tag_camera")) : INDEX_NONE, View = RS ? RS->FindBoneIndex(TEXT("tag_view")) : INDEX_NONE;

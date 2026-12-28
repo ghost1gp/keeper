@@ -1,11 +1,16 @@
 #include "MW19Look.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Components/SkyLightComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/PostProcessVolume.h"
 #include "Engine/SkyLight.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
+#include "GameFramework/PlayerController.h"
+#include "Materials/MaterialInstanceDynamic.h"
 
 static TAutoConsoleVariable<int32> CVarLook(TEXT("cg_look"), 1,
 	TEXT("Gradación de imagen: 0 = sin (como estaba), 1 = MW19, 2 = MWII."), ECVF_Default);
@@ -127,4 +132,89 @@ void UMW19LookSubsystem::Apply(int32 Look)
 	SET(BloomIntensity, L.Bloom);
 	SET(FilmGrainIntensity, L.Grain);
 #undef SET
+}
+
+// ---------------- Cegado y aturdido ----------------
+bool UMW19LookSubsystem::EnsureBlast()
+{
+	if (BlastVolume) return true;
+	UWorld* W = GetWorld();
+	if (!W || !W->IsGameWorld() || W->GetNetMode() == NM_DedicatedServer) return false;
+	UMaterialInterface* M = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/_main/fx/M_PP_Blast.M_PP_Blast"), nullptr, LOAD_NoWarn | LOAD_Quiet);
+	if (!M) return false;
+	FActorSpawnParameters P; P.ObjectFlags |= RF_Transient;
+	BlastVolume = W->SpawnActor<APostProcessVolume>(P);
+	if (!BlastVolume) return false;
+	BlastMID = UMaterialInstanceDynamic::Create(M, this);
+	BlastVolume->bUnbound = true;
+	BlastVolume->bEnabled = false;
+	BlastVolume->Priority = 100.f;
+	BlastVolume->Settings.AddBlendable(BlastMID, 1.f);
+	return true;
+}
+
+void UMW19LookSubsystem::SetBlast(float White, float Ghost, float Blur, float Double, float Desat)
+{
+	const bool bOn = BlastWarm > 0 || FMath::Max(FMath::Max3(White, Ghost, Blur), FMath::Max(Double, Desat)) > 0.003f;
+	if (!bOn)
+	{
+		if (BlastVolume) BlastVolume->bEnabled = false;
+		return;
+	}
+	if (!EnsureBlast()) return;
+	BlastWarm = FMath::Max(BlastWarm - 1, 0);
+	BlastVolume->bEnabled = true;
+	BlastMID->SetScalarParameterValue(TEXT("White"), White);
+	BlastMID->SetScalarParameterValue(TEXT("Ghost"), GhostTex ? Ghost : 0.f);
+	BlastMID->SetScalarParameterValue(TEXT("Blur"), Blur);
+	BlastMID->SetScalarParameterValue(TEXT("Double"), Double);
+	BlastMID->SetScalarParameterValue(TEXT("Desat"), Desat);
+}
+
+void UMW19LookSubsystem::CaptureGhost(const APawn* Viewer)
+{
+	const APlayerController* PC = Viewer ? Cast<APlayerController>(Viewer->GetController()) : nullptr;
+	const APlayerCameraManager* Cam = PC ? PC->PlayerCameraManager.Get() : nullptr;
+	if (!Cam || !EnsureBlast()) return;
+	int32 VX = 0, VY = 0;
+	PC->GetViewportSize(VX, VY);
+	const int32 H = 432, Wide = FMath::Clamp(VY > 0 ? FMath::RoundToInt(float(H) * VX / VY / 8.f) * 8 : 768, 256, 1536);
+	if (!GhostTex)
+	{
+		GhostTex = NewObject<UTextureRenderTarget2D>(this);
+		GhostTex->RenderTargetFormat = RTF_RGBA16f;
+		GhostTex->ClearColor = FLinearColor::Black;
+		GhostTex->bAutoGenerateMips = true;		// el material la normaliza con el promedio (el último mip)
+		GhostTex->AddressX = GhostTex->AddressY = TA_Clamp;
+		GhostTex->InitAutoFormat(Wide, H);
+	}
+	else if (GhostTex->SizeX != Wide) GhostTex->ResizeTarget(Wide, H);
+	if (!GhostCapture)
+	{
+		USceneCaptureComponent2D* C = NewObject<USceneCaptureComponent2D>(BlastVolume);
+		C->TextureTarget = GhostTex;
+		C->bCaptureEveryFrame = C->bCaptureOnMovement = false;
+		C->CaptureSource = SCS_SceneColorHDRNoAlpha;
+		// Una foto sola y borrosa: sin lo que cuesta o necesita varios cuadros.
+		C->ShowFlags.SetLumenGlobalIllumination(false);
+		C->ShowFlags.SetLumenReflections(false);
+		C->ShowFlags.SetVolumetricFog(false);
+		C->ShowFlags.SetMotionBlur(false);
+		C->ShowFlags.SetAntiAliasing(false);
+		C->ShowFlags.SetTemporalAA(false);
+		C->ShowFlags.SetBloom(false);
+		C->ShowFlags.SetContactShadows(false);
+		C->ShowFlags.SetDistanceFieldAO(false);
+		C->RegisterComponent();
+		GhostCapture = C;
+		BlastMID->SetTextureParameterValue(TEXT("GhostTex"), GhostTex);
+	}
+	GhostCapture->HiddenActors.Reset();
+	TArray<AActor*> Mine;
+	Viewer->GetAttachedActors(Mine, true, true);
+	for (AActor* A : Mine) GhostCapture->HiddenActors.Add(A);
+	GhostCapture->HiddenActors.Add(const_cast<APawn*>(Viewer));
+	GhostCapture->SetWorldLocationAndRotation(Cam->GetCameraLocation(), Cam->GetCameraRotation());
+	GhostCapture->FOVAngle = Cam->GetFOVAngle();
+	GhostCapture->CaptureSceneDeferred();
 }

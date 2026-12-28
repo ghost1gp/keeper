@@ -37,6 +37,10 @@ struct FMW19AcousticEnv
 class USoundBase;
 class USoundAttenuation;
 class UAudioComponent;
+class USceneComponent;
+class USubmixEffectFilterPreset;
+enum class EMW19EquipmentKind : uint8;
+enum class EMW19Surface : uint8;
 
 UENUM(BlueprintType)
 enum class EMW19AudioSurface : uint8
@@ -243,6 +247,21 @@ public:
 	/** Golpe contra un cuerpo (melee_character_*) o contra el mundo (melee_world_*, según la superficie). */
 	void PlayMeleeImpact(const struct FMW19MeleeStats& S, const FVector& Where, EMW19AudioSurface Surface, bool bFlesh, bool bFatal, bool bFirstPerson);
 
+	// ---------------- EQUIPO ARROJADIZO (MW19AudioEquipment.cpp) ----------------
+	/** El componente del jugador de esta máquina: es el que oye lo que hacen los objetos del mundo. */
+	static UMW19AudioComponent* Local(const UWorld* World);
+	/** Pique contra una superficie, o quedar quieta / clavada (bRest). */
+	void PlayGrenadeTouch(EMW19EquipmentKind Kind, const FVector& Where, EMW19AudioSurface Surface, float Speed, bool bRest);
+	/** Pitido del semtex o zumbido del cuchillo, pegado al objeto. Null en los que vuelan callados. */
+	UAudioComponent* StartGrenadeLoop(EMW19EquipmentKind Kind, USceneComponent* On);
+	void PlayEquipmentPickup(EMW19EquipmentKind Kind);
+	/** Explosión por capas: cuerpo, chasquido, graves, escombros, sala o cielo abierto y las colas lejanas. Late: segundos que ya pasaron. */
+	void PlayExplosion(EMW19EquipmentKind Kind, const FVector& Where, EMW19Surface Surface, float Late = 0.f);
+	/** Un sonido de las manos de otro jugador (la anilla, el brazo), en su lugar. */
+	void PlayEquipmentCue(USoundBase* Sound, const FVector& Where, float Volume);
+	/** Oído aturdido: Amount apaga el mundo (0..1) y Tone es el pitido de la cegadora. Se llama en cada cuadro; 0, 0 lo saca. */
+	void SetDeafness(float Amount, float Tone);
+
 	// ---------------- ACÚSTICA ----------------
 	/**
 	 * Lee el entorno desde Origin: un rayo hacia arriba (techo) y 8 horizontales. Resultado cacheado EnvCacheSec.
@@ -291,6 +310,20 @@ private:
 
 	UPROPERTY(Transient)
 	TObjectPtr<USoundAttenuation> FootstepProneAttenuation;
+
+	// Explosiones y oído aturdido.
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> BlastNearAttenuation;
+	UPROPERTY(Transient)
+	TObjectPtr<USoundAttenuation> BlastFarAttenuation;
+	UPROPERTY(Transient)
+	TObjectPtr<USubmixEffectFilterPreset> DeafFilter;
+	UPROPERTY(Transient)
+	TObjectPtr<UAudioComponent> DeafTone;
+	bool bDeafFilterOn = false;
+	float LastDeafness = 0.f, LastDeafTone = 0.f;
+	USoundBase* EquipmentSound(const TCHAR* Group, int32 Max);
+	void SpawnWorldSound(USoundBase* Sound, const FVector& Where, float Volume, float Pitch, float Delay, USoundAttenuation* Attenuation, float LpfHz);
 
 	// Loop activo durante el slide.
 	UPROPERTY(Transient)

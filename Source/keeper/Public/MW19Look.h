@@ -4,9 +4,13 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "MW19Look.generated.h"
 
+class APawn;
 class APostProcessVolume;
 class UDirectionalLightComponent;
+class UMaterialInstanceDynamic;
+class USceneCaptureComponent2D;
 class USkyLightComponent;
+class UTextureRenderTarget2D;
 
 /**
  * Look cinematográfico de MW19 / MWII sobre cualquier mapa, sin tocar el .umap: volumen de postproceso propio y ajuste de sol y cielo en juego.
@@ -28,10 +32,24 @@ public:
 	/** 0 = sano, 1 = casi muerto: apaga el color de la imagen. */
 	void SetPain(float InPain) { Pain = InPain; }
 
+	/** Lo que hace en la vista una granada, de 0 a 1 cada cosa: pantalla blanca, imagen del fogonazo pegada, borroso, doble y sin color.
+	 *  Va aparte de la gradación: funciona también en los mapas que la apagan. */
+	void SetBlast(float White, float Ghost, float Blur, float Double, float Desat);
+	/** Saca la foto que queda pegada en la vista: lo que se veía cuando explotó la cegadora. */
+	void CaptureGhost(const APawn* Viewer);
+	/** Carga y compila el material sin que se vea (al aparecer), así la primera cegadora no traba el cuadro. */
+	void WarmBlast() { if (EnsureBlast()) BlastWarm = 6; }
+
 private:
 	void Apply(int32 Look);
+	bool EnsureBlast();
 
 	UPROPERTY() TObjectPtr<APostProcessVolume> Volume;
+	UPROPERTY() TObjectPtr<APostProcessVolume> BlastVolume;
+	UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> BlastMID;
+	UPROPERTY() TObjectPtr<USceneCaptureComponent2D> GhostCapture;
+	UPROPERTY() TObjectPtr<UTextureRenderTarget2D> GhostTex;
+	int32 BlastWarm = 0;
 	struct FSun { TWeakObjectPtr<UDirectionalLightComponent> Light; float Intensity, Indirect, Temperature; bool bUseTemperature; };
 	struct FSky { TWeakObjectPtr<USkyLightComponent> Light; float Intensity; };
 	TArray<FSun> Suns;

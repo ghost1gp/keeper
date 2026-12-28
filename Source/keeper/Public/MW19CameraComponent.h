@@ -203,10 +203,19 @@ public:
 	FTransform MantleCamLocal = FTransform::Identity;
 	// Lo mismo para las acciones de los brazos que traen cámara propia (golpes cuerpo a cuerpo, ver UpdateActionCamera).
 	FTransform ActionCamLocal = FTransform::Identity;
+	/** Temblor de una explosión, con los números de earthquake() de IW (0,45 y 0,7 s al lado de una granada). */
+	void AddQuake(float Scale, float Duration);
+	void ClearQuakes() { Quakes.Reset(); }
+	/** Balanceo de aturdido (0..1), lo pone el Character cada cuadro. */
+	float StunSway = 0.f;
 	virtual void GetCameraView(float DeltaTime, FMinimalViewInfo& DesiredView) override;
 	// Sensación de disparo del arma equipada (la pone el Character cada cuadro).
 	FWeaponFeelStats Feel;
 private:
+	struct FQuake { float Scale, Duration, Time; FVector Seed; };
+	TArray<FQuake, TInlineAllocator<4>> Quakes;
+	float StunSwayTime = 0.f;
+	FRotator StepQuakes(float DeltaTime);
 
 	float GetCurrentSpeed2D() const;
 };

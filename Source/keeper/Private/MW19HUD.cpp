@@ -107,6 +107,7 @@ void AMW19HUD::DrawHUD()
 		return;
 	}
 	DrawPain();		// debajo de todo el HUD
+	if (Character && Character->IsHudBlinded()) return;		// cegado no hay HUD (flash.gsc lo esconde hasta medio segundo antes de volver a ver)
 	const UMW19WeaponComponent* Weapon = Character ? Character->WeaponComponent.Get() : nullptr;
 	const UMW19CameraComponent* Camera = Character ? Character->FirstPersonCamera.Get() : nullptr;
 	const float ADSAlpha = Camera ? Camera->GetADSAlpha() : 0.f;
@@ -124,7 +125,9 @@ void AMW19HUD::DrawHUD()
 	// También durante el inspect (video kastov-hip-spread-in-movmnt.mp4: se esconde todo el inspect y toda la recarga).
 	const UMW19WeaponAnimInstance* ArmsAnim = Character ? Character->GetArmsAnimInstance() : nullptr;
 	// Con el cuchillo o los puños (y durante un culatazo) queda solo el punto.
-	const bool bReloading = (Weapon && Weapon->IsReloading()) || (Character && (Character->IsHoldingMelee() || Character->IsMeleeing())) || (ArmsAnim && ArmsAnim->CurrentAction == EMW19WeaponAction::Inspect);
+	// Con una granada en las manos no hay retícula ni punto; vuelve con el arma (video 2026-12-26 22-41-39, 145,4-146,4 s).
+	const bool bEquip = Character && Character->IsUsingEquipment() && !Character->IsGunComingBack();
+	const bool bReloading = (Weapon && Weapon->IsReloading()) || bEquip || (Character && (Character->IsHoldingMelee() || Character->IsMeleeing())) || (ArmsAnim && ArmsAnim->CurrentAction == EMW19WeaponAction::Inspect);
 	// Corriendo y en el slide MW19 esconde las rayas y deja solo el punto (Call of Duty 2026-11-27 00-10-11, 4,5-5,3 s).
 	const UMW19MovementComponent* Move = Character ? Character->GetMW19Movement() : nullptr;
 	const bool bSprintOrSlide = Move && (Move->GetMovementState() == EMW19MovementState::Sprinting || Move->GetMovementState() == EMW19MovementState::Sliding);
@@ -135,7 +138,7 @@ void AMW19HUD::DrawHUD()
 	}
 
 	// Punto central: solo en cadera (Ghost 2026-11-29: en ADS no); se desvanece al apuntar, como la cruz.
-	const float DotAlpha = FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
+	const float DotAlpha = bEquip ? 0.f : FMath::Clamp(1.f - ADSAlpha * 2.f, 0.f, 1.f);
 	if (bShowCenterDot && DotAlpha > 0.f)
 	{
 		const float S = FMath::Max(CenterDotSize * UIScale, 1.f);
@@ -148,6 +151,9 @@ void AMW19HUD::DrawHUD()
 	{
 		DrawAmmo(UIScale);
 	}
+	DrawEquipment(UIScale);
+	DrawCook(CenterX, CenterY, UIScale);
+	DrawGrenadeWarning(CenterX, CenterY, UIScale);
 	DrawCompass(CenterX, UIScale);
 	DrawDamageArcs(CenterX, CenterY, UIScale);
 	if (!Minimap.IsValid()) Minimap = MakeShared<FMW19Minimap>();

@@ -39,7 +39,7 @@ namespace
 		static const TCHAR* Names[] = { TEXT("move"), TEXT("look"), TEXT("sprint"), TEXT("slide"), TEXT("prone"), TEXT("jump"), TEXT("aim_start"),
 			TEXT("aim_stop"), TEXT("fire_start"), TEXT("fire"), TEXT("fire_release"), TEXT("reload"), TEXT("inspect"), TEXT("firemode"),
 			TEXT("interact_start"), TEXT("interact_release"), TEXT("switch"), TEXT("slot1"), TEXT("slot2"),
-			TEXT("melee"), TEXT("slot3"), TEXT("slot4") };
+			TEXT("melee"), TEXT("slot3"), TEXT("slot4"), TEXT("lethal_press"), TEXT("lethal_release"), TEXT("tactical_press"), TEXT("tactical_release") };
 		return T < UE_ARRAY_COUNT(Names) ? Names[T] : TEXT("?");
 	}
 
@@ -293,6 +293,10 @@ void AMW19Character::DispatchRecordedEvent(const FMW19RecEvent& E)
 	case EMW19RecInput::Slot3: Input_WeaponSlot3(); break;
 	case EMW19RecInput::Slot4: Input_WeaponSlot4(); break;
 	case EMW19RecInput::Melee: Input_Melee(); break;
+	case EMW19RecInput::LethalPressed: Input_LethalPressed(); break;
+	case EMW19RecInput::LethalReleased: Input_LethalReleased(); break;
+	case EMW19RecInput::TacticalPressed: Input_TacticalPressed(); break;
+	case EMW19RecInput::TacticalReleased: Input_TacticalReleased(); break;
 	}
 	bInputReplayDispatching = false;
 }

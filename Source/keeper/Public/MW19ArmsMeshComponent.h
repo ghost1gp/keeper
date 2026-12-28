@@ -24,7 +24,9 @@ private:
 	void PlantLeftHandOnLedge();
 	// Mantle alto: gira el brazo derecho (con el arma colgada de j_gun) alrededor del hombro para sacarla de cuadro.
 	void StowRightArm(float Weight);
-	int32 RShoulderIdx = INDEX_NONE;
+	// Gesto de la izquierda (granada de una mano): el arma se corre como en el clip _r, con todo su brazo.
+	void MoveGunArm(const FTransform& Delta);
+	int32 RShoulderIdx = INDEX_NONE, TagWeaponIdx = INDEX_NONE, TagTorsoIdx = INDEX_NONE;
 	TArray<int32> RightArmBones; // j_shoulder_ri y todo lo que cuelga de él (incluye j_gun y el arma)
 	// IK de dos huesos del brazo izquierdo: la muñeca va a T (espacio del componente) y la mano termina con la rotación que
 	// devuelve WristRot (recibe la rotación de la muñeca después de mover brazo y antebrazo).
