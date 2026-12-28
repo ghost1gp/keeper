@@ -290,6 +290,7 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 	if (FPBodyMesh) FPBodyMesh->SetVisibility(false);
 	GetMesh()->SetOwnerNoSee(false);
 	if (HeadMesh) HeadMesh->SetOwnerNoSee(false);
+	UpdateOwnShadow();		// el cuerpo se ve: recupera sus materiales
 	// El arma de la mano ya cayó al piso (DropWeaponOnDeath en el servidor, replicada como pickup): la de tercera persona se va.
 	if (ThirdPersonWeapon)
 	{

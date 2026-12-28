@@ -584,7 +584,6 @@ void AMW19Character::ShowBodyEquipment(UMW19EquipmentDataAsset* Item, bool bHide
 	if (ThirdPersonWeapon && ThirdPersonWeapon->IsHidden() != bHideGun)
 	{
 		ThirdPersonWeapon->SetActorHiddenInGame(bHideGun);
-		ThirdPersonWeapon->SetHiddenShadow(!bHideGun && (Body->bCastHiddenShadow || !IsLocalHuman()));
 	}
 }
 

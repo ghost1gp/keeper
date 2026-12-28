@@ -129,9 +129,6 @@ public:
 	UFUNCTION(BlueprintPure, Category = "Weapon")
 	TArray<USkeletalMeshComponent*> GetAllMeshComponents() const;
 
-	// Arma TP del dueño: todas sus mallas (piezas y cartuchos) proyectan sombra aunque estén ocultas para él.
-	void SetHiddenShadow(bool bCastHidden);
-
 	// Balas visibles en el cargador: un cartucho (MagRoundMesh del arma) en cada hueso j_ammo_NN del cargador.
 	// Los de j_mag1 (cargador puesto; 01 = el de arriba) se ven mientras haya esa cantidad de balas, así el cargador
 	// se vacía junto con el contador del HUD. Los de j_mag2 son el cargador nuevo de la recarga: llenos, y sólo cuando

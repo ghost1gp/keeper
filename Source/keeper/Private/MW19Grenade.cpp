@@ -168,6 +168,7 @@ void AMW19Grenade::EnsureInit()
 		if (Item->Kind == EMW19EquipmentKind::Semtex && CVarBlinkLight.GetValueOnGameThread() > 0.f)
 		{
 			Blink = NewObject<UPointLightComponent>(this);
+			Blink->SetLightingChannels(true, true, false);
 			Blink->SetupAttachment(Root);
 			Blink->SetMobility(EComponentMobility::Movable);
 			Blink->SetIntensityUnits(ELightUnits::Candelas);

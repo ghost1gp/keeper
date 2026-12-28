@@ -1,5 +1,6 @@
 // MW19Character.cpp
 #include "MW19Character.h"
+#include "Components/LocalLightComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UnrealClient.h"
 #include "Misc/ScopeExit.h"
@@ -475,8 +476,6 @@ void AMW19Character::PreloadGameplayAssets()
 
 static TAutoConsoleVariable<int32> CVarTPBodyAnim(TEXT("cg_tpBodyAnim"), 1,
 	TEXT("1 = el cuerpo de tercera persona usa UMW19BodyAnimInstance (clips iw9_mp_ de /Game/_main/placeholder/anim/tp); 0 = el AnimClass del BP."), ECVF_Default);
-static TAutoConsoleVariable<int32> CVarOwnerBodyShadow(TEXT("cg_ownerBodyShadow"), 1,
-	TEXT("1 = el cuerpo y la cabeza propios (ocultos para el dueño) proyectan sombra; 0 = la cabeza hace lo que diga el BP para el cuerpo (CastHiddenShadow)."), ECVF_Default);
 
 TArray<TWeakObjectPtr<AMW19Character>> FMW19Characters::All;
 
@@ -520,10 +519,8 @@ void AMW19Character::BeginPlay()
 		}
 		HeadMesh->SetLeaderPoseComponent(GetMesh());
 		CheckHeadAnchor(TEXT("BeginPlay"), true);
-		const bool bShadow = CVarOwnerBodyShadow.GetValueOnGameThread() != 0;
-		// Sin la sombra del cuerpo, la de la cabeza sola flotaría: las dos van juntas.
-		GetMesh()->bCastHiddenShadow = bShadow || GetMesh()->bCastHiddenShadow;
-		HeadMesh->bCastHiddenShadow = GetMesh()->bCastHiddenShadow;
+		// La sombra propia del dueño (cg_ownShadow): cuerpo y cabeza van juntos.
+		GetMesh()->bCastHiddenShadow = HeadMesh->bCastHiddenShadow = true;
 		GetMesh()->MarkRenderStateDirty();
 		HeadMesh->MarkRenderStateDirty();
 		if (USkeletalMesh* HM = HeadMesh->GetSkeletalMeshAsset())
@@ -3390,8 +3387,6 @@ void AMW19Character::ApplyViewmodelDepthScale()
 		// Crea MIDs donde haga falta y setea el parámetro SOLO en el viewmodel; el resto del
 		// mundo que comparta el material maestro queda con el default 1.0 (sin efecto).
 		Comp->SetScalarParameterValueOnMaterials(ViewmodelDepthScaleParamName, ViewmodelDepthScale);
-		// La sombra de un mesh comprimido caería en el lugar equivocado.
-		Comp->SetCastShadow(false);
 	}
 }
 
@@ -4427,10 +4422,6 @@ void AMW19Character::UpdateThirdPersonWeapon()
 		ThirdPersonWeapon->InitializeWorldModel(Weapon);
 		ThirdPersonWeapon->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, Socket);
 		ThirdPersonWeapon->SetOwnerVisibility(false, true);
-		// Sombra del arma TP (2026-12-08): oculta para el dueño, pero con sombra (bCastHiddenShadow) como el cuerpo, así la
-		// sombra del jugador en el piso tiene el arma en las manos. Va con la del cuerpo (cg_ownerBodyShadow).
-		const bool bShadow = !Body || Body->bCastHiddenShadow || !IsLocalHuman();
-		ThirdPersonWeapon->SetHiddenShadow(bShadow);
 	}
 }
 
@@ -6482,8 +6473,6 @@ static TAutoConsoleVariable<float> CVarSlideFPBodyYaw(TEXT("cg_slideFPBodyYaw"),
 
 static TAutoConsoleVariable<int32> CVarFPBodySelfShadow(TEXT("cg_fpBodySelfShadow"), 1,
 	TEXT("1 = el cuerpo FP no recibe la sombra del propio cuerpo TP oculto (torso, brazos, arma): va en el canal de luz 1, iluminado por una copia del sol sin sombras, y la sombra del mundo sobre las piernas sale de rayos hacia el sol. La sombra del jugador en el piso no cambia. 0 = antes."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarHeadShadowSlide(TEXT("cg_headShadowSlide"), 8.f,
-	TEXT("cm de margen con que la cabeza del dueño (oculta, con sombra) se corre sobre la línea del sol hasta quedar del otro lado de la cámara: su sombra en el piso no cambia y deja de caer sobre el viewmodel. 0 = apagado."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarSlideArchRelease(TEXT("cg_slideArchRelease"), 0.25f, TEXT("Segundos en que se suelta el arco del slide una vez que la cápsula terminó de estirarse (cg_slideArchSync 1)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarSlideArchSync(TEXT("cg_slideArchSync"), 1,
 	TEXT("1 = al cortar el slide (slide cancel) el arco extra del cuerpo FP sigue la compresión real de la cápsula y el corrimiento hacia adelante no la supera (el pecho no cruza la cámara). 0 = los dos bajan por tiempo (0,3 s)."), ECVF_Default);
@@ -6554,7 +6543,7 @@ static TAutoConsoleVariable<int32> CVarMantleFPBody(TEXT("cg_mantleFPBody"), 0,
 // ilumina una copia del sol en el canal 1 sin sombras: el torso, los brazos y el arma TP ocultos (que siguen proyectando la sombra
 // del jugador en el piso con el sol de verdad) ya no le caen encima. Lo que sí debe darle sombra (paredes, techos, otros jugadores)
 // sale de 4 rayos hacia el sol desde la cadera, las rodillas y los pies, ignorando al propio personaje: la copia se apaga en
-// proporción. Las luces locales del canal 0 (puntuales, focos) dejan de iluminar las piernas FP.
+// proporción. Las luces locales (focos, lámparas, fogonazos) van en los dos canales: alumbran el mundo y las piernas (2026-12-28).
 void AMW19Character::UpdateFPBodySun(bool bVisible)
 {
 	const bool bWant = bVisible && CVarFPBodySelfShadow.GetValueOnGameThread() != 0 && IsLocalHuman() && FPBodyMesh;
@@ -6568,11 +6557,7 @@ void AMW19Character::UpdateFPBodySun(bool bVisible)
 		if (FPBodySun && FPBodySun->IsVisible()) FPBodySun->SetVisibility(false);
 		return;
 	}
-	if (!CachedSun.IsValid())
-	{
-		for (TActorIterator<ADirectionalLight> It(GetWorld()); It; ++It) { if (It->GetComponent() && It->GetComponent()->CastShadows) { CachedSun = It->GetComponent(); break; } }
-	}
-	const UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(CachedSun.Get());
+	const UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(GetSunLight());
 	if (!Sun)
 	{
 		// Sin sol: FPBody vuelve al canal 0 (si no, quedaría sin luz directa).
@@ -6582,6 +6567,14 @@ void AMW19Character::UpdateFPBodySun(bool bVisible)
 	}
 	if (!FPBodySun)
 	{
+		int32 Lamps = 0;
+		for (TObjectIterator<ULocalLightComponent> It; It; ++It)
+		{
+			if (It->GetWorld() != GetWorld() || !It->LightingChannels.bChannel0 || It->LightingChannels.bChannel1) continue;
+			It->SetLightingChannels(true, true, It->LightingChannels.bChannel2);
+			++Lamps;
+		}
+		if (Lamps) UE_LOG(LogKeeper, Display, TEXT("[FPBODY] %d luces del mapa alumbran también las piernas en primera persona"), Lamps);
 		FPBodySun = NewObject<UDirectionalLightComponent>(this, TEXT("FPBodySun"));
 		FPBodySun->SetMobility(EComponentMobility::Movable);
 		FPBodySun->SetUsingAbsoluteLocation(true);
@@ -6723,36 +6716,8 @@ void AMW19Character::UpdateFPBody()
 		if (!FPBodyMesh->GetRelativeRotation().Equals(Rot, 0.01f)) FPBodyMesh->SetRelativeRotation(Rot);
 	}
 	UpdateFPBodySun(bFPBodyLinked && FPBodyMesh->IsVisible());
+	UpdateOwnShadow();
 	if (bGDebugCamFollow && IsLocalHuman()) PlaceDebugCam(this);
-	// Sombra de la cabeza sobre el VM (2026-12-07). Con FirstPersonScale 0,1 el renderer dibuja el VM comprimido a pocos cm de la
-	// cámara, y la sombra se lee ahí: adentro de la cabeza TP (oculta al dueño pero con sombra). Medido con cg_debugFPCam: los
-	// cinco puntos del VM los tapaba j_forehead a 1-6 cm; adelantar la cámara no lo resuelve. La cabeza del dueño se corre a lo
-	// largo de la dirección del sol hasta quedar del otro lado de la cámara: con una luz direccional, mover un objeto sobre la
-	// línea de la luz no cambia su sombra en el piso, pero la cámara (y el VM) ya no quedan detrás de ella. Solo el dueño en
-	// primera persona; los demás ven la cabeza en su lugar. cg_headShadowSlide 0 = apagado.
-	if (HeadMesh)
-	{
-		FVector Want = FVector::ZeroVector;
-		const float Margin = CVarHeadShadowSlide.GetValueOnGameThread();
-		if (Margin > 0.f && IsLocalHuman() && !bDead && FirstPersonCamera && GetMesh()->GetBoneIndex(TEXT("j_head")) != INDEX_NONE)
-		{
-			if (!CachedSun.IsValid())
-			{
-				for (TActorIterator<ADirectionalLight> It(GetWorld()); It; ++It) { if (It->GetComponent() && It->GetComponent()->CastShadows) { CachedSun = It->GetComponent(); break; } }
-			}
-			if (const UDirectionalLightComponent* Sun = Cast<UDirectionalLightComponent>(CachedSun.Get()))
-			{
-				const FVector ToSun = -Sun->GetForwardVector();
-				// Centro del cráneo: unos 9 cm sobre j_head; radio 13 cm (casco incluido).
-				const FVector Head = GetMesh()->GetBoneLocation(TEXT("j_head")) + GetActorUpVector() * 9.f;
-				const float T = FVector::DotProduct(Head - FirstPersonCamera->GetComponentLocation(), ToSun);
-				const float D = FMath::Max(0.f, T + 13.f + Margin);
-				Want = GetMesh()->GetComponentTransform().InverseTransformVectorNoScale(-ToSun * D);
-			}
-		}
-		HeadShadowOffset = FMath::VInterpTo(HeadShadowOffset, Want, GetWorld()->GetDeltaSeconds(), 20.f);
-		if (!HeadMesh->GetRelativeLocation().Equals(HeadShadowOffset, 0.05f)) HeadMesh->SetRelativeLocation(HeadShadowOffset);
-	}
 	if (IsLocalHuman()) TickDebugFPCam(this);
 	if (FirstPersonArmsMesh && IsLocalHuman() && !bDead && FirstPersonArmsMesh->IsVisible() != (CVarDrawGun.GetValueOnGameThread() != 0))
 	{

@@ -316,6 +316,7 @@ int32 AMW19BurstFX::Sheet(const TCHAR* Name, int32 Cols, int32 Rows, bool bLoop)
 void AMW19BurstFX::SetLight(const FLinearColor& Color, float Peak, float Radius, float Seconds)
 {
 	Light = NewObject<UPointLightComponent>(this);
+	Light->SetLightingChannels(true, true, false); // el 1 es el de las piernas en primera persona (UpdateFPBodySun)
 	Light->SetupAttachment(RootComponent);
 	Light->SetMobility(EComponentMobility::Movable);
 	Light->SetIntensityUnits(ELightUnits::Candelas);

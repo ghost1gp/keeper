@@ -1000,24 +1000,6 @@ void AMW19WeaponActor::SetOwnerVisibility(bool bOnlyOwnerSee, bool bOwnerNoSee)
 	}
 }
 
-void AMW19WeaponActor::SetHiddenShadow(bool bCastHidden)
-{
-	for (USkeletalMeshComponent* Comp : GetAllMeshComponents())
-	{
-		if (!Comp) continue;
-		Comp->SetCastShadow(true);
-		Comp->bCastHiddenShadow = bCastHidden;
-		Comp->MarkRenderStateDirty();
-	}
-	for (UStaticMeshComponent* C : RoundComps)
-	{
-		if (!C) continue;
-		C->SetCastShadow(true);
-		C->bCastHiddenShadow = bCastHidden;
-		C->MarkRenderStateDirty();
-	}
-}
-
 static TAutoConsoleVariable<int32> CVarForceOptic(TEXT("cg_forceOptic"), 0,
 	TEXT("Prueba de miras abatibles: 1 = actuar como si hubiera una óptica (pliega las miras de hierro). Se aplica al equipar."), ECVF_Default);
 
@@ -1107,7 +1089,6 @@ void AMW19WeaponActor::SetVisibleRounds(int32 Rounds)
 			C->FirstPersonPrimitiveType = Mag->FirstPersonPrimitiveType;
 			C->SetOnlyOwnerSee(Mag->bOnlyOwnerSee);
 			C->SetOwnerNoSee(Mag->bOwnerNoSee);
-			C->bCastHiddenShadow = Mag->bCastHiddenShadow;
 			C->SetupAttachment(Mag, Bone);
 			C->RegisterComponent();
 			RoundComps.Add(C);

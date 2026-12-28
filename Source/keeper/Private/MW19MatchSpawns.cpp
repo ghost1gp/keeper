@@ -20,10 +20,10 @@
 
 namespace
 {
-	constexpr float U = 2.54f;
+	constexpr float InchCm = 2.54f;
 	/** Un enemigo más cerca que esto descarta el lugar; una granada viva o alguien que recién apareció, también. */
-	constexpr float TooCloseCm = 500.f * U, GrenadeCm = 350.f * U, FreshSpawnTime = 0.5f;
-	constexpr float AllyFar = 1800.f * U, EnemyFar = 2700.f * U, ClosestFar = 1800.f * U, DeathFar = 900.f * U, TeamSpawnFar = 3000.f * U;
+	constexpr float TooCloseCm = 500.f * InchCm, GrenadeCm = 350.f * InchCm, FreshSpawnTime = 0.5f;
+	constexpr float AllyFar = 1800.f * InchCm, EnemyFar = 2700.f * InchCm, ClosestFar = 1800.f * InchCm, DeathFar = 900.f * InchCm, TeamSpawnFar = 3000.f * InchCm;
 	/** Hasta dónde importa que un enemigo vea el lugar. */
 	constexpr float SightCm = 9000.f;
 	constexpr float EyeCm = 150.f;

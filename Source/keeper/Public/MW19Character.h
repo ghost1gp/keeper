@@ -1120,9 +1120,12 @@ private:
 	// Arco extra de la columna del cuerpo FP por el slide (cg_slideFPArch, 0-1). Al cortar el slide sigue la cápsula (cg_slideArchSync).
 	float FPBodyArchAlpha = 0.f;
 	bool bSlideArchHold = false; // slide recién terminado: arco entero hasta que la cápsula se estire
-	// Corrimiento de la cabeza del dueño sobre la línea del sol (cg_headShadowSlide), en espacio de la malla.
-	FVector HeadShadowOffset = FVector::ZeroVector;
 	TWeakObjectPtr<class ULightComponent> CachedSun;
+	class ULightComponent* GetSunLight();
+	// Mallas propias que en primera persona son solo sombra (MW19OwnShadow.cpp).
+	TSharedPtr<struct FMW19OwnShadow> OwnShadow;
+	void UpdateOwnShadow();
+	void UpdateViewmodelShadow();
 	// Sol espejo del cuerpo FP (cg_fpBodySelfShadow): FPBody va en el canal de luz 1 y solo lo ilumina esta copia del sol, sin
 	// sombras; así la sombra del cuerpo TP oculto (torso, brazos, arma) no le cae encima. La sombra del mundo se aproxima con
 	// rayos hacia el sol desde la cadera, rodillas y pies (FPBodySunLit).

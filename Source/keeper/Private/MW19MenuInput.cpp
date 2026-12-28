@@ -199,6 +199,23 @@ namespace MW19Text
 	}
 }
 
+// En las pruebas automáticas las teclas las pone la prueba: un clic de verdad al aparecer la ventana le sacaba una bala al cargador (2026-12-28).
+static bool IsScriptedRun()
+{
+	static const bool bScripted = FString(FCommandLine::Get()).Contains(TEXT("cg_autoTest"));
+	return bScripted;
+}
+
+bool UMW19ViewportClient::InputKey(const FInputKeyEventArgs& Args)
+{
+	return IsScriptedRun() || Super::InputKey(Args);
+}
+
+bool UMW19ViewportClient::InputAxis(FViewport* InViewport, const FInputDeviceId Device, const FKey Key, const float Delta, const float DeltaTime, const int32 NumSamples, const bool bGamepad)
+{
+	return IsScriptedRun() || Super::InputAxis(InViewport, Device, Key, Delta, DeltaTime, NumSamples, bGamepad);
+}
+
 bool UMW19ViewportClient::InputChar(FViewport* InViewport, int32 ControllerId, TCHAR Character)
 {
 	if (MW19Text::IsOpen() && !(ViewportConsole && ViewportConsole->ConsoleActive())) return MW19Text::Type(Character);

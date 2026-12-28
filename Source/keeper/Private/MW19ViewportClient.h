@@ -14,4 +14,6 @@ class UMW19ViewportClient : public UGameViewportClient
 
 public:
 	virtual bool InputChar(FViewport* InViewport, int32 ControllerId, TCHAR Character) override;
+	virtual bool InputKey(const FInputKeyEventArgs& Args) override;
+	virtual bool InputAxis(FViewport* InViewport, FInputDeviceId Device, FKey Key, float Delta, float DeltaTime, int32 NumSamples, bool bGamepad) override;
 };
