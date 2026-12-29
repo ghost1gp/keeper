@@ -139,7 +139,7 @@ ULightComponent* AMW19Character::GetSunLight()
 {
 	if (!CachedSun.IsValid())
 	{
-		for (TActorIterator<ADirectionalLight> It(GetWorld()); It; ++It) { if (It->GetComponent() && It->GetComponent()->CastShadows) { CachedSun = It->GetComponent(); break; } }
+		for (TActorIterator<ADirectionalLight> It(GetWorld()); It; ++It) { if (It->GetLightComponent() && It->GetLightComponent()->CastShadows) { CachedSun = It->GetLightComponent(); break; } }
 	}
 	return CachedSun.Get();
 }
@@ -152,7 +152,7 @@ static FAutoConsoleCommandWithWorldAndArgs GSunCommand(TEXT("cg_sun"), TEXT("Pru
 		if (!PC || Args.Num() == 0) return;
 		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
 		{
-			UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(It->GetComponent());
+			UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(It->GetLightComponent());
 			if (!L || !L->CastShadows) continue;
 			const FRotator ToSun(FCString::Atof(*Args[0]), PC->GetControlRotation().Yaw + (Args.Num() > 1 ? FCString::Atof(*Args[1]) : 0.f), 0.f);
 			L->SetMobility(EComponentMobility::Movable);

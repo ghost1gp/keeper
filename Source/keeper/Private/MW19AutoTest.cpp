@@ -292,7 +292,7 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 						{
 							const UPrimitiveComponent* BC = Block.GetComponent();
 							UE_LOG(LogKeeper, Display, TEXT("[SUNBLOCK] piso (%.0f, %.0f) tapado por %s a %.0f cm en (%.0f, %.0f, %.0f) sombra=%d visible=%d"), S.X, S.Y,
-								Block.GetActor() ? *Block.GetActor()->GetActorLabel() : TEXT("?"), Block.Distance, Block.ImpactPoint.X, Block.ImpactPoint.Y, Block.ImpactPoint.Z,
+								Block.GetActor() ? *Block.GetActor()->GetActorNameOrLabel() : TEXT("?"), Block.Distance, Block.ImpactPoint.X, Block.ImpactPoint.Y, Block.ImpactPoint.Z,
 								BC ? (int32)BC->CastShadow : -1, BC ? (int32)BC->IsVisible() : -1);
 							continue;
 						}
@@ -300,7 +300,7 @@ void AMW19Character::TickAutoTest(float DeltaTime)
 						const float K = FMath::Abs(ToSun.X) > 1e-3f ? (XP - S.X) / ToSun.X : 0.f;
 						const FVector C = S + ToSun * K;
 						UE_LOG(LogKeeper, Display, TEXT("[SUNLEAK] piso (%.0f, %.0f, %.0f) %s -> cruza x=%.0f en y=%.0f z=%.0f"), S.X, S.Y, S.Z,
-							Floor.GetActor() ? *Floor.GetActor()->GetActorLabel() : TEXT("?"), XP, C.Y, C.Z);
+							Floor.GetActor() ? *Floor.GetActor()->GetActorNameOrLabel() : TEXT("?"), XP, C.Y, C.Z);
 					}
 				}
 				UE_LOG(LogKeeper, Display, TEXT("[SUNLEAK] sol hacia (%.2f, %.2f, %.2f): %d de %d puntos de piso con sol"), ToSun.X, ToSun.Y, ToSun.Z, NLit, NFloor);
@@ -718,7 +718,9 @@ void AMW19Character::EndAutoTestStep(const FMW19AutoTestStep& Step)
 	AutoTestKeys(Step, false);
 	for (const FString& A : Step.Actions)
 	{
-		if (A.StartsWith(TEXT("fire@")) && bFireHeld) Input_FireReleased();
+		// Un paso que dispara suelta el gatillo al terminar, salvo que el siguiente siga disparando: con el gatillo apretado no se puede correr.
+		const bool bNextFires = A == TEXT("fire") && AutoTestQueue.Num() > 0 && AutoTestQueue[0].Actions.Contains(TEXT("fire"));
+		if ((A == TEXT("fire") || A.StartsWith(TEXT("fire@"))) && bFireHeld && !bNextFires) Input_FireReleased();
 		if (A.StartsWith(TEXT("name="))) PrintStepMetrics(A.RightChop(5));
 	}
 	// Si el próximo paso también apunta, se mantiene el botón (no se suelta entre pasos).

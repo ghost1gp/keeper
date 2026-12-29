@@ -25,6 +25,15 @@ static TAutoConsoleVariable<float> CVarWeaponAnimTimeOffset(TEXT("cg_weaponAnimT
 #include "Animation/AnimSingleNodeInstance.h"
 #include "Animation/AnimData/IAnimationDataModel.h"
 
+/** ¿El clip mueve algún hueso? En el juego empaquetado los datos crudos no están: se mira la tabla de pistas comprimidas. */
+static bool HasTracks(const UAnimSequence* Seq)
+{
+#if WITH_EDITOR
+	if (const IAnimationDataModel* Model = Seq->GetDataModel()) return Model->GetNumBoneTracks() > 0;
+#endif
+	return Seq->GetCompressedTrackToSkeletonMapTable().Num() > 0;
+}
+
 AMW19WeaponActor::AMW19WeaponActor()
 {
 	PrimaryActorTick.bCanEverTick = false;
@@ -799,7 +808,7 @@ void AMW19WeaponActor::SyncPartAnimations(const UWeaponAnimSet* AnimSet, float T
 				const FString Path = FString::Printf(TEXT("%s/magazine/%s.%s"), *AnimSet->WeaponClipsFolder, *Name, *Name);
 				UAnimSequence* Found = FindClip(Path);
 				// Clips sin pistas (p. ej. el empty_additive de la M4 sobre el cargador) no sirven.
-				if (Found && (Found->GetSkeleton() != Comp->GetSkeletalMeshAsset()->GetSkeleton() || Found->GetDataModel()->GetNumBoneTracks() == 0))
+				if (Found && (Found->GetSkeleton() != Comp->GetSkeletalMeshAsset()->GetSkeleton() || !HasTracks(Found)))
 				{
 					Found = nullptr;
 				}

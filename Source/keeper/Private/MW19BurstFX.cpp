@@ -271,7 +271,7 @@ namespace
 		const UDirectionalLightComponent* Sun = nullptr;
 		for (TActorIterator<ADirectionalLight> It(World); It; ++It)
 		{
-			const UDirectionalLightComponent* L = It->GetComponent();
+			const UDirectionalLightComponent* L = Cast<UDirectionalLightComponent>(It->GetLightComponent());
 			if (L && L->IsVisible() && L->bAffectsWorld && (!Sun || L->Intensity > Sun->Intensity)) Sun = L;
 		}
 		if (!Sun) return 0.f;

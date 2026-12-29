@@ -3295,7 +3295,7 @@ void AMW19Character::ResolveBulletHit(const FHitResult& Hit, const FVector& Dir,
 	if (CVarFireLog.GetValueOnGameThread() != 0)
 	{
 		UE_LOG(LogKeeper, Display, TEXT("[BULLET] impacto en %s a %.1f m (%s)"), *Hit.ImpactPoint.ToCompactString(), DistanceCm / 100.f,
-			Hit.GetActor() ? *Hit.GetActor()->GetActorLabel() : TEXT("?"));
+			Hit.GetActor() ? *Hit.GetActor()->GetActorNameOrLabel() : TEXT("?"));
 	}
 	MW19Ragdoll::HitCorpse(Hit, Dir);
 	if (const AMW19Character* Mate = Cast<AMW19Character>(Hit.GetActor()); Mate && !Mate->IsDead() && !AMW19GameState::AreEnemies(this, Mate)) return; // un compañero: la bala se queda ahí, sin daño ni sangre
@@ -7420,7 +7420,7 @@ static void TickDebugFPCam(AMW19Character* C)
 	FVector ToSun = FVector::ZeroVector;
 	for (TActorIterator<ADirectionalLight> It(World); It; ++It)
 	{
-		if (It->GetComponent()) { ToSun = -It->GetComponent()->GetForwardVector(); break; }
+		if (It->GetLightComponent()) { ToSun = -It->GetLightComponent()->GetForwardVector(); break; }
 	}
 	if (ToSun.IsNearlyZero()) return;
 
