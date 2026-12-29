@@ -513,6 +513,7 @@ void AMW19Character::BeginPlay()
 	// Cabeza: malla por defecto si el BP no puso una, y la pose del cuerpo. Los agentes de IW traen la cabeza con su propio
 	// esqueleto (j_head, cara...) pero los huesos compartidos (j_spine4, j_neck, j_head) se llaman igual que en el cuerpo:
 	// UMW19FaceMeshComponent los copia por nombre y anima los de la cara.
+	ApplyOperator();
 	if (HeadMesh && GetMesh())
 	{
 		if (!HeadMesh->GetSkeletalMeshAsset() && !DefaultHeadMesh.IsNull())
@@ -4203,6 +4204,7 @@ void AMW19Character::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLi
 	DOREPLIFETIME_CONDITION(AMW19Character, TPAnimState, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AMW19Character, MantleRep, COND_SkipOwner);
 	DOREPLIFETIME_CONDITION(AMW19Character, MoveRep, COND_SkipOwner);
+	DOREPLIFETIME(AMW19Character, Operator);
 	DOREPLIFETIME(AMW19Character, Health);
 	DOREPLIFETIME_CONDITION(AMW19Character, OutOfBoundsEnd, COND_OwnerOnly);
 	DOREPLIFETIME(AMW19Character, LethalItem);

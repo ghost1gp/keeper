@@ -1,25 +1,33 @@
 # Nivel frontend: inicio, operadores, armería y campo de tiro (2026-12-28)
 
-Mapa: `/Game/Maps/frontend/L_Frontend`. Un solo nivel con cinco zonas separadas por oscuridad; la cámara salta de una a otra.
-Referencias: las 4 capturas de Ghost (loadout, PRIMARY WEAPON SELECT, variantes, M4A1 GUNSMITH) y el menú real de MW19 (`mp_frontend10`).
+Mapa: `/Game/Maps/frontend/L_Frontend`. Un solo nivel con las zonas separadas por oscuridad; la cámara salta de una a otra.
+Referencias: las 4 capturas de Ghost del armero (loadout, PRIMARY WEAPON SELECT, variantes, M4A1 GUNSMITH), las 3 del menú (CUSTOMIZE MIL-SIM de MW19,
+OPERATORS de MWIII, LOADOUTS de Warzone), la ficha KNIFE [MELEE] y el menú real de MW19 (`mp_frontend10`).
 
 | Zona | Qué es | Etiquetas |
 |---|---|---|
-| Inicio | Escuadra de maniquíes en el hangar de `mp_frontend10` | `FE.Cam.Inicio` |
-| Operadores | Maniquí solo sobre negro (la luz de las fotos de materiales) | `FE.Cam.Operadores` |
-| Armería | Banco con las bolsas de arena, arma acostada | `FE.Cam.Armeria`, `FE.Cam.Arma`, `FE.Arma` |
-| Armero | Arma de perfil en el vacío negro | `FE.Cam.Armero`, `FE.Armero` |
+| Inicio | Escuadra de cuatro en el galpón de King (`mp_m_king`): el operador elegido en el medio y otros tres de su facción | `FE.Cam.Inicio`, `FE.Escuadra` |
+| Facciones | Los dos elegidos delante de la lámina de SPECGRU / KORTAC | `FE.Cam.Facciones`, `FE.Op.Faccion` |
+| Aspecto | Operador de cuerpo entero en el depósito del galpón | `FE.Cam.Operadores`, `FE.Op.Aspecto` |
+| Armamentos | Operador con el arma en foco delante de una calle fuera de foco | `FE.Cam.Clase`, `FE.Op.Clase` |
+| Armería | Banco con las bolsas de arena, arma acostada; también cuchillo y granadas | `FE.Cam.Arma`, `FE.Arma` |
+| Armero | Arma de perfil en el vacío negro (así son las capturas del armero) | `FE.Cam.Armero`, `FE.Armero` |
 | Campo de tiro | Sala con puesto, blancos y dummies; ahí se juega de verdad | — |
 
 ## Código
 - `MW19Frontend.{h,cpp}`: estados, foco, cámaras, arma expuesta, equipo guardado, entrada al campo de tiro.
-- `MW19FrontendDraw.cpp`: todo el dibujo (Canvas). `MW19FrontendShared.h`: tarjetas y medidas del armero.
+- `MW19FrontendOperators.cpp`: el operador de exhibición (`AMW19DisplayOperator`), las páginas de facciones y aspectos, y `cg_portrait`.
+- `MW19FrontendSheet.cpp`: la ficha del arma (daño por zona y números, contra el arma de fábrica).
+- `MW19Operator.{h,cpp}`: Data Asset del operador (`/Game/_main/operators/DA_Oper_*`), lo elegido en el menú y cómo se viste el personaje en la partida (cuerpo, cabeza y brazos; las zonas de daño siguen siendo las de siempre).
+- `MW19FrontendDraw.cpp`: el dibujo de las demás páginas (Canvas). `MW19FrontendShared.h`: tarjetas y medidas del armero.
 - `MW19UIPaint.h`: piezas compartidas con el HUD: rejilla de cuadraditos, óvalo de luz, filetes, tecla, disco.
 - `MW19MenuPaint.h`: piezas de cualquier página del menú: ficha, foto, fila con flechas (`Row`), cartel de dos botones (`Dialog`).
 - `MW19MatchSetup.{h,cpp}`: los valores de la página «Partida con bots» (mapa, jugadores, nivel, límites).
 
 ## Páginas
 - **JUGAR** (la primera): Duelo por equipos, Todos contra todos, Campo de tiro, Opciones, Salir. Esc pregunta antes de cerrar. El juego arranca acá (`GameDefaultMap`).
+- **OPERADORES:** dos facciones con sus retratos. Enter equipa; sobre el que ya está puesto abre sus aspectos (también G). F marca la facción favorita: es la que se usa en el campo de tiro y en Todos contra todos; en Duelo por equipos la LEALTAD y la COALICIÓN usan cada una la suya. Los bots se reparten todos los aspectos.
+- **ARMERÍA:** diez armamentos propios y cinco de fábrica (F cambia de lista); la estrella es con el que se aparece. Principal, secundaria, cuerpo a cuerpo, táctica y letal. G abre el armero, I la ficha.
 - **OPCIONES:** la misma página que en la pausa (`OPTIONS.md`), sobre la escena desenfocada.
 - **PARTIDA CON BOTS:** cinco filas y COMENZAR; Tab cambia de modo. Sale a negro en 0,3 s y abre el mapa con su pantalla de carga (`MATCH.md`).
 - `MW19WeaponActor`: piezas por ranura (`SetPartOverrides`); `AMW19Character::SetLoadout / GiveWeaponWithParts` (replicado); el arma del piso conserva sus piezas.
@@ -30,7 +38,8 @@ Referencias: las 4 capturas de Ghost (loadout, PRIMARY WEAPON SELECT, variantes,
 Ratón, teclado (flechas o WASD, con repetición) y mando; el pie muestra las teclas de lo último que se usó. Volver: Esc, F3 o B. En el armero, arrastrar o la palanca derecha gira el arma. En el campo de tiro, Esc abre la pausa, que tiene «Volver al menú».
 
 ## Consola
-`cg_menu 0-3 | equipo | arma [0|1] | armero [0|1] | opciones | partida [tdm|ffa] | comenzar | arriba|abajo|izq|der|ok|atras|tab | foco n | clase n | pieza DA_wp_… | quitar | quitartodo | jugar | reset`; el puntero de prueba es `cg_menuMouse` (`OPTIONS.md`).
+`cg_menu 0-3 | equipo | arma [0|1] | armero [0|1] | opciones | partida [tdm|ffa] | comenzar | arriba|abajo|izq|der|ok|atras|tab | foco n | clase n | aspectos | favorita | previa | fabrica | ficha | objeto 2-4 | pieza DA_wp_… | quitar | quitartodo | jugar | reset`; el puntero de prueba es `cg_menuMouse` (`OPTIONS.md`).
+`cg_wear Ghost|GhostClasico|MilSim|Barrage|Jabber|Thirst|Scorch|Bale|BBQ` cambia de operador en el acto; `cg_operator <clave>` (al arrancar: `-dpcvars=cg_operator=Thirst`) fuerza el de esta máquina; `cg_operators 0` deja a todos con el cuerpo del Blueprint.
 `cg_giveWeapon AR15|Kastov762|MP5 [DA_wp_… …]` entrega el arma con esas piezas.
 
 ## Los cuadraditos y el óvalo (medido en las capturas)
@@ -49,13 +58,27 @@ Ajustadas por mínimos cuadrados contra las capturas: error de 2 px en las dos p
 4. `import_agent_anims.py` (editor completo).
 5. `python parts_stage.py`, luego `import_parts.py` (editor completo), `fix_parts_materials.py`, `setup_parts.py`, `fix_mp5_icon.py`.
 6. `import_ui_sounds.py` (commandlet con `-AllowCommandletAudio`).
-7. `build_level.py` (commandlet; rehace el nivel entero, se puede repetir).
+7. Galpón y objetos: `props_convert.py`, `props_import.py` (King entra con `Scripts/map_import`, `MAPIMPORT_MAP=mp_m_king`).
+8. Operadores: `python -I operators_stage.py`, `operators_import.py` (editor completo), `import_menu_clips.py`, `operators_setup.py`.
+9. Láminas: `python faction_plate.py`, `python street_plate.py`, `python Scripts/ui/body_sheet.py`, y `plates_import.py` (commandlet).
+10. Retratos: `cg_portrait <clave>` y `cg_portrait tomar <clave>` en el menú, `python portraits.py <Saved/Retratos> <Saved/MapImport/fe_ops>`, `portraits.py` (commandlet) y otra vez `operators_setup.py`.
+11. `build_level.py` (commandlet; rehace el nivel entero, se puede repetir).
 
 ## Gotchas de los `.cast`
 - El importador de IWToUE **suelda vértices que coinciden**: los cargadores traen dos copias encimadas (`j_mag1` y `j_mag2`, el de la recarga) y quedaban estirados. `parts_stage.fix_cast` corre la segunda 0,004 cm.
 - Los de la MP5 (MW19) traen las **caras al revés** de sus normales: se veían negras. `fix_cast` las da vuelta.
 - En MW19 el normal+gloss va en la semántica `0x9`; `IW9_Base` lo espera en `0x4` (`fix_parts_materials.py`).
 
+- Los brazos de MWII cuelgan las clavículas de `j_spineupper` y los de MWIII de `j_spine4`. ABP_Arms solo corre en su propio esqueleto: `reparent_cast` los iguala antes de importar y `operators_setup.py` les pone el esqueleto de los brazos del maniquí (`cg_shareSkeleton`). Sin eso los brazos y el arma desaparecían en primera persona.
+
+## El cierre al cargar un mapa (placa colgada)
+Una de cada seis o siete cargas terminaba con `DXGI_ERROR_DEVICE_HUNG` en el primer cuadro (`RenderVirtualShadowMaps(Nanite) / NodeAndClusterCull`). Es una falla conocida de Unreal 5.5 con las RTX 30 y 40: ese recorte choca con Lumen corriendo en la cola de cálculo paralela
+([1](https://forums.unrealengine.com/t/2655968), [2](https://forums.unrealengine.com/t/2661642), [3](https://forums.unrealengine.com/t/2649934)).
+`Config/Windows/WindowsEngine.ini` arranca con `r.Lumen.AsyncCompute=0` y `MW19GpuGuard.cpp` lo prende 90 cuadros después de cada carga (dejarlo apagado siempre cuesta 1,2 ms por cuadro en Armistice). Epic apunta a un problema del controlador de NVIDIA que se habría corregido en la 621.01.
+
 ## Qué es criterio propio y no dato de IW
+- Los nombres de los aspectos «Dorado», «Agent Orange» y «Rasp» salen de las carpetas de los modelos; las descripciones son mías. **BBQ va en KorTac para equilibrar** (en MWIII es de SpecGru); Scorch no está confirmado.
+- La ficha: el diseño es el de la captura del cuchillo; la radiografía está hecha con el maniquí de IW.
+- Los tintes verde oliva de cajas, redes y mochila.
 - Los multiplicadores de cada accesorio y las barras de estadísticas del armero. La recarga no se toca (1,0 en todas las piezas).
 - Sin piezas importadas: miras, silenciadores, láser, acople y ventaja aparecen como ficha vacía. Variantes desactivadas, como pidió Ghost.

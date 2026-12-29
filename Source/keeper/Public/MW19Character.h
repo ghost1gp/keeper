@@ -33,6 +33,8 @@ class USpringArmComponent;
 class USkeletalMeshComponent;
 class UMW19FaceMeshComponent;
 class AMW19WeaponActor;
+class UMW19OperatorDataAsset;
+class UPhysicsAsset;
 class UWeaponReceiverDataAsset;
 class UMW19WeaponAnimInstance;
 class UAnimInstance;
@@ -161,6 +163,16 @@ public:
 	void UpdateFPBody();
 	bool IsFPBodyProne() const;
 	bool bFPBodyLinked = false;
+
+	/** Operador que se ve: cuerpo, cabeza y brazos (MW19Operator.h). Nulo: los del Blueprint. */
+	UPROPERTY(ReplicatedUsing = OnRep_Operator)
+	TObjectPtr<UMW19OperatorDataAsset> Operator;
+	UFUNCTION()
+	void OnRep_Operator() { ApplyOperator(); }
+	void ApplyOperator();
+	UPROPERTY(Transient) TObjectPtr<UMW19OperatorDataAsset> ShownOperator;
+	/** El del cuerpo del Blueprint, con las zonas de daño ajustadas: vale para todos (mismos huesos). */
+	UPROPERTY(Transient) TObjectPtr<UPhysicsAsset> BodyZones;
 
 	// Malla de la cabeza si el Blueprint no le asigna una (white_dummy).
 	UPROPERTY(EditDefaultsOnly, Category = "MW19|Cuerpo")
@@ -390,6 +402,9 @@ public:
 	void SetLoadout(UWeaponReceiverDataAsset* Primary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& PrimaryParts, UWeaponReceiverDataAsset* Secondary, const TArray<TObjectPtr<UWeaponPartDataAsset>>& SecondaryParts, UWeaponReceiverDataAsset* MeleeWeapon = nullptr);
 	/** Servidor, antes de BeginPlay: aparece con este equipo en vez del de fábrica (partidas). */
 	void SetSpawnLoadout(const FMW19Loadout& L) { SpawnLoadout = L; }
+	/** Servidor: con qué operador se ve (también antes de BeginPlay). */
+	void SetOperator(UMW19OperatorDataAsset* O);
+	UMW19OperatorDataAsset* GetOperator() const { return Operator; }
 	/** Servidor: cambia en el momento las armas y el equipo, con todo lleno. */
 	void ApplyLoadout(const FMW19Loadout& L);
 	/** Carga una vez por proceso todo lo que el juego usa de golpe (efectos, sonidos, animaciones). */

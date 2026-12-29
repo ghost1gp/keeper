@@ -58,6 +58,8 @@ namespace MW19Options
 		bool bOnAccept = false;
 	};
 
+	/** Prueba automática: nada de lo guardado por la persona vale ni se pisa. */
+	bool IsIsolated();
 	TConstArrayView<FDef> All();
 	const FDef& Def(EMW19Opt O);
 	float Get(EMW19Opt O);

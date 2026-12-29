@@ -34,6 +34,7 @@ namespace MW19Options
 		static const bool bTest = FString(FCommandLine::Get()).Contains(TEXT("cg_autoTest")) && !FParse::Param(FCommandLine::Get(), TEXT("UserOptions"));
 		return bTest;
 	}
+	bool IsIsolated() { return IsTest(); }
 	void Flush() { if (!IsRunningCommandlet()) GConfig->Flush(false, GGameUserSettingsIni); }
 
 	// ---------------- Video ----------------

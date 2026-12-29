@@ -71,9 +71,14 @@ def melee_stats(**kw):
     return m
 
 
+ABOUT = {'DA_Weapon_Knife': 'Hoja corta de acero con mango de compuesto. Un solo tajo alcanza, y se corre más rápido que con cualquier arma de fuego.',
+         'DA_Weapon_Fists': 'Sin nada en las manos: rápido para moverse, pero hacen falta dos golpes.'}
+
+
 def weapon(name, title, mesh, anims, icon, melee, cues):
     w = data_asset(name, unreal.WeaponReceiverDataAsset)
     w.set_editor_property('weapon_name', unreal.Text(title))
+    w.set_editor_property('description', unreal.Text(ABOUT.get(name, '')))
     w.set_editor_property('weapon_class', unreal.MW19WeaponClass.MELEE)
     w.set_editor_property('receiver_mesh', unreal.load_asset(mesh) if mesh else None)
     w.set_editor_property('arms_anim_set', anims)

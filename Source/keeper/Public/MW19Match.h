@@ -10,6 +10,7 @@
 #include "GameFramework/PlayerState.h"
 #include "MW19Combat.h"
 #include "MW19Loadout.h"
+#include "MW19Operator.h"
 #include "MW19Match.generated.h"
 
 class AMW19Character;
@@ -96,16 +97,23 @@ public:
 	virtual void ClientInitialize(AController* C) override;
 	/** Nombre y equipo elegidos en la máquina del jugador. */
 	UFUNCTION(Server, Reliable)
-	void Server_SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout);
-	void SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout);
+	void Server_SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout, const FMW19OperatorPick& InPick);
+	void SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout, const FMW19OperatorPick& InPick);
 	static FString GetLocalName();
 	static int16 GetLocalCard();
 	static void SetLocalProfile(const FString& Name, int16 InCard);
 	/** En la máquina del jugador: manda de nuevo lo guardado (nombre, tarjeta y armamento). El armamento vale desde la próxima aparición. */
 	void SendProfile();
 
+	/** Con qué operador va a aparecer: lo decide el servidor y las demás máquinas ya lo van cargando. */
+	UPROPERTY(ReplicatedUsing = OnRep_Operator) TObjectPtr<UMW19OperatorDataAsset> Operator;
+	UFUNCTION() void OnRep_Operator();
+	/** Servidor: elige el operador según el equipo (con aspecto al azar, otro en cada aparición). */
+	void PickOperator();
+
 	// ---- Solo servidor ----
 	UPROPERTY(Transient) FMW19Loadout Loadout;
+	UPROPERTY(Transient) FMW19OperatorPick Pick;
 	bool bProfileReady = false;
 	double JoinTime = 0.0;
 	/** Cuándo mató por última vez y cuántas lleva encadenadas (menos de 4 s entre una y otra). */

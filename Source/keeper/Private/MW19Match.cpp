@@ -83,6 +83,7 @@ void AMW19PlayerState::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& Out
 	DOREPLIFETIME(AMW19PlayerState, Assists);
 	DOREPLIFETIME(AMW19PlayerState, Streak);
 	DOREPLIFETIME(AMW19PlayerState, Card);
+	DOREPLIFETIME(AMW19PlayerState, Operator);
 }
 
 bool AMW19PlayerState::IsLocalHuman() const
@@ -123,24 +124,41 @@ void AMW19PlayerState::SetLocalProfile(const FString& Name, int16 InCard)
 
 void AMW19PlayerState::SendProfile()
 {
-	Server_SetProfile(GetLocalName(), GetLocalCard(), FMW19Loadout::FromSettings());
+	Server_SetProfile(GetLocalName(), GetLocalCard(), FMW19Loadout::FromSettings(), FMW19OperatorPick::FromSettings());
 }
 
 void AMW19PlayerState::ClientInitialize(AController* C)
 {
 	Super::ClientInitialize(C);
-	if (const APlayerController* PC = Cast<APlayerController>(C); PC && PC->IsLocalController()) Server_SetProfile(GetLocalName(), GetLocalCard(), FMW19Loadout::FromSettings());
+	if (const APlayerController* PC = Cast<APlayerController>(C); PC && PC->IsLocalController()) Server_SetProfile(GetLocalName(), GetLocalCard(), FMW19Loadout::FromSettings(), FMW19OperatorPick::FromSettings());
 }
 
-void AMW19PlayerState::Server_SetProfile_Implementation(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout)
+void AMW19PlayerState::OnRep_Operator()
+{
+	if (Operator) Operator->Preload();
+}
+
+void AMW19PlayerState::PickOperator()
+{
+	UMW19OperatorDataAsset* O = Pick.For(Team);
+	if (O == Operator) return;
+	Operator = O;
+	OnRep_Operator();
+	Changed();
+}
+
+void AMW19PlayerState::Server_SetProfile_Implementation(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout, const FMW19OperatorPick& InPick)
 {
 	// En la práctica se aparece con las armas del personaje hasta que la persona elige otras (Server_SetLoadout).
 	const AMW19GameState* G = AMW19GameState::Get(this);
-	SetProfile(InName, InCard, G && G->IsMatch() ? InLoadout : FMW19Loadout(Loadout));
+	SetProfile(InName, InCard, G && G->IsMatch() ? InLoadout : FMW19Loadout(Loadout), InPick);
 }
 
-void AMW19PlayerState::SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout)
+void AMW19PlayerState::SetProfile(const FString& InName, int16 InCard, const FMW19Loadout& InLoadout, const FMW19OperatorPick& InPick)
 {
+	Pick = InPick;
+	Pick.Sanitize();
+	PickOperator();
 	Card = AllCards().Contains(InCard) ? InCard : 0;
 	const FString N = InName.TrimStartAndEnd().Left(16);
 	if (!N.IsEmpty())
@@ -375,7 +393,7 @@ void AMW19GameMode::PostLogin(APlayerController* PC)
 	if (AMW19PlayerState* P = PC ? PC->GetPlayerState<AMW19PlayerState>() : nullptr)
 	{
 		P->JoinTime = GetWorld()->GetTimeSeconds();
-		if (PC->IsLocalController()) P->SetProfile(AMW19PlayerState::GetLocalName(), AMW19PlayerState::GetLocalCard(), IsMatch() ? FMW19Loadout::FromSettings() : FMW19Loadout());
+		if (PC->IsLocalController()) P->SetProfile(AMW19PlayerState::GetLocalName(), AMW19PlayerState::GetLocalCard(), IsMatch() ? FMW19Loadout::FromSettings() : FMW19Loadout(), FMW19OperatorPick::FromSettings());
 		if (IsMatch()) AssignTeam(P);
 	}
 	Super::PostLogin(PC);
@@ -471,6 +489,8 @@ AMW19BotController* AMW19GameMode::AddBot()
 	S->Card = AMW19PlayerState::AllCards()[GetTypeHash(S->GetPlayerName()) % AMW19PlayerState::AllCards().Num()];
 	S->bProfileReady = true;
 	AssignTeam(S);
+	S->Pick = FMW19OperatorPick::ForBot(Rand);
+	S->PickOperator();
 	B->SetSkill(BotSkill);
 	Bots.Add(B);
 	return B;
@@ -511,7 +531,10 @@ void AMW19GameMode::TickMatch(float DeltaTime)
 		// Los assets del personaje se cargan acá, con la pantalla de carga puesta, y no al aparecer el primero.
 		AMW19Character::PreloadGameplayAssets();
 		const double Waited = FPlatformTime::Seconds() - LoadStart;
-		if (GetWorld()->GetTimeSeconds() < 0.5 || (!IsNavigationReady() && Waited < MaxLoadTime)) return;
+		FillBots();
+		// También los cuerpos con los que se va a jugar: cada operador son cientos de MB de texturas y mallas.
+		const bool bDressed = !GameState->PlayerArray.ContainsByPredicate([](const TObjectPtr<APlayerState>& P) { const AMW19PlayerState* M = Cast<AMW19PlayerState>(P); return M && M->Operator && !M->Operator->IsReady(); });
+		if (GetWorld()->GetTimeSeconds() < 0.5 || ((!IsNavigationReady() || !bDressed) && Waited < MaxLoadTime)) return;
 		BuildSpawnPoints();
 		UE_LOG(LogKeeper, Display, TEXT("[MATCH] mapa listo en %.1f s: %d puntos caminables, %d apariciones"), Waited, RoamPoints.Num(), SpawnPoints.Num());
 		BeginPrematch();
@@ -616,6 +639,7 @@ void AMW19GameMode::EndMatch(EMW19EndReason Reason)
 
 void AMW19GameMode::RestartPlayer(AController* C)
 {
+	if (AMW19PlayerState* P = C ? C->GetPlayerState<AMW19PlayerState>() : nullptr) P->PickOperator();		// otro equipo u otro aspecto
 	if (!IsMatch()) { Super::RestartPlayer(C); return; }
 	if (!C || C->IsPendingKillPending() || C->GetPawn() || !bReady || !CanRespawn()) return;
 	FTransform Where;
@@ -626,13 +650,18 @@ void AMW19GameMode::RestartPlayer(AController* C)
 APawn* AMW19GameMode::SpawnDefaultPawnAtTransform_Implementation(AController* C, const FTransform& Where)
 {
 	const AMW19PlayerState* S = C ? C->GetPlayerState<AMW19PlayerState>() : nullptr;
-	if (!IsMatch() && !(S && S->Loadout.IsSet())) return Super::SpawnDefaultPawnAtTransform_Implementation(C, Where);
+	if (!IsMatch() && !(S && S->Loadout.IsSet()))
+	{
+		APawn* Body = Super::SpawnDefaultPawnAtTransform_Implementation(C, Where);
+		if (AMW19Character* M = Cast<AMW19Character>(Body); M && S) M->SetOperator(S->Operator);
+		return Body;
+	}
 	FActorSpawnParameters P;
 	P.Instigator = GetInstigator();
 	P.ObjectFlags |= RF_Transient;
 	P.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;	// el lugar ya se eligió libre
 	// El equipo entra antes de BeginPlay: el personaje se arma una sola vez, ya con sus armas.
-	P.CustomPreSpawnInitalization = [S](AActor* A) { if (AMW19Character* M = Cast<AMW19Character>(A); M && S && S->Loadout.IsSet()) M->SetSpawnLoadout(S->Loadout); };
+	P.CustomPreSpawnInitalization = [S](AActor* A) { if (AMW19Character* M = Cast<AMW19Character>(A); M && S) { M->SetOperator(S->Operator); if (S->Loadout.IsSet()) M->SetSpawnLoadout(S->Loadout); } };
 	return GetWorld()->SpawnActor<APawn>(GetDefaultPawnClassForController(C), Where, P);
 }
 

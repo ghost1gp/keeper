@@ -9,7 +9,7 @@ class APlayerController;
 class UWorld;
 
 /** Lo que se aprieta además de las flechas; cada uno con sus teclas y su botón (tabla en MW19MenuInput.cpp). */
-enum class EMW19MenuKey : uint8 { Accept, Back, Gunsmith, Remove, RemoveAll, Range, Reset, Num };
+enum class EMW19MenuKey : uint8 { Accept, Back, Gunsmith, Remove, RemoveAll, Range, Reset, Preview, Details, Favorite, Num };
 
 /** Un lugar que se toca con el ratón, en px a 1080p. */
 struct FMW19MenuHit

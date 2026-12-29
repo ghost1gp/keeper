@@ -56,6 +56,23 @@ struct FMW19MenuPaint
 		const int32 Cell = MW19UI::CellPx(S);
 		Tex(MW19UI::Grid(Cell), X, Y, W, H, FLinearColor(0.f, 0.f, 0.f, A), FVector2D(0, 0), FVector2D(W * S / Cell, H * S / Cell));
 	}
+	/** Marco de T px por dentro del rectángulo. */
+	void Frame(float X, float Y, float W, float H, float T, const FLinearColor& K) const
+	{
+		Box(X, Y, W, T, K); Box(X, Y + H - T, W, T, K);
+		Box(X, Y + T, T, H - 2.f * T, K); Box(X + W - T, Y + T, T, H - 2.f * T, K);
+	}
+	void Star(float CX, float CY, float D, const FLinearColor& K) const { Tex(MW19UI::Star(), CX - D * 0.5f, CY - D * 0.5f, D, D, K); }
+	void Check(float CX, float CY, float D, const FLinearColor& K) const { Tex(MW19UI::Check(), CX - D * 0.5f, CY - D * 0.5f, D, D, K); }
+	/** Cartel naranja de "equipado", con el punto montado en el borde. */
+	void Worn(float X, float Y, const TCHAR* Label) const
+	{
+		Box(X, Y, 124.f, 32.f, Col(170, 116, 30));
+		Fade(X, Y, 124.f, 32.f, Col(206, 146, 44, 0.8f));
+		Tex(MW19UI::Disc(), X - 18.f, Y - 2.f, 36.f, 36.f, Col(8, 7, 6));
+		Dot(X, Y + 16.f, 34.f, Col(255, 199, 54));
+		Text(Label, X + 26.f, Y + 16.f, 12.f, Col(244, 228, 206), TEXT("Medium"));
+	}
 	void Dot(float CX, float CY, float D, const FLinearColor& K) const { Tex(MW19UI::Ring(), CX - D * 0.5f, CY - D * 0.5f, D, D, K); }
 	/** Silueta que entra en W x H, centrada. */
 	void Icon(UTexture2D* T, float CX, float CY, float W, float H, const FLinearColor& K) const

@@ -113,6 +113,37 @@ namespace MW19UI
 		}));
 		return T.Get();
 	}
+	/** Distancia de P al segmento AB, en px de la textura. */
+	inline double SegDist(const FVector2D& P, const FVector2D& A, const FVector2D& B) { return FMath::PointDistToSegment(FVector(P, 0.0), FVector(A, 0.0), FVector(B, 0.0)); }
+	/** Estrella de cinco puntas: la facción favorita y el armamento con el que se aparece. */
+	inline UTexture2D* Star()
+	{
+		static TStrongObjectPtr<UTexture2D> T(Make(64, 64, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y)
+		{
+			auto At = [](int32 k) { const double R = k & 1 ? 12.4 : 30.0, A = UE_DOUBLE_PI * (k * 0.2 - 0.5); return FVector2D(R * FMath::Cos(A), R * FMath::Sin(A)); };
+			const FVector2D P(x - 31.5, y - 34.0);
+			bool bIn = false;
+			double D = 1e9;
+			for (int32 i = 0, j = 9; i < 10; j = i++)
+			{
+				const FVector2D A = At(i), B = At(j);
+				if ((A.Y > P.Y) != (B.Y > P.Y) && P.X < (B.X - A.X) * (P.Y - A.Y) / (B.Y - A.Y) + A.X) bIn = !bIn;
+				D = FMath::Min(D, SegDist(P, A, B));
+			}
+			return static_cast<float>(0.5 + (bIn ? D : -D));
+		}));
+		return T.Get();
+	}
+	/** Tilde: lo que está puesto. */
+	inline UTexture2D* Check()
+	{
+		static TStrongObjectPtr<UTexture2D> T(Make(64, 64, TF_Bilinear, TA_Clamp, false, [](int32 x, int32 y)
+		{
+			const FVector2D P(x + 0.5, y + 0.5);
+			return static_cast<float>(5.0 - FMath::Min(SegDist(P, FVector2D(9, 36), FVector2D(24, 51)), SegDist(P, FVector2D(24, 51), FVector2D(55, 14))));
+		}));
+		return T.Get();
+	}
 	/** Valor de una curva dada por puntos (x, y) en orden. */
 	inline float Curve(TConstArrayView<FVector2f> K, float X)
 	{

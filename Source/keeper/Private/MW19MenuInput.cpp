@@ -26,7 +26,10 @@ namespace MW19MenuRead
 			{ EKeys::Delete, EKeys::X, EKeys::Gamepad_FaceButton_Left },
 			{ EKeys::C, EKeys::Gamepad_Special_Left },
 			{ EKeys::T, EKeys::Gamepad_RightThumbstick },
-			{ EKeys::R, EKeys::Gamepad_FaceButton_Top } };
+			{ EKeys::R, EKeys::Gamepad_FaceButton_Top },
+			{ EKeys::V, EKeys::Gamepad_FaceButton_Top },
+			{ EKeys::I, EKeys::Gamepad_LeftThumbstick },
+			{ EKeys::F, EKeys::Gamepad_FaceButton_Left } };
 		static_assert(UE_ARRAY_COUNT(T) == static_cast<int32>(EMW19MenuKey::Num));
 		return T[static_cast<int32>(K)];
 	}

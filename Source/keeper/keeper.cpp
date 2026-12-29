@@ -3,6 +3,7 @@
 #include "keeper.h"
 #include "Modules/ModuleManager.h"
 #include "MW19Frontend.h"
+#include "Private/MW19GpuGuard.h"
 #include "Private/MW19LoadingScreen.h"
 #include "Private/MW19Options.h"
 #include "Private/MW19Prefetch.h"
@@ -27,6 +28,7 @@ public:
 				AddShaderSourceDirectoryMapping(TEXT("/IWToUE"), Dir);
 			}
 		}
+		MW19GpuGuard::Register();
 		MW19Loading::Register();
 		MW19Options::Register();
 		AMW19Frontend::Register();

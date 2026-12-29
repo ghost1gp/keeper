@@ -65,14 +65,9 @@ def ppv(center, ext, ev, folder, label, **kw):
         s.set_editor_property('override_' + k, True); s.set_editor_property(k, v)
     a.set_editor_property('settings', s); a.set_actor_label(label); a.set_folder_path(folder); return a
 def dof(dist, fstop): return dict(depth_of_field_focal_distance=float(dist), depth_of_field_fstop=float(fstop), depth_of_field_sensor_width=36.0)
-AGENTS = {}
-def agent(k):
-    if k not in AGENTS:
-        ms = [unreal.load_asset(x) for x in eal.list_assets(AG + k, True, False) if '/Materials' not in x and '/vm_' not in x]; ms = [m for m in ms if isinstance(m, unreal.SkeletalMesh)]
-        AGENTS[k] = (next(m for m in ms if m.get_name().startswith('body')), next(m for m in ms if m.get_name().startswith('head')))
-    return AGENTS[k]
 def operator(who, clip, loc, yaw, weapon, folder, start=0.0, name='', faction='', order=0, tags=(), socket='j_gun'):
-    a = eas.spawn_actor_from_class(unreal.MW19DisplayOperator, V(*loc), rot(yaw)); b, h = agent(who)
+    a = eas.spawn_actor_from_class(unreal.MW19DisplayOperator, V(*loc), rot(yaw)); d = unreal.load_asset('/Game/_main/operators/DA_Oper_' + who)          # operators_setup.py
+    b, h = d.get_editor_property('body'), d.get_editor_property('head')
     for k, v in dict(body_mesh=b, head_mesh=h, clip=unreal.load_asset(AN + clip), start_time=start, weapon=unreal.load_asset('/Game/_main/DA_Weapon_' + weapon) if weapon else None, display_name=name, faction=faction, order=order, weapon_socket=socket, tags=list(tags)).items(): a.set_editor_property(k, v)
     a.set_actor_label('Op_' + who + '_' + clip[-12:]); a.set_folder_path(folder); return a
 
@@ -127,25 +122,28 @@ def tube(x, y, z, yaw, k, folder, on=True, r=900.0):
 Z = 'Inicio'; man = json.load(open(SAVED + 'mp_frontend10/manifest.json'))
 IX, IY = 3440.0, 150.0                                   # la escuadra mira a +Y; la camara queda en +Y
 def I(x, y, z=0.0): return (IX - y, IY + x, z)           # coordenadas de la escuadra (camara en +X) -> King
-SQUAD = [('ghost', 'chr_menu_mp_squad_male_01', (20, 14), 28.0, 'AR15', 0.0), ('white_dummy', 'chr_menu_mp_squad_male_02', (-85, 98), 6.0, 'MP5', 2.1), ('red_dummy', 'chr_menu_mp_squad_male_03', (-70, -100), 12.0, 'Kastov762', 4.3), ('white_dummy', 'chr_menu_mp_squad_male_05', (-245, -52), 14.0, 'AR15', 6.0)]
-for who, clip, loc, yaw, w, t in SQUAD: operator(who, clip, K(*I(*loc)), yaw + 90.0, w, Z, t)
+# el del medio (orden 1) es el operador elegido; el menu viste a los demas con los de su faccion
+SQUAD = [('Ghost', 'chr_menu_mp_squad_male_01', (20, 14), 28.0, 'AR15', 0.0, 1), ('MilSim', 'chr_menu_mp_squad_male_02', (-85, 98), 6.0, 'MP5', 2.1, 0), ('Barrage', 'chr_menu_mp_squad_male_03', (-70, -100), 12.0, 'Kastov762', 4.3, 2), ('Jabber', 'chr_menu_mp_squad_male_05', (-290, 70), 10.0, 'AR15', 6.0, 3)]
+for who, clip, loc, yaw, w, t, o in SQUAD: operator(who, clip, K(*I(*loc)), yaw + 90.0, w, Z, t, order=o, tags=['FE.Escuadra'])
 camera('FE.Cam.Inicio', K(*I(440, 52, 116)), K(*I(0, 44, 100)), 40.0, Z)
-krect(I(330, -250, 270), I(0, 0, 130), 92, 160, 90, (1.0, 0.93, 0.84), Z, 'Principal', radius=900.0)
+krect(I(330, -250, 270), I(0, 0, 130), 118, 160, 90, (1.0, 0.93, 0.84), Z, 'Principal', radius=900.0)
 krect(I(-420, 260, 330), I(-40, 20, 130), 80, 220, 60, (0.70, 0.84, 1.0), Z, 'Contra azul', vol=0.8, radius=1100.0)
 krect(I(-430, -330, 280), I(-40, -20, 120), 60, 60, 220, (0.86, 0.92, 1.0), Z, 'Contra izquierda', vol=0.6, radius=1100.0)
-krect(I(330, 260, 130), I(0, 20, 100), 15, 180, 160, (0.80, 0.88, 1.0), Z, 'Relleno', radius=800.0)
+krect(I(330, 260, 130), I(0, 20, 100), 27, 180, 160, (0.80, 0.88, 1.0), Z, 'Relleno', radius=800.0)
 # la nave: luz fria que entra por las ventanas del fondo y por la chapa rota del techo
 for wx, wy, k in ((2790, -2370, 900), (3240, -2370, 1300), (3700, -2370, 900)): kspot((wx, wy, 860), (3380, -700, 0), k, 8, 17, (0.80, 0.90, 1.0), Z, 'Ventanal', radius=3600.0, vol=7.0, src=30.0)
-for ly, k in ((-620, 190), (-1360, 260), (-2060, 300)):       # lamparas de galpon colgadas a lo largo del pasillo: charcos de luz hasta el fondo
-    prop(KM, 'uk_industrial_light_01', 3440, ly, 455, folder=Z); kspot((3440, ly, 440), (3440, ly + .1, 0), k, 26, 52, (1.0, 0.92, 0.80), Z, 'Lampara', radius=1100.0, vol=3.0, src=14.0)
-krect((3430, -1900, 700), (3430, -2400, 150), 90, 700, 120, (0.74, 0.86, 1.0), Z, 'Bano del fondo', radius=1800.0)
+for ly, k in ((-620, 330), (-1360, 460), (-2060, 520)):       # lamparas de galpon colgadas a lo largo del pasillo: charcos de luz hasta el fondo
+    prop(KM, 'uk_industrial_light_01', 3440, ly, 455, folder=Z); kspot((3440, ly, 440), (3440, ly + .1, 0), k, 26, 52, (1.0, 0.90, 0.76), Z, 'Lampara', radius=1100.0, vol=3.0, src=14.0)
+krect((3430, -1900, 700), (3430, -2400, 150), 190, 700, 120, (0.74, 0.86, 1.0), Z, 'Bano del fondo', radius=1800.0)
+krect((3650, -300, 300), (3827, -560, 130), 46, 260, 60, (1.0, 0.90, 0.76), Z, 'Pared derecha', radius=1000.0)          # la pared con la hiedra y los carteles
+tube(3705, -640, 318, 90, 34, Z, r=1000.0)
+krect(I(-120, 330, 330), I(-420, 430, 60), 26, 220, 60, (0.78, 0.88, 1.0), Z, 'Rincon izquierdo', radius=900.0)
 box(K(1300, -2640, 560), K(3900, -2620, 1060), glow('MI_FE_Cielo', (0.62, 0.76, 1.0), 2.2), Z, 'Cielo de las ventanas', False)
 ppv(K(IX, 300, 400), (1500, 1500, 1600), -1.0, Z, 'PPV Inicio', **dof(430, 2.8))
 
 # ---------------------------------------------------------------- 2. OPERADORES: deposito bajo el entrepiso del galpon (captura CUSTOMIZE MIL-SIM de MW19)
 Z = 'Operadores'; CX, CY, OX, OY = 2594.0, 1147.0, 2521.0, 1607.0      # camara y operador (King); la camara mira a +Y: izquierda de la pantalla = +X
-OPS = [('ghost', 'iw9_fe_op_select_ghost_west_idle_01', 'AR15', 'GHOST', 'TASK FORCE 141'), ('white_dummy', 'iw9_fe_op_select_horangi_east_idle_01', 'MP5', 'JAK 28', 'MANIQUÍ'), ('red_dummy', 'iw9_fe_op_select_nikto_east_idle_01', 'Kastov762', 'BETA 15', 'MANIQUÍ')]
-for i, (who, clip, w, nm, fac) in enumerate(OPS): operator(who, clip, K(OX, OY), -90.0, w, Z, 0.0, nm, fac, i, ['FE.Operador'])
+operator('Ghost', 'iw9_fe_op_select_ghost_west_idle_01', K(OX, OY), -90.0, 'AR15', Z, tags=['FE.Op.Aspecto'])
 camera('FE.Cam.Operadores', K(CX, CY, 100), K(CX, CY + 400, 100), 50.0, Z)
 def U(u, d): return CX + (0.5 - u) * 0.9326 * d, CY + d         # fraccion del ancho de la imagen y distancia a la camara -> x, y
 # contra la pared
@@ -175,7 +173,36 @@ krect((2660, 1900, 330), (2640, 2320, 60), 46, 420, 40, (1.0, 0.90, 0.76), Z, 'B
 kspot((2720, 1240, 420), (2640, 1560, 0), 60, 18, 40, (0.92, 0.95, 1.0), Z, 'Charco del piso', radius=900.0, vol=1.0)
 ppv(K(CX, 1700, 300), (1700, 1700, 1000), -1.2, Z, 'PPV Operadores', **dof(462, 5.6))
 
-# ---------------------------------------------------------------- 3. ARMERIA (equipo y eleccion de arma): el banco real de la armeria de MW19 (coordenadas del mapa)
+# ---------------------------------------------------------------- 2b. FACCIONES (captura OPERATORS de MWIII): dos operadores de la cintura para arriba delante de la lamina de SPECGRU / KORTAC
+def card(name, tex, cam, d, w, z, k, folder):
+    """Lamina a d cm de la camara (que mira a +Y), de w cm de ancho, sin luz: sale con los colores del archivo."""
+    p = FE + '/Materials/' + name; mi = glow(name, (1.0, 1.0, 1.0), k); M.set_material_instance_texture_parameter_value(mi, 'Color', unreal.load_asset(FE + '/Textures/' + tex)); M.update_material_instance(mi); eal.save_loaded_asset(mi, False)
+    return smesh(PLANE, (cam[0], cam[1] + d, z), R(roll=90.0, pitch=0.0, yaw=180.0), (w / 100.0, w * 0.005625, 1.0), folder, mi, False, name, False)
+Z = 'Facciones'; FX, FY, FZ = 0.0, 8000.0, 141.0; FD, FT = 352.0, math.tan(math.radians(17.5)) * 2.0          # camara, distancia a los operadores y ancho de la imagen por cm de distancia
+camera('FE.Cam.Facciones', (FX, FY, FZ), (FX, FY + 100, FZ), 35.0, Z)
+card('MI_FE_LaminaFaccion', 'T_FE_Faccion', (FX, FY), FD + 190, FT * (FD + 190) * 1.012, FZ, 1.0, Z)
+for o, (who, clip, u, yaw, w) in enumerate((('Ghost', 'iw9_fe_op_select_ghost_west_idle_01', 0.262, -90.0, 'AR15'), ('Thirst', 'iw9_fe_op_select_klaus_east_idle_01', 0.788, -90.0, 'Kastov762'))):
+    x, y, s = FX + (0.5 - u) * FT * FD, FY + FD, 1 if o == 0 else -1
+    operator(who, clip, (x, y, 0), yaw, w, Z, 3.0 * o, order=o, tags=['FE.Op.Faccion'])
+    rect((x + s * 90, y - 190, 260), (x, y, 150), 21, 90, 90, (0.93, 0.96, 1.0), Z, 'Principal %d' % o, radius=420.0)          # de afuera y arriba, casi blanca
+    rect((x - s * 120, y - 230, 130), (x, y, 140), 2.6, 120, 120, (0.62, 0.74, 1.0), Z, 'Relleno %d' % o, radius=420.0)
+    rect((x - s * 66, y + 78, 205), (x, y, 150), 120, 26, 130, (1.0, 0.055, 0.045), Z, 'Filo rojo %d' % o, radius=260.0)       # desde el medio y atras
+    rect((x + s * 78, y + 80, 200), (x, y, 150), 16, 30, 130, (0.55, 0.78, 1.0), Z, 'Filo frio %d' % o, radius=260.0)
+ppv((FX, FY + 250, 150), (700, 700, 500), -1.2, Z, 'PPV Facciones', vignette_intensity=0.0, bloom_intensity=0.3)
+
+# ---------------------------------------------------------------- 2c. ARMAMENTOS (captura LOADOUTS): el operador con su arma delante de una calle fuera de foco (street_plate.py)
+Z = 'Clase'; HX, HY, HZ = 0.0, 14000.0, 134.0; HD = 333.0
+camera('FE.Cam.Clase', (HX, HY, HZ), (HX, HY + 100, HZ), 35.0, Z)
+card('MI_FE_LaminaCalle', 'T_FE_Calle', (HX, HY), HD + 320, FT * (HD + 320) * 1.03, HZ, 1.0, Z)
+hx, hy = HX + (0.5 - 0.745) * FT * HD, HY + HD
+operator('Ghost', 'iw9_fe_op_male_bundle_idle_01', (hx, hy, 0), -90.0, 'AR15', Z, tags=['FE.Op.Clase'])
+rect((hx + 130, hy - 190, 250), (hx, hy, 140), 17, 120, 90, (0.95, 0.98, 1.0), Z, 'Principal', radius=520.0)
+rect((hx - 150, hy - 160, 140), (hx, hy, 130), 4, 120, 140, (0.80, 0.90, 1.0), Z, 'Relleno', radius=520.0)
+rect((hx - 110, hy + 110, 230), (hx, hy, 140), 44, 50, 150, (0.92, 0.97, 1.0), Z, 'Filo derecho', radius=420.0)
+rect((hx + 120, hy + 120, 210), (hx, hy, 140), 26, 50, 150, (0.90, 0.96, 1.0), Z, 'Filo izquierdo', radius=420.0)
+ppv((HX, HY + 300, 150), (800, 800, 500), -1.2, Z, 'PPV Clase', vignette_intensity=0.35, bloom_intensity=0.4)
+
+# ---------------------------------------------------------------- 3. ARMERIA (eleccion de arma): el banco real de la armeria de MW19 (coordenadas del mapa)
 Z = 'Armeria'; n = 0
 for i in man['instances']:
     x, y, z = i['loc']
@@ -193,8 +220,8 @@ LIE, TURN = math.radians(66), math.radians(9.3)
 pivot('FE.Arma', (gx - 15.4, gy + 5.3, gz + 12.5), (math.sin(TURN), math.cos(TURN), 0.0), (-math.sin(LIE) * math.cos(TURN), math.sin(LIE) * math.sin(TURN), math.cos(LIE)), 'Pivote del arma')
 # camaras ajustadas por minimos cuadrados a las capturas de MW19 (error de 2 px en las dos puntas del arma)
 def aim(loc, yaw, pitch): return (loc[0] + 100 * math.cos(math.radians(yaw)) * math.cos(math.radians(pitch)), loc[1] + 100 * math.sin(math.radians(yaw)) * math.cos(math.radians(pitch)), loc[2] + 100 * math.sin(math.radians(pitch)))
-CA, CE = (156.1, 19545.1, 294.8), (160.1, 19553.1, 308.8)
-camera('FE.Cam.Arma', CA, aim(CA, -165.88, -39.37), 33.66, Z); camera('FE.Cam.Armeria', CE, aim(CE, -160.12, -39.39), 27.6, Z)
+CA = (156.1, 19545.1, 294.8)
+camera('FE.Cam.Arma', CA, aim(CA, -165.88, -39.37), 33.66, Z)
 spot((gx + 45, gy + 60, gz + 185), (gx - 12, gy + 2, gz + 5), 104, 12, 44, (1.0, 0.96, 0.92), Z, 'Principal', radius=700.0, vol=0.6, src=12.0)
 rect((gx + 150, gy + 40, gz + 130), (gx - 10, gy, gz), 1.4, 80, 110, (0.72, 0.86, 1.0), Z, 'Relleno')
 rect((gx - 95, gy - 70, gz + 95), (gx - 15, gy, gz + 5), 3.5, 120, 40, (0.74, 0.90, 1.0), Z, 'Contra')

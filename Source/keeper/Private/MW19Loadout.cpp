@@ -105,6 +105,10 @@ FMW19Loadout FMW19Loadout::FromSettings(int32 Index)
 	};
 	L.Lethal = Item(TEXT("Letal"), K.Lethal);
 	L.Tactical = Item(TEXT("Tactica"), K.Tactical);
+	FString Blade;
+	if (!Section.IsEmpty()) GConfig->GetString(*Section, TEXT("CuerpoACuerpo"), Blade, GGameUserSettingsIni);
+	if (Blade.IsEmpty()) Blade = TEXT("DA_Weapon_Knife");
+	L.Melee = LoadObject<UWeaponReceiverDataAsset>(nullptr, *FString::Printf(TEXT("/Game/_main/%s.%s"), *Blade, *Blade), nullptr, LOAD_NoWarn | LOAD_Quiet);
 	return L;
 }
 

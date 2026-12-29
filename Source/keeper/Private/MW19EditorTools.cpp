@@ -1601,4 +1601,47 @@ static FAutoConsoleCommand GFixAnimTeleportsCommand(TEXT("cg_fixAnimTeleports"),
 static FAutoConsoleCommand GImportSilentCommand(TEXT("cg_importSilent"), TEXT("cg_importSilent <0|1>: importar .cast sin la ventana de opciones."),
 	FConsoleCommandWithArgsDelegate::CreateLambda([](const TArray<FString>& A) { GIsAutomationTesting = A.Num() > 0 && FCString::Atoi(*A[0]) != 0; }));
 
+// cg_shareSkeleton <malla> <malla modelo>: la malla pasa a usar el esqueleto de la otra (le agrega los huesos propios que falten) y se guarda. El
+// importador de .cast hace un esqueleto por malla, y el Animation Blueprint de los brazos solo corre en mallas de su mismo esqueleto.
+static void ShareSkeleton(const TArray<FString>& A)
+{
+	USkeletalMesh* Mesh = A.Num() > 1 ? LoadObject<USkeletalMesh>(nullptr, *A[0]) : nullptr;
+	USkeletalMesh* Model = A.Num() > 1 ? LoadObject<USkeletalMesh>(nullptr, *A[1]) : nullptr;
+	USkeleton* Skel = Model ? Model->GetSkeleton() : nullptr;
+	if (!Mesh || !Skel) { UE_LOG(LogKeeper, Error, TEXT("[SHARE] no encontré las mallas")); return; }
+	const FReferenceSkeleton& R = Mesh->GetRefSkeleton();
+	const FReferenceSkeleton& Q = Model->GetRefSkeleton();
+	int32 Common = 0, Moved = 0;
+	for (int32 i = 0; i < R.GetNum(); ++i)
+	{
+		const int32 k = Q.FindBoneIndex(R.GetBoneName(i));
+		if (k == INDEX_NONE) continue;
+		++Common;
+		const FTransform& X = R.GetRefBonePose()[i];
+		const FTransform& Y = Q.GetRefBonePose()[k];
+		const double Cm = FVector::Dist(X.GetLocation(), Y.GetLocation()), Deg = FMath::RadiansToDegrees(X.GetRotation().AngularDistance(Y.GetRotation()));
+		if (Cm > 0.3 || Deg > 1.0) { ++Moved; UE_LOG(LogKeeper, Display, TEXT("[SHARE]   %s: %.2f cm, %.1f grados"), *R.GetBoneName(i).ToString(), Cm, Deg); }
+	}
+	bool bOk = Mesh->GetSkeleton() == Skel;
+	if (!bOk && Skel->MergeAllBonesToBoneTree(Mesh))
+	{
+		Mesh->Modify();
+		Mesh->SetSkeleton(Skel);
+		Mesh->PostEditChange();
+		bOk = true;
+		for (UObject* O : { static_cast<UObject*>(Mesh), static_cast<UObject*>(Skel) })
+		{
+			UPackage* P = O->GetPackage();
+			P->MarkPackageDirty();
+			const FString File = FPackageName::LongPackageNameToFilename(P->GetName(), FPackageName::GetAssetPackageExtension());
+			FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*File, false);
+			FSavePackageArgs Args;
+			Args.TopLevelFlags = RF_Public | RF_Standalone;
+			bOk &= UPackage::SavePackage(P, O, *File, Args);
+		}
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[SHARE] %s -> %s: %d huesos, %d en común, %d corridos, listo %d"), *Mesh->GetName(), *Skel->GetName(), R.GetNum(), Common, Moved, bOk);
+}
+static FAutoConsoleCommand GShareSkeletonCommand(TEXT("cg_shareSkeleton"), TEXT("cg_shareSkeleton <malla> <malla modelo>: usa el esqueleto de la otra malla."), FConsoleCommandWithArgsDelegate::CreateStatic(&ShareSkeleton));
+
 #endif
