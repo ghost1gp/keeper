@@ -1104,3 +1104,5 @@ Aro de la MP5 contra MW19 (`2026-12-26 21-04-33.mp4`, 44,8-46,7 s, cg_fov 90; px
 - Trote de la MP5: `cg_vmBobHipScaleX` 1,53 y `cg_vmBobHipScaleY` 2,35. Medido con 1,55 / 2,37: x1 17,2, y2 11,4 a -166°, y1 1,8 (video: 16,8,
   11,0 a -160°, 2,6).
 - Los pasos se detectan en trote y sprint con las cinco armas (período 0,29-0,38 s).
+- Comprobación final: con `cg_vmBobSync 0` y `cg_headBobScale 0`, el orden viejo y el nuevo dan los mismos números en `hands` y `hands_m4`, y
+  a 0,1 px en la repetición `rec_sesion_20261129_055835`. Línea base actualizada el 2026-12-29.

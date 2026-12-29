@@ -37,5 +37,8 @@ sin pared. Los demás lo ven por `TPAnimState.ActionVariant` (variante en los 4 
 - Clips de puños: en primera persona los impares son la mano izquierda; en tercera, los pares. La variante (desde 0) coincide en los dos.
 
 ## Pruebas
-- `cg_melee [alt]`, `cg_meleeDebug 1` (línea del golpe y `[MELEE]` en el log), `cg_meleeCam`, `cg_meleeTurn`, `snd_meleeVolume`.
+- `cg_melee [alt]`, `cg_meleeDebug 1` (línea del golpe y `[MELEE]` en el log), `cg_meleeCam` (multiplica a `cg_clipCam`, 0,62: cuánto del giro de `tag_camera` se ve, como en MW19), `cg_meleeTurn`, `snd_meleeVolume`.
 - `cg_autoTest`: `melee`, `melee_alt`, `slot3`, `slot4`, `melee@0.3`. En red: `signal=<nombre>` y `waitsignal=<nombre>` sincronizan las dos instancias.
+
+FOV de cadera de cuchillo y puños: `HipViewmodelFOV` 85 (antes 70), así entran las dos manos. Esprintando asoman de a una y un instante por
+paso; es lo que hace el clip de MWIII y no hay video de referencia para compararlo.
