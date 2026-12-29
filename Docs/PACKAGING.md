@@ -35,7 +35,7 @@
 - Arranque hasta el menú: 27-33 s desde el disco mecánico.
 
 ## Segunda versión (2026-12-29, con el sprint nuevo)
-- Development, `-Rapido`: unos 25 min. Shipping con lo ya cocinado (`-Conf Shipping -SoloArmar`): unos 9 min; 3,5 GB.
+- Development, `-Rapido`: 15 min. Shipping con lo ya cocinado (`-Conf Shipping -SoloArmar`): unos 9 min; 3,5 GB.
 - Hasta el menú y cerrar: 34 s la primera vez desde el disco mecánico, 9 s desde un SSD (copia recién hecha), 7-8 s con todo en memoria.
 - Disparos y recargas de las tres armas a 0,3 dB o menos del editor. Dos jugadores en red, campo de tiro y partida: bien.
 - Shipping probado sin consola, manejando la ventana con teclas: imagen de arranque, menú, partida con bots, pausa. El primer arranque abre
