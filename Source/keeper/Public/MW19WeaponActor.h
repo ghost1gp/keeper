@@ -122,6 +122,7 @@ public:
 	// si esa pieza no tiene el hueso, cae al Receiver.
 	UFUNCTION(BlueprintPure, Category = "Weapon|Align")
 	FTransform GetAimFocusTransform() const;
+	mutable bool bNoSightWarned = false;
 
 	// Todos los mesh components del arma (Receiver + cada pieza equipada) — usalo para
 	// poblar listas de visibilidad como ShowOnlyComponents de un SceneCaptureComponent2D,

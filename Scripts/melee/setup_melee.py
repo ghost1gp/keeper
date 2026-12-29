@@ -84,6 +84,7 @@ def weapon(name, title, mesh, anims, icon, melee, cues):
     w.set_editor_property('arms_anim_set', anims)
     w.set_editor_property('hud_icon', unreal.load_asset('/Game/_main/ui/hud/weapons/' + icon))
     w.set_editor_property('has_left_hand_grip', False)
+    w.set_editor_property('hip_viewmodel_fov', 85.0)  # el encuadre de MW19 a cg_fov 90 (medido con la MP5 y la M4): entran las dos manos
     w.set_editor_property('base_magazine_capacity', 1)
     w.set_editor_property('action_sounds', [c for c in cues if c])
     w.set_editor_property('melee', melee)

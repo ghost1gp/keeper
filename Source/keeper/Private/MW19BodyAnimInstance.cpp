@@ -2362,7 +2362,9 @@ void UMW19BodyAnimInstance::SampleVM(const FMW19AnimTriplet* Trip, float Time, f
 	VMDRot.Init(FQuat::Identity, N);
 	VMTouched.Init(0, N);
 	bool bAny = false;
-	for (UAnimSequence* Seq : { Trip->Base.Get(), Trip->PoseL.Get(), Trip->PoseR.Get() })
+	// Correr: el ciclo va sobre el offset, como en los brazos (cg_abpLoopOnOffset, MW19EditorTools.cpp).
+	const bool bLoopOnOffset = Trip == VMBase[2] && Trip->PoseR;
+	for (UAnimSequence* Seq : { Trip->Base.Get(), bLoopOnOffset ? Trip->PoseR.Get() : Trip->PoseL.Get(), bLoopOnOffset ? Trip->PoseL.Get() : Trip->PoseR.Get() })
 	{
 		const FMW19BakedClip* Clip = GetVMClip(Seq);
 		if (!Clip || Clip->NumFrames == 0) continue;

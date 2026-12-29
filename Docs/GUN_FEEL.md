@@ -449,8 +449,8 @@ Ciclo medido cuadro a cuadro (00-10-11 slide, 00-10-29 slide cancel):
 | Salida cancelada | 0,13-0,23 s | 0,17 s (`cg_slideCancelTime`) |
 | Cámara baja | ~0,4 s, ojo a ~0,6 de la altura de pie | 0,4 s (`cg_slideDownTime`), 150 -> 100 cm |
 
-Cancela: salto, sprint o apretar agacharse otra vez. Pendiente: el sprint de keeper deja el arma casi fuera de pantalla;
-en MW19 es la pose acostada, así que la transición desde/hacia el sprint no es igual. Con `cg_slideInDip` < 1 se ve la
+Cancela: salto, sprint o apretar agacharse otra vez. El sprint ya es la pose acostada
+de MW19 (ver "Sprint: orden de las capas", al final). Con `cg_slideInDip` < 1 se ve la
 culata cruzar la cámara por esa misma razón.
 
 ## Lo que queda global a propósito
@@ -1062,3 +1062,45 @@ En MW el poste casi no se mueve y el aro se balancea alrededor. keeper tenía lo
 - La primera marca de bala de cada sesión salía un cuadro como un cuadrado negro: el motor arma el material de una calcomanía recién cuando la dibuja. `MW19Effects::WarmMarks` dibuja una de cada
   clase en el aire, donde no se ve, al aparecer.
 - El fogonazo alumbra también las piernas en primera persona, y la luz de las piernas toma el color del sol después de cruzar la atmósfera (proto: 0,90 / 0,79 / 0,63; antes, blanca).
+
+## Sprint: orden de las capas y cámara de los clips (2026-12-29)
+
+**Orden.** Los clips `*_loop`, `*_offset_additive` y `*_to_*` de IW se componen reposo × offset × ciclo. `ABP_Arms` los sumaba reposo ×
+ciclo × offset (el nodo MDA suma en el orden de sus pines). Los estados Walk, Jog, Sprint y SuperSprint se dieron vuelta con
+`cg_abpLoopOnOffset` (`cg_abpLoopOnOffset mirar` solo los lista); las transiciones, en `UpdateLocomotionTransition` /
+`GetActionLayerWeight`; el cuerpo de tercera persona, en `SampleVM`.
+
+Aro de la MP5 contra MW19 (`2026-12-26 21-04-33.mp4`, 44,8-46,7 s, cg_fov 90; px a 1080p desde el centro de la pantalla):
+
+| | x | y | error medio del recorrido |
+|---|---|---|---|
+| MW19 | -515 a -158 | 277 a 382 | |
+| antes | -490 a -113 | 244 a 536 | 105 |
+| orden de IW | -564 a -154 | 304 a 413 | 49 |
+| + sin stride al esprintar + ritmo 0,93 | -540 a -152 | 287 a 392 | 33 |
+
+- `cg_weaponStrideSprint` 0: al esprintar el arma la lleva el clip solo; el desfase del stride la corría 27 px a la izquierda y 25 abajo.
+- `cg_vmSprintLoopRate` 0,93 (armas con `bHipJogArc`, la MP5): igual que `cg_vmJogLoopRate` 0,8. Las dos son la velocidad del jugador
+  sobre ~6,1 m/s.
+- Trote: el salto vertical de un paso sí y otro no (y 1×) casi desaparece solo: M4 23,8 → 4,2 px, Kastov 18,8 → 3,6. La MP5 se volvió a
+  resolver contra el video (x1 16,8 / y2 11,0∠-160 / y1 2,6): `cg_vmBobHipScaleX` 1,57, `ScaleY` 2,25, `VertPhase` -1,53, `Vert1x` 0,52,
+  `Vert1xPhase` -1,21.
+
+**Cámara de los clips.** En IW la cámara es tag_view × tag_camera y el arma cuelga de tag_view.
+- *Avance.* Los `sprint_loop` y `super_sprint_loop` de MWIII (M4, Kastov, cuchillo, puños) mueven la cámara hasta 7,7 cm junto con el
+  arma; sin descontarla el arma se paseaba eso de más. `Scripts/anim/bake_clip_camera.py` la pasa a tag_ads con el signo cambiado.
+- *Giro.* Recargar, inspeccionar, sacar y guardar traen hasta 7° de giro que keeper no mostraba. MW19 muestra el 62 %: medido con el
+  fondo de `mp5-all-basics.mp4` (79-82,5 s, recarga en vacío de la MP5), 0,61 / 0,62 / 0,62 en guiñada, cabeceo y roll, error 0,15°.
+  `cg_clipCam` 0,62 (`UpdateActionCamera`); vale también para los golpes, que antes iban al 100 %.
+
+`HipViewmodelFOV` 85 también en el cuchillo y los puños: con 70 la mano izquierda quedaba fuera de cuadro.
+
+### Revisión de las pruebas que se movieron (2026-12-29)
+
+- `movement.ads_walk`, `hands*.c3_ads_jump` y `hands_m4.c1_air_ads_fire` cambiaron 3-6 px. **El ADS no cambió**: es el mismo vaivén empezado
+  en otro punto. La fase del paso sale de las muñecas en el trote y con el orden nuevo pisan en otro momento. Caminando hacia atrás en ADS, la
+  diferencia media del aro es 4,99 px cuadro a cuadro y 0,24 px corriendo la serie 24 cuadros. Con el ABP viejo vuelve el número exacto de antes;
+  `cg_clipCam`, `cg_weaponStrideSprint`, `cg_vmSprintLoopRate` y `cg_vmBob*` no influyen. La línea base queda por actualizar.
+- Trote de la MP5: `cg_vmBobHipScaleX` 1,53 y `cg_vmBobHipScaleY` 2,35. Medido con 1,55 / 2,37: x1 17,2, y2 11,4 a -166°, y1 1,8 (video: 16,8,
+  11,0 a -160°, 2,6).
+- Los pasos se detectan en trote y sprint con las cinco armas (período 0,29-0,38 s).

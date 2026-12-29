@@ -1077,6 +1077,7 @@ private:
 	FVector2D WeaponTurnStride = FVector2D::ZeroVector; // stride virtual por giro (X yaw→lateral, Y pitch→vertical), pulgadas/s
 	FVector2D LastTurnRateDegPerSec = FVector2D::ZeroVector; // giro de la cámara (yaw, pitch) en °/s, lo llena el Tick
 	FVector2D WeaponStrideVelocity = FVector2D::ZeroVector; // pulgadas/s locales (X adelante, Y derecha), con tope y suavizado
+	float WeaponStrideSprintW = 0.f; // 1 = esprintando (el stride se apaga: el arma la lleva el clip), suavizado
 
 	// Giro de la cámara del frame anterior (para la velocidad de giro que atenúa el sway idle).
 	FRotator PreviousControlRotationForMotion = FRotator::ZeroRotator;

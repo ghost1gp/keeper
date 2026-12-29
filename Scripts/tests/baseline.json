@@ -1,251 +1,7 @@
 ﻿{
-    "updated":  "2026-12-29 10:35",
+    "updated":  "2026-12-29 11:41",
     "note":  "Linea base de Scripts/tests/run_tests.ps1. Solo la actualiza Opus despues de revisar un cambio.",
     "metrics":  {
-                    "replays.rec_selftest.anim_pop":  {
-                                                          "value":  11.3174,
-                                                          "tol":  2.82935
-                                                      },
-                    "replays.rec_selftest.audio_maxch":  {
-                                                             "value":  128,
-                                                             "tol":  0
-                                                         },
-                    "replays.rec_selftest.frames":  {
-                                                        "value":  400,
-                                                        "tol":  "inf"
-                                                    },
-                    "replays.rec_selftest.gun_pop":  {
-                                                         "value":  10.3027,
-                                                         "tol":  2.575675
-                                                     },
-                    "replays.rec_selftest.hand_max":  {
-                                                          "value":  1.8362,
-                                                          "tol":  0.5
-                                                      },
-                    "replays.rec_selftest.hand_mean":  {
-                                                           "value":  0.0556,
-                                                           "tol":  0.1
-                                                       },
-                    "replays.rec_selftest.hand_pop":  {
-                                                          "value":  10.2124,
-                                                          "tol":  2.5531
-                                                      },
-                    "replays.rec_selftest.move_air_time":  {
-                                                               "value":  0.65,
-                                                               "tol":  0.065
-                                                           },
-                    "replays.rec_selftest.move_dist":  {
-                                                           "value":  2080.8286,
-                                                           "tol":  104.04142999999999
-                                                       },
-                    "replays.rec_selftest.move_rise":  {
-                                                           "value":  102.4155,
-                                                           "tol":  5.120775
-                                                       },
-                    "replays.rec_selftest.move_slide_time":  {
-                                                                 "value":  0.4,
-                                                                 "tol":  0.05
-                                                             },
-                    "replays.rec_selftest.move_speed_max":  {
-                                                                "value":  891.3333,
-                                                                "tol":  44.566665
-                                                            },
-                    "replays.rec_selftest.recoil_pitch_end":  {
-                                                                  "value":  1.7649,
-                                                                  "tol":  0.17789
-                                                              },
-                    "replays.rec_selftest.recoil_pitch_peak":  {
-                                                                   "value":  12.3142,
-                                                                   "tol":  1.2411500000000002
-                                                               },
-                    "replays.rec_selftest.recoil_yaw_end":  {
-                                                                "value":  91.9699,
-                                                                "tol":  9.19935
-                                                            },
-                    "replays.rec_selftest.rel_pop":  {
-                                                         "value":  1.1897,
-                                                         "tol":  1.5
-                                                     },
-                    "replays.rec_selftest.shots":  {
-                                                       "value":  17,
-                                                       "tol":  0
-                                                   },
-                    "replays.rec_selftest.sight_osc_x":  {
-                                                             "value":  3.5868,
-                                                             "tol":  1
-                                                         },
-                    "replays.rec_selftest.sight_osc_y":  {
-                                                             "value":  19.0692,
-                                                             "tol":  5.0460400000000005
-                                                         },
-                    "replays.rec_selftest.sight_x":  {
-                                                         "value":  -2.2161,
-                                                         "tol":  1
-                                                     },
-                    "replays.rec_selftest.sight_y":  {
-                                                         "value":  38.0684,
-                                                         "tol":  1
-                                                     },
-                    "replays.rec_selftest.snd_atmo":  {
-                                                          "value":  0,
-                                                          "tol":  0
-                                                      },
-                    "replays.rec_selftest.snd_dry":  {
-                                                         "value":  0,
-                                                         "tol":  0
-                                                     },
-                    "replays.rec_selftest.snd_first":  {
-                                                           "value":  2,
-                                                           "tol":  0
-                                                       },
-                    "replays.rec_selftest.snd_lastclick":  {
-                                                               "value":  0,
-                                                               "tol":  0
-                                                           },
-                    "replays.rec_selftest.snd_lastfire":  {
-                                                              "value":  0,
-                                                              "tol":  0
-                                                          },
-                    "replays.rec_selftest.snd_shots":  {
-                                                           "value":  17,
-                                                           "tol":  0
-                                                       },
-                    "replays.rec_selftest.spread_px":  {
-                                                           "value":  103.6656,
-                                                           "tol":  1
-                                                       },
-                    "replays.rec_selftest.spread_px_max":  {
-                                                               "value":  254.9311,
-                                                               "tol":  1
-                                                           },
-                    "replays.rec_sesion_20261129_055835.ads_first":  {
-                                                                         "value":  1.1525,
-                                                                         "tol":  0.03
-                                                                     },
-                    "replays.rec_sesion_20261129_055835.ads_peak":  {
-                                                                        "value":  1.9619,
-                                                                        "tol":  0.03
-                                                                    },
-                    "replays.rec_sesion_20261129_055835.ads_trough":  {
-                                                                          "value":  0.958,
-                                                                          "tol":  0.03
-                                                                      },
-                    "replays.rec_sesion_20261129_055835.anim_pop":  {
-                                                                        "value":  17.7686,
-                                                                        "tol":  4.44215
-                                                                    },
-                    "replays.rec_sesion_20261129_055835.audio_maxch":  {
-                                                                           "value":  128,
-                                                                           "tol":  0
-                                                                       },
-                    "replays.rec_sesion_20261129_055835.frames":  {
-                                                                      "value":  4082,
-                                                                      "tol":  "inf"
-                                                                  },
-                    "replays.rec_sesion_20261129_055835.gun_pop":  {
-                                                                       "value":  17.0649,
-                                                                       "tol":  4.339875
-                                                                   },
-                    "replays.rec_sesion_20261129_055835.hand_max":  {
-                                                                        "value":  15.5206,
-                                                                        "tol":  3.8801
-                                                                    },
-                    "replays.rec_sesion_20261129_055835.hand_mean":  {
-                                                                         "value":  0.2516,
-                                                                         "tol":  0.1
-                                                                     },
-                    "replays.rec_sesion_20261129_055835.hand_pop":  {
-                                                                        "value":  16.7445,
-                                                                        "tol":  4.19695
-                                                                    },
-                    "replays.rec_sesion_20261129_055835.move_air_time":  {
-                                                                             "value":  15.5999,
-                                                                             "tol":  1.55999
-                                                                         },
-                    "replays.rec_sesion_20261129_055835.move_dist":  {
-                                                                         "value":  35630.3555,
-                                                                         "tol":  1781.517775
-                                                                     },
-                    "replays.rec_sesion_20261129_055835.move_rise":  {
-                                                                         "value":  107.7778,
-                                                                         "tol":  5.386595
-                                                                     },
-                    "replays.rec_sesion_20261129_055835.move_slide_time":  {
-                                                                               "value":  7.6667,
-                                                                               "tol":  0.76667
-                                                                           },
-                    "replays.rec_sesion_20261129_055835.move_speed_max":  {
-                                                                              "value":  891.3333,
-                                                                              "tol":  44.566665
-                                                                          },
-                    "replays.rec_sesion_20261129_055835.recoil_pitch_end":  {
-                                                                                "value":  -7.759,
-                                                                                "tol":  0.78471
-                                                                            },
-                    "replays.rec_sesion_20261129_055835.recoil_pitch_peak":  {
-                                                                                 "value":  -16.9441,
-                                                                                 "tol":  1.70021
-                                                                             },
-                    "replays.rec_sesion_20261129_055835.recoil_yaw_end":  {
-                                                                              "value":  57.0327,
-                                                                              "tol":  5.76752
-                                                                          },
-                    "replays.rec_sesion_20261129_055835.rel_pop":  {
-                                                                       "value":  10.0525,
-                                                                       "tol":  2.513125
-                                                                   },
-                    "replays.rec_sesion_20261129_055835.shots":  {
-                                                                     "value":  100,
-                                                                     "tol":  0
-                                                                 },
-                    "replays.rec_sesion_20261129_055835.sight_osc_x":  {
-                                                                           "value":  20.0197,
-                                                                           "tol":  5.24374
-                                                                       },
-                    "replays.rec_sesion_20261129_055835.sight_osc_y":  {
-                                                                           "value":  49.852,
-                                                                           "tol":  11.9574
-                                                                       },
-                    "replays.rec_sesion_20261129_055835.sight_x":  {
-                                                                       "value":  0.0109,
-                                                                       "tol":  1
-                                                                   },
-                    "replays.rec_sesion_20261129_055835.sight_y":  {
-                                                                       "value":  8.1782,
-                                                                       "tol":  1
-                                                                   },
-                    "replays.rec_sesion_20261129_055835.snd_atmo":  {
-                                                                        "value":  0,
-                                                                        "tol":  0
-                                                                    },
-                    "replays.rec_sesion_20261129_055835.snd_dry":  {
-                                                                       "value":  1,
-                                                                       "tol":  0
-                                                                   },
-                    "replays.rec_sesion_20261129_055835.snd_first":  {
-                                                                         "value":  13,
-                                                                         "tol":  0
-                                                                     },
-                    "replays.rec_sesion_20261129_055835.snd_lastclick":  {
-                                                                             "value":  3,
-                                                                             "tol":  0
-                                                                         },
-                    "replays.rec_sesion_20261129_055835.snd_lastfire":  {
-                                                                            "value":  2,
-                                                                            "tol":  0
-                                                                        },
-                    "replays.rec_sesion_20261129_055835.snd_shots":  {
-                                                                         "value":  100,
-                                                                         "tol":  0
-                                                                     },
-                    "replays.rec_sesion_20261129_055835.spread_px":  {
-                                                                         "value":  75.6432,
-                                                                         "tol":  1
-                                                                     },
-                    "replays.rec_sesion_20261129_055835.spread_px_max":  {
-                                                                             "value":  190.1256,
-                                                                             "tol":  1
-                                                                         },
                     "hands.base_ads.anim_pop":  {
                                                     "value":  1.7911,
                                                     "tol":  1.5
@@ -9149,6 +8905,250 @@
                     "weapon.m_mag.spread_px_max":  {
                                                        "value":  57.5448,
                                                        "tol":  1
-                                                   }
+                                                   },
+                    "replays.rec_selftest.anim_pop":  {
+                                                          "value":  11.2589,
+                                                          "tol":  2.82935
+                                                      },
+                    "replays.rec_selftest.audio_maxch":  {
+                                                             "value":  128,
+                                                             "tol":  0
+                                                         },
+                    "replays.rec_selftest.frames":  {
+                                                        "value":  400,
+                                                        "tol":  "inf"
+                                                    },
+                    "replays.rec_selftest.gun_pop":  {
+                                                         "value":  11.2043,
+                                                         "tol":  2.575675
+                                                     },
+                    "replays.rec_selftest.hand_max":  {
+                                                          "value":  0.048,
+                                                          "tol":  0.5
+                                                      },
+                    "replays.rec_selftest.hand_mean":  {
+                                                           "value":  0.0014,
+                                                           "tol":  0.1
+                                                       },
+                    "replays.rec_selftest.hand_pop":  {
+                                                          "value":  11.2576,
+                                                          "tol":  2.5531
+                                                      },
+                    "replays.rec_selftest.move_air_time":  {
+                                                               "value":  0.6,
+                                                               "tol":  0.065
+                                                           },
+                    "replays.rec_selftest.move_dist":  {
+                                                           "value":  1647.6566,
+                                                           "tol":  104.04142999999999
+                                                       },
+                    "replays.rec_selftest.move_rise":  {
+                                                           "value":  66.0487,
+                                                           "tol":  5.120775
+                                                       },
+                    "replays.rec_selftest.move_slide_time":  {
+                                                                 "value":  0.4,
+                                                                 "tol":  0.05
+                                                             },
+                    "replays.rec_selftest.move_speed_max":  {
+                                                                "value":  888.9333,
+                                                                "tol":  44.566665
+                                                            },
+                    "replays.rec_selftest.recoil_pitch_end":  {
+                                                                  "value":  1.4939,
+                                                                  "tol":  0.17789
+                                                              },
+                    "replays.rec_selftest.recoil_pitch_peak":  {
+                                                                   "value":  7.7932,
+                                                                   "tol":  1.2411500000000002
+                                                               },
+                    "replays.rec_selftest.recoil_yaw_end":  {
+                                                                "value":  91.9304,
+                                                                "tol":  9.19935
+                                                            },
+                    "replays.rec_selftest.rel_pop":  {
+                                                         "value":  0.7491,
+                                                         "tol":  1.5
+                                                     },
+                    "replays.rec_selftest.shots":  {
+                                                       "value":  14,
+                                                       "tol":  0
+                                                   },
+                    "replays.rec_selftest.sight_osc_x":  {
+                                                             "value":  4.381,
+                                                             "tol":  1
+                                                         },
+                    "replays.rec_selftest.sight_osc_y":  {
+                                                             "value":  95.5647,
+                                                             "tol":  5.0460400000000005
+                                                         },
+                    "replays.rec_selftest.sight_x":  {
+                                                         "value":  -3.4963,
+                                                         "tol":  1
+                                                     },
+                    "replays.rec_selftest.sight_y":  {
+                                                         "value":  80.5744,
+                                                         "tol":  1
+                                                     },
+                    "replays.rec_selftest.snd_atmo":  {
+                                                          "value":  14,
+                                                          "tol":  0
+                                                      },
+                    "replays.rec_selftest.snd_dry":  {
+                                                         "value":  0,
+                                                         "tol":  0
+                                                     },
+                    "replays.rec_selftest.snd_first":  {
+                                                           "value":  2,
+                                                           "tol":  0
+                                                       },
+                    "replays.rec_selftest.snd_lastclick":  {
+                                                               "value":  0,
+                                                               "tol":  0
+                                                           },
+                    "replays.rec_selftest.snd_lastfire":  {
+                                                              "value":  0,
+                                                              "tol":  0
+                                                          },
+                    "replays.rec_selftest.snd_shots":  {
+                                                           "value":  14,
+                                                           "tol":  0
+                                                       },
+                    "replays.rec_selftest.spread_px":  {
+                                                           "value":  35.1778,
+                                                           "tol":  1
+                                                       },
+                    "replays.rec_selftest.spread_px_max":  {
+                                                               "value":  57.739,
+                                                               "tol":  1
+                                                           },
+                    "replays.rec_sesion_20261129_055835.ads_first":  {
+                                                                         "value":  2.1883,
+                                                                         "tol":  0.03
+                                                                     },
+                    "replays.rec_sesion_20261129_055835.ads_peak":  {
+                                                                        "value":  3.4536,
+                                                                        "tol":  0.03
+                                                                    },
+                    "replays.rec_sesion_20261129_055835.ads_trough":  {
+                                                                          "value":  0.8511,
+                                                                          "tol":  0.03
+                                                                      },
+                    "replays.rec_sesion_20261129_055835.anim_pop":  {
+                                                                        "value":  17.7752,
+                                                                        "tol":  4.44215
+                                                                    },
+                    "replays.rec_sesion_20261129_055835.audio_maxch":  {
+                                                                           "value":  128,
+                                                                           "tol":  0
+                                                                       },
+                    "replays.rec_sesion_20261129_055835.frames":  {
+                                                                      "value":  4082,
+                                                                      "tol":  "inf"
+                                                                  },
+                    "replays.rec_sesion_20261129_055835.gun_pop":  {
+                                                                       "value":  18.1878,
+                                                                       "tol":  4.339875
+                                                                   },
+                    "replays.rec_sesion_20261129_055835.hand_max":  {
+                                                                        "value":  3.5512,
+                                                                        "tol":  3.8801
+                                                                    },
+                    "replays.rec_sesion_20261129_055835.hand_mean":  {
+                                                                         "value":  0.006,
+                                                                         "tol":  0.1
+                                                                     },
+                    "replays.rec_sesion_20261129_055835.hand_pop":  {
+                                                                        "value":  19.2761,
+                                                                        "tol":  4.19695
+                                                                    },
+                    "replays.rec_sesion_20261129_055835.move_air_time":  {
+                                                                             "value":  14.5,
+                                                                             "tol":  1.55999
+                                                                         },
+                    "replays.rec_sesion_20261129_055835.move_dist":  {
+                                                                         "value":  30051.3555,
+                                                                         "tol":  1781.517775
+                                                                     },
+                    "replays.rec_sesion_20261129_055835.move_rise":  {
+                                                                         "value":  72.9998,
+                                                                         "tol":  5.386595
+                                                                     },
+                    "replays.rec_sesion_20261129_055835.move_slide_time":  {
+                                                                               "value":  6.55,
+                                                                               "tol":  0.76667
+                                                                           },
+                    "replays.rec_sesion_20261129_055835.move_speed_max":  {
+                                                                              "value":  888.9333,
+                                                                              "tol":  44.566665
+                                                                          },
+                    "replays.rec_sesion_20261129_055835.recoil_pitch_end":  {
+                                                                                "value":  -8.9329,
+                                                                                "tol":  0.78471
+                                                                            },
+                    "replays.rec_sesion_20261129_055835.recoil_pitch_peak":  {
+                                                                                 "value":  -22.5104,
+                                                                                 "tol":  1.70021
+                                                                             },
+                    "replays.rec_sesion_20261129_055835.recoil_yaw_end":  {
+                                                                              "value":  56.4004,
+                                                                              "tol":  5.76752
+                                                                          },
+                    "replays.rec_sesion_20261129_055835.rel_pop":  {
+                                                                       "value":  10.7582,
+                                                                       "tol":  2.513125
+                                                                   },
+                    "replays.rec_sesion_20261129_055835.shots":  {
+                                                                     "value":  98,
+                                                                     "tol":  0
+                                                                 },
+                    "replays.rec_sesion_20261129_055835.sight_osc_x":  {
+                                                                           "value":  27.9559,
+                                                                           "tol":  5.24374
+                                                                       },
+                    "replays.rec_sesion_20261129_055835.sight_osc_y":  {
+                                                                           "value":  113.4076,
+                                                                           "tol":  11.9574
+                                                                       },
+                    "replays.rec_sesion_20261129_055835.sight_x":  {
+                                                                       "value":  1.8086,
+                                                                       "tol":  1
+                                                                   },
+                    "replays.rec_sesion_20261129_055835.sight_y":  {
+                                                                       "value":  52.671,
+                                                                       "tol":  1
+                                                                   },
+                    "replays.rec_sesion_20261129_055835.snd_atmo":  {
+                                                                        "value":  98,
+                                                                        "tol":  0
+                                                                    },
+                    "replays.rec_sesion_20261129_055835.snd_dry":  {
+                                                                       "value":  0,
+                                                                       "tol":  0
+                                                                   },
+                    "replays.rec_sesion_20261129_055835.snd_first":  {
+                                                                         "value":  14,
+                                                                         "tol":  0
+                                                                     },
+                    "replays.rec_sesion_20261129_055835.snd_lastclick":  {
+                                                                             "value":  1,
+                                                                             "tol":  0
+                                                                         },
+                    "replays.rec_sesion_20261129_055835.snd_lastfire":  {
+                                                                            "value":  0,
+                                                                            "tol":  0
+                                                                        },
+                    "replays.rec_sesion_20261129_055835.snd_shots":  {
+                                                                         "value":  98,
+                                                                         "tol":  0
+                                                                     },
+                    "replays.rec_sesion_20261129_055835.spread_px":  {
+                                                                         "value":  37.0658,
+                                                                         "tol":  1
+                                                                     },
+                    "replays.rec_sesion_20261129_055835.spread_px_max":  {
+                                                                             "value":  120.571,
+                                                                             "tol":  1
+                                                                         }
                 }
 }

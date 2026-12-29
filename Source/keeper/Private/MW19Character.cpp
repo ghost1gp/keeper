@@ -2511,6 +2511,9 @@ void AMW19Character::Input_Fire()
 		return;
 	}
 
+	// Al reproducir una grabación, cada tiro arranca con su propia semilla: el azar del motor lo gastan también efectos y
+	// sonidos, en cantidad distinta cada vez, y un retroceso apenas distinto terminaba en otro lugar del mapa.
+	if (bInputReplayActive) FMath::RandInit(ReplayStart.Seed + 7919 * TPAnimState.FireCount);
 	const FVector2D ShotRecoil = WeaponComponent->FireShot();
 	if (UMW19WeaponAnimInstance* KickAnim = GetArmsAnimInstance()) KickAnim->SetFireKickDeg(FMath::Abs(ShotRecoil.Y));
 	if (SlidePhase != 0) bSlideFired = true; // disparar saca el arma del gesto de slide a la pose de cadera

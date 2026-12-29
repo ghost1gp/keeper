@@ -866,6 +866,56 @@ static void DumpABP(const TArray<FString>& Args)
 static FAutoConsoleCommand GDumpABPCommand(TEXT("cg_dumpABP"), TEXT("Lista nodos, transiciones y mezclas de ABP_Arms en el log ([ABPDUMP])."),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&DumpABP));
 
+// El nodo MDA suma en orden (Base x Poses_0 x Poses_1) y el orden importa: el ciclo de caminar, trotar y correr de IW está hecho sobre
+// el reposo YA corrido por su offset. Los estados lo tenían al revés (el ciclo antes que el offset); medido en los clips, con el orden
+// de IW la mano izquierda deja de despegarse del arma al correr (vaivén en la M4 3,1 -> 1,8 cm) y el arma sube y baja la mitad.
+// cg_abpLoopOnOffset [mirar]: en los estados de ABP_Arms el offset (PoseR) pasa a la primera capa y el ciclo (PoseL) a la segunda.
+static void AbpLoopOnOffset(const TArray<FString>& Args)
+{
+	const bool bLook = Args.Num() > 0 && Args[0] == TEXT("mirar");
+	UAnimBlueprint* ABP = LoadObject<UAnimBlueprint>(nullptr, TEXT("/Game/_main/placeholder/anim/agent/ABP_Arms.ABP_Arms"));
+	if (!ABP) { UE_LOG(LogKeeper, Error, TEXT("[ABPEDIT] no encontré ABP_Arms")); return; }
+	// Campo del triplete (Base, PoseL, PoseR...) que alimenta al reproductor conectado a este pin de pose.
+	auto LayerOf = [](const UEdGraphPin* PosePin) -> FString
+	{
+		if (PosePin->LinkedTo.Num() != 1) return TEXT("-");
+		for (const UEdGraphPin* P : PosePin->LinkedTo[0]->GetOwningNode()->Pins)
+		{
+			if (P->Direction == EGPD_Input && P->PinName == TEXT("Sequence") && P->LinkedTo.Num() == 1) return P->LinkedTo[0]->PinName.ToString();
+		}
+		return TEXT("?");
+	};
+	int32 Swapped = 0;
+	TArray<UEdGraph*> Graphs; ABP->GetAllGraphs(Graphs);
+	for (UEdGraph* G : Graphs)
+	{
+		const FString Name = G->GetName();
+		const bool bLoopState = Name == TEXT("Walk") || Name == TEXT("Jog") || Name == TEXT("Sprint") || Name == TEXT("SuperSprint");
+		for (UEdGraphNode* N : G->Nodes)
+		{
+			if (!N || N->GetClass()->GetName() != TEXT("AnimGraphNode_MDA")) continue;
+			UEdGraphPin* P0 = N->FindPin(TEXT("Poses_0")); UEdGraphPin* P1 = N->FindPin(TEXT("Poses_1"));
+			if (!P0 || !P1) continue;
+			UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT] %s %s: %s, %s"), *Name, *N->GetName(), *LayerOf(P0), *LayerOf(P1));
+			if (bLook || !bLoopState || LayerOf(P0) != TEXT("PoseL") || LayerOf(P1) != TEXT("PoseR")) continue;
+			UEdGraphPin* L = P0->LinkedTo[0]; UEdGraphPin* R = P1->LinkedTo[0];
+			P0->BreakAllPinLinks(); P1->BreakAllPinLinks();
+			R->MakeLinkTo(P0); L->MakeLinkTo(P1);
+			++Swapped;
+			UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT]   queda: %s, %s"), *LayerOf(P0), *LayerOf(P1));
+		}
+	}
+	if (Swapped == 0) { UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT] nada que cambiar")); return; }
+	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(ABP);
+	FKismetEditorUtilities::CompileBlueprint(ABP);
+	UPackage* Pkg = ABP->GetOutermost();
+	FSavePackageArgs SaveArgs; SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+	const bool bOk = UPackage::SavePackage(Pkg, ABP, *FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension()), SaveArgs);
+	UE_LOG(LogKeeper, Display, TEXT("[ABPEDIT] %d estados cambiados. Estado=%d Guardado=%d"), Swapped, (int32)ABP->Status, bOk);
+}
+static FAutoConsoleCommand GAbpLoopOnOffsetCommand(TEXT("cg_abpLoopOnOffset"), TEXT("Orden de las capas de caminar, trotar y correr en ABP_Arms: el ciclo sobre el offset. cg_abpLoopOnOffset [mirar]"),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&AbpLoopOnOffset));
+
 // cg_abpBlendPolish: todas las transiciones de la máquina de estados pasan a Inercialización (las resuelve el Dead
 // Blending del final del ABP) con curva Hermite (ease-in/out) y tiempo por contexto; los Blend List también.
 static void AbpBlendPolish(const TArray<FString>& Args)

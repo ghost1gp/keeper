@@ -419,16 +419,16 @@ float UMW19WeaponAnimInstance::GetActionLayerWeight(int32 Layer) const
 	const FMW19AnimTriplet Triplet = GetCurrentActionTriplet();
 	if (CurrentAction == EMW19WeaponAction::LocomotionTransition)
 	{
-		// En las transiciones de locomoción la capa 1 (PoseR) lleva el offset del estado de ORIGEN y
-		// la capa 2 (Recoil) el del estado de DESTINO: se cruzan a lo largo del clip, así el offset no
-		// salta al terminar (antes: jog_to_sprint terminaba con el offset del jog y el sprint lo cambiaba).
+		// En las transiciones de locomoción la capa 0 (PoseL) lleva el offset del estado de ORIGEN, la 1 (PoseR) el del
+		// estado de DESTINO y la 2 (Recoil) el clip, que va sobre los dos (el orden de IW, ver cg_abpLoopOnOffset). Los offsets se cruzan a lo
+		// largo del clip, así no saltan al terminar (antes: jog_to_sprint terminaba con el offset del jog).
 		const float Duration = GetActionDuration();
 		const float A = Duration > KINDA_SMALL_NUMBER ? FMath::SmoothStep(0.f, 1.f, FMath::Clamp(ActionTimeElapsed / Duration, 0.f, 1.f)) : 1.f;
 		switch (Layer)
 		{
-		case 0:  return Triplet.PoseL ? 1.f : 0.f;
-		case 1:  return Triplet.PoseR ? (Triplet.Recoil ? 1.f - A : 1.f) : 0.f;
-		case 2:  return Triplet.Recoil ? A : 0.f;
+		case 0:  return Triplet.PoseL ? (Triplet.PoseR ? 1.f - A : 1.f) : 0.f;
+		case 1:  return Triplet.PoseR ? A : 0.f;
+		case 2:  return Triplet.Recoil ? 1.f : 0.f;
 		default: return 0.f;
 		}
 	}
@@ -669,7 +669,8 @@ float UMW19WeaponAnimInstance::GetActionDuration() const
 	{
 		const float L = Triplet.PoseL ? Triplet.PoseL->GetPlayLength() : 0.f;
 		const float R = Triplet.PoseR ? Triplet.PoseR->GetPlayLength() : 0.f;
-		return FMath::Max3(BaseLength, L, R);
+		const float M = CurrentAction == EMW19WeaponAction::LocomotionTransition && Triplet.Recoil ? Triplet.Recoil->GetPlayLength() : 0.f;
+		return FMath::Max3(FMath::Max(BaseLength, M), L, R);
 	}
 	return BaseLength;
 }
@@ -1205,7 +1206,7 @@ void UMW19WeaponAnimInstance::TryPlayLocomotionTransition(EMW19LocomotionAnimSta
 	else if (Clip == &Set->JogToSprint || Clip == &Set->SuperSprintToSprint) EndState = S::Sprint;
 	else if (Clip == &Set->JogToSuperSprint || Clip == &Set->SprintToSuperSprint) EndState = S::SuperSprint;
 
-	// Offset del estado de destino en la capa 2 (se cruza con el de origen, ver GetActionLayerWeight).
+	// Offset del estado de destino en la capa 1 (se cruza con el de origen, ver GetActionLayerWeight).
 	const FMW19AnimTriplet* Target = nullptr;
 	switch (EndState)
 	{
@@ -1221,13 +1222,15 @@ void UMW19WeaponAnimInstance::TryPlayLocomotionTransition(EMW19LocomotionAnimSta
 	LastTransitionTarget = EndState;
 	TransitionDisplayState = (CurrentAction == EMW19WeaponAction::LocomotionTransition && !IsActionPlaying()) ? LocomotionState : From;
 	LocomotionTransitionTriplet = *Clip;
-	LocomotionTransitionTriplet.Recoil = Target ? Target->PoseR : nullptr;
+	LocomotionTransitionTriplet.Recoil = Clip->PoseL;
+	LocomotionTransitionTriplet.PoseL = Clip->PoseR;
+	LocomotionTransitionTriplet.PoseR = Target ? Target->PoseR : nullptr;
 	// Offset de ORIGEN: el del estado real del que salimos. En el AnimSet de la Kastov los clips
-	// sprint_to_* traen el offset del SUPER sprint en PoseR, y eso subía el arma vertical al frenar
+	// sprint_to_* traen el offset del SUPER sprint, y eso subía el arma vertical al frenar
 	// de un sprint normal (el usuario lo veía como "se dispara el super sprint").
 	{
 		const FMW19AnimTriplet* FromLoop = bFromSuper ? &Set->SuperSprintLoop : (bFromSprint ? &Set->SprintLoop : &Set->JogLoop);
-		if (FromLoop->PoseR) { LocomotionTransitionTriplet.PoseR = FromLoop->PoseR; }
+		if (FromLoop->PoseR) { LocomotionTransitionTriplet.PoseL = FromLoop->PoseR; }
 	}
 	// Si la acción anterior (p. ej. un disparo) todavía se está desvaneciendo, la transición la reemplaza de golpe: con
 	// inercia (medido sin ella: 13 cm en un cuadro al esprintar justo después de disparar).

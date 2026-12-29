@@ -456,7 +456,12 @@ FTransform AMW19WeaponActor::GetAimFocusTransform() const
 
 	if (!bFoundFront)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("MW19WeaponActor: no se encontró el hueso delantero '%s'."), *AimFocusBoneName.ToString());
+		// El cuchillo y los puños no tienen miras; en un arma de fuego se avisa una vez (antes, una línea por cuadro).
+		if (!bNoSightWarned && GetReceiverData() && GetReceiverData()->WeaponClass != EMW19WeaponClass::Melee)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("MW19WeaponActor: %s no tiene el hueso delantero '%s'."), *GetReceiverData()->GetName(), *AimFocusBoneName.ToString());
+		}
+		bNoSightWarned = true;
 		return GetMuzzleTransform();
 	}
 

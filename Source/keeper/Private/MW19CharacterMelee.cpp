@@ -27,7 +27,9 @@
 #include "UObject/ObjectKey.h"
 
 static TAutoConsoleVariable<int32> CVarMeleeDebug(TEXT("cg_meleeDebug"), 0, TEXT("1 = [MELEE] de cada golpe (a quién, distancia, clip, tiempos) y dibuja el alcance."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarMeleeCam(TEXT("cg_meleeCam"), 1.f, TEXT("Cuánto de la cámara propia de los clips de golpe (tag_camera) se ve: 1 = como en IW, 0 = la vista no se mueve."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarMeleeCam(TEXT("cg_meleeCam"), 1.f, TEXT("Golpes: multiplica a cg_clipCam y al avance de la cámara del clip. 1 = como en IW, 0 = la vista no se mueve."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarClipCam(TEXT("cg_clipCam"), 0.62f,
+	TEXT("Giro de cámara de los clips de las armas (tag_camera en recargar, inspeccionar, sacar, guardar, golpear): fracción que se ve. MW19: 0,62 (medido en mp5-all-basics.mp4, 79 s, recarga en vacío de la MP5: 0,61 / 0,62 / 0,62 en los tres ejes, error 0,15 grados). 0 = la vista no se mueve."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarMeleeTurn(TEXT("cg_meleeTurn"), 1.f, TEXT("Cuánto gira la vista hacia el otro mientras sale el golpe: 1 = queda mirándolo cuando pega, 0 = no gira."), ECVF_Default);
 
 namespace
@@ -496,9 +498,22 @@ void AMW19Character::UpdateActionCamera()
 	if (!FirstPersonCamera) return;
 	FTransform Want = FTransform::Identity;
 	const UMW19WeaponAnimInstance* AI = GetArmsAnimInstance();
-	const float K = CVarMeleeCam.GetValueOnGameThread();
-	// Los golpes, y sacar y tirar lo que va con dos manos (Raise y golpe al aire del juego de clips del objeto).
-	const bool bHasCam = AI && (UMW19WeaponAnimInstance::IsMeleeAction(AI->CurrentAction) || (AreHandsOnEquipment() && AI->CurrentAction == EMW19WeaponAction::Raise));
+	const bool bMelee = AI && UMW19WeaponAnimInstance::IsMeleeAction(AI->CurrentAction);
+	const float K = bMelee ? CVarMeleeCam.GetValueOnGameThread() : 1.f;
+	bool bHasCam = bMelee;
+	if (AI && !bMelee)
+	{
+		switch (AI->CurrentAction)
+		{
+		case EMW19WeaponAction::Reload: case EMW19WeaponAction::ReloadEmpty: case EMW19WeaponAction::Inspect:
+		case EMW19WeaponAction::Raise: case EMW19WeaponAction::RaiseFirst: case EMW19WeaponAction::RaiseQuick:
+		case EMW19WeaponAction::Drop: case EMW19WeaponAction::DropQuick:
+		case EMW19WeaponAction::SelectSemiOn: case EMW19WeaponAction::SelectSemiOff: case EMW19WeaponAction::SelectSemiOnADS: case EMW19WeaponAction::SelectSemiOffADS:
+			bHasCam = CVarClipCam.GetValueOnGameThread() > 0.f;
+			break;
+		default: break;
+		}
+	}
 	const UAnimSequence* Clip = bHasCam && K > 0.f && AI->IsActionRunningPublic() ? AI->GetCurrentActionTriplet().Base.Get() : nullptr;
 	const USkeleton* Skel = Clip ? Clip->GetSkeleton() : nullptr;
 	const FReferenceSkeleton* RS = Skel ? &Skel->GetReferenceSkeleton() : nullptr;
@@ -525,10 +540,10 @@ void AMW19Character::UpdateActionCamera()
 		const FTransform C = Chain(T);
 		const FQuat Line = FQuat::Slerp(E->Key.GetRotation(), E->Value.GetRotation(), A);
 		const float W = K * (1.f - FMath::SmoothStep(FMath::Max(Len - 0.25f, 0.f), Len, T));
-		Want = FTransform(FQuat::Slerp(FQuat::Identity, (C.GetRotation() * Line.Inverse()).GetNormalized(), FMath::Clamp(W, 0.f, 2.f)),
+		Want = FTransform(FQuat::Slerp(FQuat::Identity, (C.GetRotation() * Line.Inverse()).GetNormalized(), FMath::Clamp(W * CVarClipCam.GetValueOnGameThread(), 0.f, 2.f)),
 			(C.GetLocation() - FMath::Lerp(E->Key.GetLocation(), E->Value.GetLocation(), A)) * W);
 	}
-	// Con un golpe en curso va pegada al clip; al cortarlo (otra acción encima) vuelve en unos cuadros en vez de saltar.
+	// Con la acción en curso va pegada al clip; al cortarlo (otra acción encima) vuelve en unos cuadros en vez de saltar.
 	FTransform& Cur = FirstPersonCamera->ActionCamLocal;
 	if (Clip && ActionCamClip == Clip) Cur = Want;
 	else

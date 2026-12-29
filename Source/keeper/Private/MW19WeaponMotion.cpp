@@ -120,6 +120,9 @@ static TAutoConsoleVariable<float> CVarStrideScale(
 static TAutoConsoleVariable<int32> CVarWeaponMotionDebug(
 	TEXT("cg_weaponMotionDebug"), 0,
 	TEXT("1 = muestra en pantalla el stride y el bob del arma; 2 = además lo escribe en el log."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStrideSprint(
+	TEXT("cg_weaponStrideSprint"), 0.f,
+	TEXT("Desfase del stride que queda esprintando (0..1). En MW19 el sprint es el clip solo: con el desfase entero el arma quedaba 27 px a la izquierda y 25 más abajo que en el video (2026-12-26 21-04-33, 44,8 s)."), ECVF_Default);
 static TAutoConsoleVariable<float> CVarStrideIdleFraction(
 	TEXT("cg_weaponStrideIdleFraction"), 0.f,
 	TEXT("Desfase de stride estando quieto, como fracción del máximo caminando (nuestro). 0 = nada."), ECVF_Default);
@@ -265,19 +268,23 @@ static TAutoConsoleVariable<float> CVarVMJogBobScale(TEXT("cg_vmJogBobScale"), 0
 // doble de frecuencia; el jog_loop de IW a velocidad nativa da 0,60 s (pisadas izquierdas en 3, 21, 39 y 56 a 30 fps).
 static TAutoConsoleVariable<float> CVarVMJogLoopRate(TEXT("cg_vmJogLoopRate"), 0.8f,
 	TEXT("Cadera: velocidad de reproducción del jog_loop del arma (1 = la del clip, 0,6 s por ciclo; 0,8 = 0,75 s como en MW19). Solo con el bucle a la vista, sin acciones."), ECVF_Default);
+// Lo mismo en el sprint_loop: el recorrido del aro de la MP5 en 2026-12-26 21-04-33.mp4 (44,8 a 46,7 s) calza con el del clip a 0,93 de
+// su velocidad (error 28 px; a 1,00, 46 px). En los dos casos es la velocidad del jugador sobre ~6,1 m/s.
+static TAutoConsoleVariable<float> CVarVMSprintLoopRate(TEXT("cg_vmSprintLoopRate"), 0.93f,
+	TEXT("Cadera: velocidad de reproducción del sprint_loop del arma, en armas con bHipJogArc (1 = la del clip; 0,93 = como la MP5 de MW19)."), ECVF_Default);
 // Forma del arco en cadera (mp5-movement.mp4): la vertical del arma va al doble de frecuencia que el vaivén lateral y forma una
 // "U" (baja al cruzar el centro, sube cerca de los extremos), sin componente vertical de 1×. El jog_loop de IW trae una vertical de
 // 1× (un lado sube, el otro baja) y su 2× en otra fase: el bob procedural la corrige. La fase del bob la fija la sincronía con las
 // pisadas del clip (cg_vmBobSync), así que la vertical se rota con su propio desfase y no con el cycle_offset.
-static TAutoConsoleVariable<float> CVarVMBobVertPhase(TEXT("cg_vmBobVertPhase"), -1.62f,
+static TAutoConsoleVariable<float> CVarVMBobVertPhase(TEXT("cg_vmBobVertPhase"), -1.53f,
 	TEXT("Cadera: desfase extra (rad) de la vertical del bob (2×) respecto de las pisadas del clip."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarVMBobHipScaleX(TEXT("cg_vmBobHipScaleX"), 1.364f,
+static TAutoConsoleVariable<float> CVarVMBobHipScaleX(TEXT("cg_vmBobHipScaleX"), 1.53f,
 	TEXT("Cadera: multiplicador de la amplitud horizontal del bob (en ADS no cambia)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarVMBobHipScaleY(TEXT("cg_vmBobHipScaleY"), 2.94f,
+static TAutoConsoleVariable<float> CVarVMBobHipScaleY(TEXT("cg_vmBobHipScaleY"), 2.35f,
 	TEXT("Cadera: multiplicador de la amplitud vertical (2×) del bob (en ADS no cambia)."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarVMBobVert1x(TEXT("cg_vmBobVert1x"), 0.71f,
+static TAutoConsoleVariable<float> CVarVMBobVert1x(TEXT("cg_vmBobVert1x"), 0.52f,
 	TEXT("Cadera: vertical de 1× (una subida por ciclo de dos pasos), como fracción de la amplitud horizontal del bob. Cancela la del jog_loop."), ECVF_Default);
-static TAutoConsoleVariable<float> CVarVMBobVert1xPhase(TEXT("cg_vmBobVert1xPhase"), -2.09f,
+static TAutoConsoleVariable<float> CVarVMBobVert1xPhase(TEXT("cg_vmBobVert1xPhase"), -1.21f,
 	TEXT("Cadera: fase (rad) de la vertical de 1× del bob."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarVMBobSync(TEXT("cg_vmBobSync"), 1,
 	TEXT("1 = la fase del bob procedural sigue los pasos del bucle de locomoción del arma (la bajada cae en la pisada del clip). 0 = por distancia recorrida (antes)."), ECVF_Default);
@@ -518,9 +525,11 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 	if (const UMW19WeaponAnimInstance* LoopAI = GetArmsAnimInstance())
 	{
 		// (CurrentAction queda en la última acción jugada aunque haya terminado: se mira si corre y su peso.)
-		const bool bJogLoop = LoopAI->LocomotionState == EMW19LocomotionAnimState::Jog && !LoopAI->IsActionRunningPublic() && LoopAI->GetActionWeightValue() < 0.05f
+		const bool bLoopState = LoopAI->LocomotionState == EMW19LocomotionAnimState::Jog || LoopAI->LocomotionState == EMW19LocomotionAnimState::Sprint;
+		const bool bJogLoop = bLoopState && !LoopAI->IsActionRunningPublic() && LoopAI->GetActionWeightValue() < 0.05f
 			&& ADSAlpha < 0.05f && Move && Move->IsMovingOnGround() && !Move->IsProne() && !bIsCrouched;
-		FirstPersonArmsMesh->GlobalAnimRateScale = (bJogLoop && bHipJogArcWeapon) ? FMath::Clamp(CVarVMJogLoopRate.GetValueOnGameThread(), 0.1f, 2.f) : 1.f;
+		FirstPersonArmsMesh->GlobalAnimRateScale = (bJogLoop && bHipJogArcWeapon)
+			? FMath::Clamp((LoopAI->LocomotionState == EMW19LocomotionAnimState::Sprint ? CVarVMSprintLoopRate : CVarVMJogLoopRate).GetValueOnGameThread(), 0.1f, 2.f) : 1.f;
 	}
 
 	// Pasos del bucle de locomoción del arma (jog / sprint): u = 0 en cada pisada del clip.
@@ -726,6 +735,8 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 
 		WeaponStrideVelocity = FMath::Vector2DInterpTo(WeaponStrideVelocity, Clamped, DeltaTime, CVarStrideTrackRate.GetValueOnGameThread());
 
+		WeaponStrideSprintW = FMath::FInterpTo(WeaponStrideSprintW, Move && Move->GetMovementState() == EMW19MovementState::Sprinting ? 1.f : 0.f, DeltaTime, CVarStrideTrackRate.GetValueOnGameThread());
+
 		// Caminando hacia atrás el stride usa su propia escala (cg_weaponStrideBackwardScale), mezclada
 		// según cuánto del movimiento es hacia atrás.
 		const float StrideSize = WeaponStrideVelocity.Size();
@@ -737,7 +748,8 @@ void AMW19Character::UpdateWeaponBob(float DeltaTime)
 		const float CrouchHipW = (bIsCrouched && Move && !Move->IsProne() && Move->GetMovementState() != EMW19MovementState::Sliding) ? (1.f - ADSAlpha) : 0.f;
 		const float Scale = FMath::Lerp(BaseScale, CVarStrideBackwardScale.GetValueOnGameThread(), Backwardness)
 			* FMath::Lerp(1.f, CVarStrideADSScale.GetValueOnGameThread(), ADSAlpha)
-			* FMath::Lerp(1.f, CVarCrouchStrideScale.GetValueOnGameThread(), CrouchHipW);
+			* FMath::Lerp(1.f, CVarCrouchStrideScale.GetValueOnGameThread(), CrouchHipW)
+			* FMath::Lerp(1.f, FMath::Clamp(CVarStrideSprint.GetValueOnGameThread(), 0.f, 1.f), WeaponStrideSprintW);
 		auto Mix = [ADSAlpha](const TAutoConsoleVariable<float>& Hip, const TAutoConsoleVariable<float>& ADS, float ADSScale = 1.f)
 		{
 			return FMath::Lerp(Hip.GetValueOnGameThread(), ADS.GetValueOnGameThread() * ADSScale, ADSAlpha);
