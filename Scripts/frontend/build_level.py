@@ -33,7 +33,10 @@ def smesh(path, loc, r=None, scale=(1, 1, 1), folder='', mat=None, col=True, lab
     m = unreal.load_asset(path) if isinstance(path, str) else path
     if not m: L('falta', path); return None
     a = eas.spawn_actor_from_class(unreal.StaticMeshActor, V(*loc), r or rot()); c = a.static_mesh_component; c.set_mobility(unreal.ComponentMobility.STATIC); c.set_static_mesh(m); a.set_actor_scale3d(V(*scale))
-    if mat: c.set_material(0, mat)
+    if mat:          # la ranura de la tela, no la de las correas
+        ns = [str(x.material_slot_name) for x in m.get_editor_property('static_materials')]; c.set_material(next((q for q, x in enumerate(ns) if 'netting' in x or 'construction_green' in x), 0), mat)
+        for q, x in enumerate(ns):
+            if 'strap' in x: c.set_material(q, CORREA)
     if not col: c.set_collision_profile_name('NoCollision')
     if not shadow: c.set_cast_shadow(False)
     a.set_actor_label(label or m.get_name()); a.set_folder_path(folder); return a
@@ -61,6 +64,7 @@ def ppv(center, ext, ev, folder, label, **kw):
     for k, v in d.items():
         s.set_editor_property('override_' + k, True); s.set_editor_property(k, v)
     a.set_editor_property('settings', s); a.set_actor_label(label); a.set_folder_path(folder); return a
+def dof(dist, fstop): return dict(depth_of_field_focal_distance=float(dist), depth_of_field_fstop=float(fstop), depth_of_field_sensor_width=36.0)
 AGENTS = {}
 def agent(k):
     if k not in AGENTS:
@@ -84,40 +88,92 @@ def glow(name, col, k):
     return inst(name, 'M_FE_Card', {'Brillo': k}, {'Tint': col}, {'Color': 'drywall_wallpaper_02_c'}, {'UseReveal': False})
 tubo = glow('MI_FE_Tubo', (1.0, 0.96, 0.88), 9.0)
 
-# ---------------------------------------------------------------- 1. INICIO: la sala real del lobby de MW19 (alrededor del origen)
-Z = 'Inicio'; man = json.load(open(unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir()) + 'MapImport/mp_frontend10/manifest.json'))
-for me in man['meshes']:
-    n = me['name']
-    if n.startswith(('geo_71', 'geo_78')):      # geo_72 y geo_80 (mancha y polvo) se funden por vertice y ese dato no sale en el volcado: dejan bordes duros
-        smesh(F10 + '/Meshes/' + n, (0, 0, 0), folder=Z, col=False, shadow=False)
-box((-2500, -2500, -60), (2500, 2500, -1), negro, Z, 'Suelo negro')
-SQUAD = [('ghost', 'chr_menu_mp_squad_male_01', (20, 14, 0), 28.0, 'AR15', 0.0), ('white_dummy', 'chr_menu_mp_squad_male_02', (-85, 98, 0), 6.0, 'MP5', 2.1), ('red_dummy', 'chr_menu_mp_squad_male_03', (-70, -100, 0), 12.0, 'Kastov762', 4.3), ('white_dummy', 'chr_menu_mp_squad_male_05', (-245, -52, 0), 14.0, 'AR15', 6.0)]
-for who, clip, loc, yaw, w, t in SQUAD: operator(who, clip, loc, yaw, w, Z, t)
-camera('FE.Cam.Inicio', (440, 52, 116), (0, 44, 100), 40.0, Z)
-rect((330, -250, 270), (0, 0, 120), 62, 160, 90, (1.0, 0.93, 0.84), Z, 'Principal')
-rect((-420, 260, 330), (-40, 20, 130), 95, 220, 60, (0.70, 0.84, 1.0), Z, 'Contra azul', vol=0.8)
-rect((-430, -330, 280), (-40, -20, 120), 60, 60, 220, (0.86, 0.92, 1.0), Z, 'Contra izquierda', vol=0.6)
-rect((330, 260, 130), (0, 20, 100), 15, 180, 160, (0.80, 0.88, 1.0), Z, 'Relleno')
-spot((-120, 0, 620), (-60, 0, 0), 70, 12, 34, (0.90, 0.95, 1.0), Z, 'Cenital', vol=2.5)
-ppv((0, 0, 200), (4000, 4000, 1600), -1.0, Z, 'PPV Inicio')
+# ---------------------------------------------------------------- 0. GALPON: la nave de King (mp_m_king de MW19), la mitad de X > 1850. Ahi viven Inicio y Operadores
+Z = 'Galpon'; KX, KY, KZ = -20000.0, 0.0, -20.0          # el piso de King esta en z = 20
+K = lambda x, y, z=0.0: (x + KX, y + KY, z)               # z desde el piso
+SAVED = unreal.Paths.convert_relative_path_to_full(unreal.Paths.project_saved_dir()) + 'MapImport/'
+KM = '/Game/Maps/mp_m_king/Meshes/'; HM = '/Game/Maps/mp_killhouse/Meshes/'; SM = '/Game/Maps/mp_shipment/Meshes/'; PM = FE + '/Meshes/'
+kman = json.load(open(SAVED + 'mp_m_king/manifest.json')); nk = 0
+def tinte(name, tex, tint, gloss=0.8):      # utileria con el color de MW19 aproximado: el tinte es constante del material y el exportador no lo trae
+    mi = inst(name, 'M_FE', {'Normal Strength': 0.0, 'Gloss Scale': gloss}, {'Tint': tint}); M.set_material_instance_texture_parameter_value(mi, 'Color', unreal.load_asset(tex)); M.update_material_instance(mi); eal.save_loaded_asset(mi, False); return mi
+OLIVA = tinte('MI_FE_ValijaOliva', FE + '/Textures/ximage_c0efe4bccb78d98', (1.9, 0.82, 0.9)); MOCHILA = tinte('MI_FE_Mochila', FE + '/Textures/ximage_485e2b6aa89c234', (1.15, 0.95, 0.55), 0.5); CORREA = inst('MI_FE_Correa', 'M_FE', {'Normal Strength': 0.0, 'Gloss Scale': 0.4}, {'Tint': (0.10, 0.09, 0.055)}, tri('concrete_polished_01'))
+PISOG = inst('MI_FE_PisoGalpon', 'M_FE', {'Gloss Scale': 1.0}, {'Tint': (0.36, 0.365, 0.37)})
+for k, s in (('Color', '_c'), ('Normal', '_n'), ('Gloss', '_g')): M.set_material_instance_texture_parameter_value(PISOG, k, unreal.load_asset('/Game/Maps/mp_m_king/Textures/' + 'plaster_painted_white_02' + s))
+M.update_material_instance(PISOG); eal.save_loaded_asset(PISOG, False)
+RED, LONA = unreal.load_asset(FE + '/Materials/MI_FE_RedCamuflaje'), unreal.load_asset(FE + '/Materials/MI_FE_LonaVerde')
+KSKIP_W = ('geo_00', 'geo_43', 'geo_45', 'geo_48', 'geo_14')            # negro solido y calcos por vertice
+KSKIP = ('foliage_grass', 'garden_lawn', 'military_action_target', 'military_shooting_targets')
+STAGE = (2120, 3180, 960, 2420)                          # despejado para el escenario de Operadores (x0, x1, y0, y1)
+for me in kman['meshes']:
+    if me['world'] and not me['name'].startswith(KSKIP_W): nk += bool(smesh(KM + me['name'], (KX, KY, KZ), folder=Z, mat=PISOG if me['name'].startswith('geo_36') else None, col=False))
+for i in kman['instances']:
+    x, y, z = i['loc']
+    if x < 1850 or i['mesh'].startswith(KSKIP): continue
+    if STAGE[0] < x < STAGE[1] and STAGE[2] < y < STAGE[3] and z < 480 and not i['mesh'].startswith(('uk_metal_beam_buffer', 'ee_pipe', 'electrical', 'me_rubble')): continue
+    mt = LONA if 'tarp_construction_128_03a_green' in i['mesh'] else None
+    nk += bool(smesh(KM + i['mesh'], (x + KX, y + KY, z + KZ), unreal.Quat(*i['quat']).rotator(), (i['scale'],) * 3, Z, mt, False))
+L('galpon', nk, 'mallas')
+def prop(base, name, x, y, z=0.0, yaw=0.0, s=1.0, pitch=0.0, roll=0.0, folder='Operadores', mat=None):
+    return smesh(base + name, K(x, y, z), rot(yaw, pitch, roll), s if isinstance(s, tuple) else (s,) * 3, folder, mat, False)
+def krect(loc, to, inten, w, h, col, folder, label, **kw): return rect(K(*loc), K(*to), inten, w, h, col, folder, label, **kw)
+def kspot(loc, to, inten, inner, outer, col, folder, label, **kw): return spot(K(*loc), K(*to), inten, inner, outer, col, folder, label, **kw)
+def tube(x, y, z, yaw, k, folder, on=True, r=900.0):
+    """Tubo fluorescente con jaula, colgado: la malla de MW19 mas una luz de area angosta."""
+    prop(KM, 'me_light_ceiling_fluorescent_tube_cage' + ('_on_strong' if on else ''), x, y, z, yaw, folder=folder)
+    for q in (-70, 70): a = math.radians(yaw); box((K(x + q * math.cos(a) - .4, 0)[0], y + q * math.sin(a) - .4, z), (K(x + q * math.cos(a) + .4, 0)[0], y + q * math.sin(a) + .4, 488), negro, folder, 'Tensor', False)
+    if on: krect((x, y, z - 18), (x + .01, y, 0), k, 170, 10, (0.86, 0.95, 1.0), folder, 'Luz del tubo', radius=r, vol=0.4)
 
-# ---------------------------------------------------------------- 2. OPERADORES: el estudio de fondo negro de las fotos de materiales
-Z = 'Operadores'; ox, oy = 0.0, 8000.0
-box((ox - 1200, oy - 1200, -20), (ox + 1200, oy + 1200, 0), piso, Z, 'Piso estudio')
+# ---------------------------------------------------------------- 1. INICIO: la escuadra en el pasillo este del galpon, mirando a la nave
+Z = 'Inicio'; man = json.load(open(SAVED + 'mp_frontend10/manifest.json'))
+IX, IY = 3440.0, 150.0                                   # la escuadra mira a +Y; la camara queda en +Y
+def I(x, y, z=0.0): return (IX - y, IY + x, z)           # coordenadas de la escuadra (camara en +X) -> King
+SQUAD = [('ghost', 'chr_menu_mp_squad_male_01', (20, 14), 28.0, 'AR15', 0.0), ('white_dummy', 'chr_menu_mp_squad_male_02', (-85, 98), 6.0, 'MP5', 2.1), ('red_dummy', 'chr_menu_mp_squad_male_03', (-70, -100), 12.0, 'Kastov762', 4.3), ('white_dummy', 'chr_menu_mp_squad_male_05', (-245, -52), 14.0, 'AR15', 6.0)]
+for who, clip, loc, yaw, w, t in SQUAD: operator(who, clip, K(*I(*loc)), yaw + 90.0, w, Z, t)
+camera('FE.Cam.Inicio', K(*I(440, 52, 116)), K(*I(0, 44, 100)), 40.0, Z)
+krect(I(330, -250, 270), I(0, 0, 130), 92, 160, 90, (1.0, 0.93, 0.84), Z, 'Principal', radius=900.0)
+krect(I(-420, 260, 330), I(-40, 20, 130), 80, 220, 60, (0.70, 0.84, 1.0), Z, 'Contra azul', vol=0.8, radius=1100.0)
+krect(I(-430, -330, 280), I(-40, -20, 120), 60, 60, 220, (0.86, 0.92, 1.0), Z, 'Contra izquierda', vol=0.6, radius=1100.0)
+krect(I(330, 260, 130), I(0, 20, 100), 15, 180, 160, (0.80, 0.88, 1.0), Z, 'Relleno', radius=800.0)
+# la nave: luz fria que entra por las ventanas del fondo y por la chapa rota del techo
+for wx, wy, k in ((2790, -2370, 900), (3240, -2370, 1300), (3700, -2370, 900)): kspot((wx, wy, 860), (3380, -700, 0), k, 8, 17, (0.80, 0.90, 1.0), Z, 'Ventanal', radius=3600.0, vol=7.0, src=30.0)
+for ly, k in ((-620, 190), (-1360, 260), (-2060, 300)):       # lamparas de galpon colgadas a lo largo del pasillo: charcos de luz hasta el fondo
+    prop(KM, 'uk_industrial_light_01', 3440, ly, 455, folder=Z); kspot((3440, ly, 440), (3440, ly + .1, 0), k, 26, 52, (1.0, 0.92, 0.80), Z, 'Lampara', radius=1100.0, vol=3.0, src=14.0)
+krect((3430, -1900, 700), (3430, -2400, 150), 90, 700, 120, (0.74, 0.86, 1.0), Z, 'Bano del fondo', radius=1800.0)
+box(K(1300, -2640, 560), K(3900, -2620, 1060), glow('MI_FE_Cielo', (0.62, 0.76, 1.0), 2.2), Z, 'Cielo de las ventanas', False)
+ppv(K(IX, 300, 400), (1500, 1500, 1600), -1.0, Z, 'PPV Inicio', **dof(430, 2.8))
+
+# ---------------------------------------------------------------- 2. OPERADORES: deposito bajo el entrepiso del galpon (captura CUSTOMIZE MIL-SIM de MW19)
+Z = 'Operadores'; CX, CY, OX, OY = 2594.0, 1147.0, 2521.0, 1607.0      # camara y operador (King); la camara mira a +Y: izquierda de la pantalla = +X
 OPS = [('ghost', 'iw9_fe_op_select_ghost_west_idle_01', 'AR15', 'GHOST', 'TASK FORCE 141'), ('white_dummy', 'iw9_fe_op_select_horangi_east_idle_01', 'MP5', 'JAK 28', 'MANIQUÍ'), ('red_dummy', 'iw9_fe_op_select_nikto_east_idle_01', 'Kastov762', 'BETA 15', 'MANIQUÍ')]
-for i, (who, clip, w, nm, fac) in enumerate(OPS): operator(who, clip, (ox, oy, 0), 0.0, w, Z, 0.0, nm, fac, i, ['FE.Operador'])
-camera('FE.Cam.Operadores', (ox + 392, oy + 60, 126), (ox, oy + 60, 118), 38.0, Z)
-def studio(cx, cy, cz, k, folder, yaw=0.0):
-    """Las cuatro luces de Scripts/materials/studio.py, giradas para que la camara quede en +X."""
-    def P(x, y, z):
-        a = math.radians(yaw); return (cx + x * math.cos(a) - y * math.sin(a), cy + x * math.sin(a) + y * math.cos(a), cz + z)
-    c = P(0, 0, 0)
-    rect(P(170, -120, 120), c, 26 * k, 120, 60, (1.0, 0.97, 0.93), folder, 'Principal')
-    rect(P(150, 150, 40), c, 9 * k, 60, 120, (.80, .88, 1), folder, 'Relleno')
-    rect(P(-190, 60, 130), c, 30 * k, 120, 40, (.85, .92, 1), folder, 'Contra')
-    rect(P(-120, -150, 20), c, 12 * k, 60, 120, (1, 1, 1), folder, 'Filo izquierdo')
-studio(ox, oy, 115, 1.0, Z)
-ppv((ox, oy, 200), (2400, 2400, 1600), -1.2, Z, 'PPV Operadores')
+for i, (who, clip, w, nm, fac) in enumerate(OPS): operator(who, clip, K(OX, OY), -90.0, w, Z, 0.0, nm, fac, i, ['FE.Operador'])
+camera('FE.Cam.Operadores', K(CX, CY, 100), K(CX, CY + 400, 100), 50.0, Z)
+def U(u, d): return CX + (0.5 - u) * 0.9326 * d, CY + d         # fraccion del ancho de la imagen y distancia a la camara -> x, y
+# contra la pared
+for m, x, y, z, yw in (('p7_crate_wood_01', 2752, 2312, 0, 0), ('static_peleliu_crate01', 2908, 2330, 0, 4), ('t10_zm_large_ammo_crate_01_fxanim', 2585, 2318, 0, 90), ('military_dmz_loot_crate', 2434, 2300, 0, 180), ('military_dmz_loot_crate_02', 2424, 2306, 64, 174),
+                       ('green_military_loot_crate_01_br', 2640, 2306, 87, 0), ('green_military_loot_crate_01_br', 2536, 2312, 87, 3), ('green_military_loot_crate_01_br', 2588, 2318, 131, -2), ('military_dmz_loot_crate', 2770, 2318, 79, 180), ('ee_storage_pelican_case_rifle_01', 2768, 2312, 143, 88), ('ee_storage_pelican_case_rifle_01', 2764, 2316, 169, 92),
+                       ('military_cp_crafting_crate_wood', 2900, 2322, 81, 8), ('military_cp_crafting_crate_wood', 2836, 2215, 0, -20), ('military_cp_crafting_crate_metal', 2520, 2232, 0, 176), ('military_cp_crafting_crate_military', 2342, 2262, 0, 100), ('jup_military_chemical_weapon_canister_01', 2300, 2330, 0, 0), ('jup_military_chemical_weapon_canister_01', 2276, 2322, 0, 40)): prop(PM, m, x, y, z, yw, mat=OLIVA if m.startswith('green') else None)
+prop(HM, 'ch_crate72x64', 3085, 2300, 0, 6); prop(HM, 'box_wooden_grenade_01', 2690, 2300, 79, 5); prop(HM, 'box_wooden_grenade_01', 2650, 2225, 0, 12)
+prop(HM, 'furniture_table_folding_01_open', 2190, 2320, 0, 0); prop(SM, 'electronics_equipment_spy_1', 2200, 2320, 82, 90)
+for k in range(4): prop(KM, 'com_pallet_2', 2130 + k * 2, 2190 + k * 3, 23 * k, 88 + k * 3)
+# redes de camuflaje: una cuelga de la viga detras de las cajas y otra quedo tirada en el piso
+prop(HM, 'me_fabric_camo_netting_euphrates_02', 2850, 2330, 205, 10, (0.55, 0.30, 0.55), mat=RED); prop(HM, 'me_fabric_camo_netting_euphrates_03', *U(0.30, 760), 14, 25, (0.26, 0.22, 0.13), mat=RED)
+prop(HM, 'me_fabric_camo_netting_euphrates_03', 3010, 2230, 160, 80, (0.35, 0.28, 0.75), mat=RED)
+# primer plano
+jx, jy = U(0.205, 372); prop(PM, 'military_cp_crafting_crate_metal', jx - 14, jy + 26, 0, 78); prop(PM, 'p7_zm_nac_jerrycan_fuel_red', jx - 6, jy + 20, 34, 16); jx, jy = U(0.165, 300); prop(PM, 'p7_zm_nac_jerrycan_fuel_red', jx, jy, 0, -14)
+bx_, by_ = U(0.955, 560); prop(KM, 'com_barrel_biohazard_rust', bx_, by_, 0, 30); prop(PM, 't10_zm_ammo_box_01', bx_ + 14, by_ - 14, 112, 25, 1.6); prop(PM, 'parts_jup_bags_backpack_drybag', bx_ + 62, by_ - 6, 25, 200, 1.25, 12, mat=MOCHILA)
+bx_, by_ = U(1.0, 470); prop(PM, 'p7_crate_wood_01', bx_ - 30, by_, 0, 80); prop(PM, 'p7_zm_nac_spool_wire_electric', bx_ - 6, by_ - 6, 79, 20)
+for u, d, yw in ((0.56, 790, 82), (0.60, 815, 74)): prop(SM, 'p7_zm_der_plank_wood_2x12x96', *U(u, d), 3, yw)
+prop(KM, 'me_litter_pile_02', *U(0.40, 420), 0, 30); prop(KM, 'me_litter_pile_06', *U(0.72, 840), 0, 70); prop(KM, 'me_garbage_pile_03', *U(0.88, 900), 0, 10); prop(SM, 'container_cardboard_chinese_bunch_a', *U(0.18, 820), 6, 20)
+prop(SM, 'equipment_hand_dolly_01', 2262, 2260, 0, -60); prop(SM, 'uk_gas_tank_thin_cylinder', 2985, 2180, 0, 0); prop(KM, 'com_barrel_biohazard_rust', 2990, 2105, 0, 10); prop(KM, 'com_barrel_biohazard_rust', 3065, 2150, 0, 70)
+tube(2820, 2040, 292, 4, 14, Z); tube(2560, 2130, 276, -3, 10, Z, on=False); tube(2330, 2060, 300, 2, 9, Z)
+# luz del operador: principal calida de frente a la izquierda, filo blanco desde atras a la derecha
+krect((OX + 150, OY - 260, 235), (OX, OY, 128), 38, 110, 80, (1.0, 0.95, 0.88), Z, 'Principal', radius=560.0)
+krect((OX - 190, OY - 170, 120), (OX, OY, 110), 5, 60, 130, (0.80, 0.88, 1.0), Z, 'Relleno', radius=520.0)
+krect((OX - 150, OY + 190, 215), (OX, OY, 130), 46, 60, 130, (0.92, 0.96, 1.0), Z, 'Filo derecho', radius=520.0)
+krect((OX + 170, OY + 200, 225), (OX, OY, 135), 20, 50, 120, (0.86, 0.93, 1.0), Z, 'Filo izquierdo', radius=520.0)
+krect((2660, 1900, 330), (2640, 2320, 60), 46, 420, 40, (1.0, 0.90, 0.76), Z, 'Bano de las cajas', radius=900.0)
+kspot((2720, 1240, 420), (2640, 1560, 0), 60, 18, 40, (0.92, 0.95, 1.0), Z, 'Charco del piso', radius=900.0, vol=1.0)
+ppv(K(CX, 1700, 300), (1700, 1700, 1000), -1.2, Z, 'PPV Operadores', **dof(462, 5.6))
 
 # ---------------------------------------------------------------- 3. ARMERIA (equipo y eleccion de arma): el banco real de la armeria de MW19 (coordenadas del mapa)
 Z = 'Armeria'; n = 0

@@ -78,7 +78,10 @@ def tex_role(t):
 
 def needed_textures():
     need = {}
+    used = {r for me in man['meshes'] for r in me['mats_raw']}     # un manifest recortado trae solo sus texturas
     for name, v in mats.items():
+        if name not in used:
+            continue
         mode = mat_mode(name)
         for t, x in v['Textures'].items():
             role = tex_role(t)
@@ -174,6 +177,8 @@ def scalar(m, name, v, x, y):
 
 def build_master(name, masked):
     path = IW + '/' + name
+    if eal.does_asset_exist(path) and not os.environ.get('MAPIMPORT_MASTERS'):
+        return unreal.load_asset(path)     # ya armado por otro mapa: MAPIMPORT_MASTERS=1 lo rehace
     if eal.does_asset_exist(path):     # rehacer el grafo sin romper las referencias de las instancias
         writable(path)
         m = unreal.load_asset(path)
