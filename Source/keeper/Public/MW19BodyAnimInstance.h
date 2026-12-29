@@ -178,6 +178,8 @@ public:
 	/** Todos los clips de ClipFolder, una sola vez para todos los personajes: armarlos en cada aparición frenaba el juego 280 ms, y cada clip de
 	 *  muerte o recarga, 16-29 ms más la primera vez que se usaba. */
 	static TSharedPtr<FClipLibrary> LoadClips();
+	/** Las claves de un clip por nombre de hueso, para muestrearlo sin el sistema de animación. */
+	static const FMW19BakedClip* BakeSequence(FClipLibrary& Into, UAnimSequence* Seq, bool bAdditive);
 
 	// Pose local final (la copia el proxy para evaluar).
 	const TArray<FTransform>& GetPose() const { return Pose; }
@@ -243,7 +245,6 @@ private:
 
 	const FMW19BakedClip* FindClip(const TArray<FString>& Candidates, bool bAdditive = false);
 	const FMW19BakedClip* FindAction(const FString& Suffix, const FString& WeaponKey);
-	static const FMW19BakedClip* BakeSequence(FClipLibrary& Into, UAnimSequence* Seq, bool bAdditive);
 	const TArray<int32>& GetBoneMap(const FMW19BakedClip* Clip);
 	void ApplyClip(const FMW19BakedClip* Clip, float Time, float Weight, bool bFingersOnly = false, bool bUpperOnly = false, bool bLowerOnly = false);
 	void ApplyAdditive(const FMW19BakedClip* Clip, float Weight, float Time = 0.f);
@@ -282,11 +283,23 @@ private:
 		int32 NumGaits = 0;
 		float Phase = 0.f;
 		float IdleTime = 0.f;
+		FQuat RestChest = FQuat::Identity, ChestSway = FQuat::Identity; // pecho en el primer cuadro del idle y cuánto se aparta ahora
+		bool bRestChest = false;
 	};
 	void LoadStance(FStanceSet& Set, const TArray<FString>& IdleNames, const TArray<FString>& GaitPrefixes, const float* FallbackSpeeds);
 	// Arma en Pose la locomoción de una postura (idle + andares). SprintW solo la usa la postura de pie (andar 3).
 	void ApplyStance(FStanceSet& Set, float Dt, float SprintW, bool bAdvancePhase);
 	// Clip por dirección (numpad) con candidatos en orden de prioridad (iw9 -> iw8 -> sdr).
+	// Vida al estar parado: la respiración (en bucle) y, cada tanto en los demás jugadores, mirar alrededor o cambiar el peso de pierna. Todos los
+	// clips empiezan y terminan en la pose quieta. Cuál toca y cuándo sale de la hora del servidor: en todas las máquinas se ve lo mismo.
+	void UpdateIdleLife(const FMW19TPAnimState& S, float Dt, float Speed, bool bFalling);
+	const FMW19BakedClip* Breath = nullptr;
+	const FMW19BakedClip* LifeClips[3] = {};
+	const FMW19BakedClip* LifeClip = nullptr;
+	float BreathTime = 0.f, LifeTime = 0.f, LifeW = 0.f, StillTime = 0.f;
+	int64 LifeSlot = -1;
+	uint8 LifeFire = 0, LifeAction = 0;
+	FQuat ChestSway = FQuat::Identity;
 	const FMW19BakedClip* FindDirClip(const TArray<FString>& Prefixes, int32 Numpad);
 
 	// --- Giro en el sitio ---

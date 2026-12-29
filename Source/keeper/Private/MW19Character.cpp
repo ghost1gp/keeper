@@ -1,5 +1,6 @@
 // MW19Character.cpp
 #include "MW19Character.h"
+#include "MW19FaceMeshComponent.h"
 #include "Components/LocalLightComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "UnrealClient.h"
@@ -337,7 +338,7 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	// Cabeza del cuerpo de tercera persona: sigue la pose del cuerpo (SetLeaderPoseComponent en BeginPlay). Mismo trato
 	// que el cuerpo para el dueño (OwnerNoSee), pero con sombra aunque esté oculta (bCastHiddenShadow) y en la luz
 	// indirecta de Lumen (bAffectIndirectLightingWhileHidden). Sin colisión: los impactos se resuelven contra la cápsula/cuerpo.
-	HeadMesh = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("HeadMesh"));
+	HeadMesh = CreateDefaultSubobject<UMW19FaceMeshComponent>(TEXT("HeadMesh"));
 	HeadMesh->SetupAttachment(GetMesh());
 	HeadMesh->SetOwnerNoSee(true);
 	HeadMesh->bCastHiddenShadow = true;
@@ -472,6 +473,7 @@ void AMW19Character::PreloadGameplayAssets()
 	}
 	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] %d assets de efectos, sonido y animaciones cargados en %.2f s"), N, FPlatformTime::Seconds() - T0);
 	UMW19BodyAnimInstance::LoadClips();
+	UMW19FaceMeshComponent::LoadFaces();
 }
 
 static TAutoConsoleVariable<int32> CVarTPBodyAnim(TEXT("cg_tpBodyAnim"), 1,
@@ -510,14 +512,14 @@ void AMW19Character::BeginPlay()
 	PreloadGameplayAssets();
 	// Cabeza: malla por defecto si el BP no puso una, y la pose del cuerpo. Los agentes de IW traen la cabeza con su propio
 	// esqueleto (j_head, cara...) pero los huesos compartidos (j_spine4, j_neck, j_head) se llaman igual que en el cuerpo:
-	// el leader pose los copia por nombre y los de la cara quedan en su pose de referencia.
+	// UMW19FaceMeshComponent los copia por nombre y anima los de la cara.
 	if (HeadMesh && GetMesh())
 	{
 		if (!HeadMesh->GetSkeletalMeshAsset() && !DefaultHeadMesh.IsNull())
 		{
 			HeadMesh->SetSkeletalMeshAsset(DefaultHeadMesh.LoadSynchronous());
 		}
-		HeadMesh->SetLeaderPoseComponent(GetMesh());
+		HeadMesh->Follow(GetMesh());
 		CheckHeadAnchor(TEXT("BeginPlay"), true);
 		// La sombra propia del dueño (cg_ownShadow): cuerpo y cabeza van juntos.
 		GetMesh()->bCastHiddenShadow = HeadMesh->bCastHiddenShadow = true;
@@ -528,7 +530,7 @@ void AMW19Character::BeginPlay()
 			const FReferenceSkeleton& HR = HM->GetRefSkeleton();
 			int32 Shared = 0;
 			for (int32 i = 0; i < HR.GetNum(); ++i) { if (GetMesh()->GetBoneIndex(HR.GetBoneName(i)) != INDEX_NONE) ++Shared; }
-			UE_LOG(LogKeeper, Display, TEXT("[HEAD] %s: %d huesos, %d compartidos con el cuerpo (leader pose)"), *HM->GetName(), HR.GetNum(), Shared);
+			UE_LOG(LogKeeper, Display, TEXT("[HEAD] %s: %d huesos, %d compartidos con el cuerpo"), *HM->GetName(), HR.GetNum(), Shared);
 		}
 	}
 	// Cuerpo de tercera persona: ABP_Body apuntaba al esqueleto de otro agente (ghost) y solo tenía un idle, por eso el cuerpo
@@ -832,6 +834,7 @@ void AMW19Character::Tick(float DeltaTime)
 	TickEquipment(DeltaTime);
 	UpdateActionCamera();
 	UpdateTPAnimState(DeltaTime);
+	UpdateMood();
 	TickRemoteFire(DeltaTime);
 	TickMantleNet(DeltaTime);
 	// Trepando no se apunta (vuelve solo al terminar si se sigue apretando: el bloque de ADS de abajo lo reaplica).
@@ -839,6 +842,7 @@ void AMW19Character::Tick(float DeltaTime)
 	UpdateFPBody();
 	UpdateSlideAnimation();
 	UpdateEquipmentGesture();
+	if (IsLocalHuman()) UpdateFidget(DeltaTime);
 	if (bSlideCancelJump && GetCharacterMovement() && GetCharacterMovement()->IsFalling()) bSlideCancelJump = false;
 	UpdatePickupFocus(DeltaTime);
 
@@ -6438,6 +6442,7 @@ void AMW19Character::UpdateTPAnimState(float DeltaTime)
 	}
 }
 
+// La cara sale de lo que ya se replica (disparo, mira, recarga, sprint, vida): cada máquina la deduce sola.
 void AMW19Character::Server_SetTPAnimState_Implementation(FMW19TPAnimState NewState)
 {
 	TPAnimState = NewState;
@@ -6945,16 +6950,16 @@ void AMW19Character::CheckHeadAnchor(const TCHAR* When, bool bFix)
 	if (!HeadMesh || !Body) return;
 	const bool bParentOk = HeadMesh->GetAttachParent() == Body && HeadMesh->GetAttachSocketName().IsNone();
 	const bool bRelOk = HeadMesh->GetRelativeTransform().Equals(FTransform::Identity, 0.01f);
-	const bool bLeaderOk = HeadMesh->LeaderPoseComponent.Get() == Body;
+	const bool bLeaderOk = HeadMesh->GetBody() == Body;
 	if (bFix && (!bParentOk || !bRelOk || !bLeaderOk))
 	{
-		UE_LOG(LogKeeper, Warning, TEXT("[HEAD] %s: cabeza mal anclada (padre %s socket %s, rel %s, leader %s): se corrige"), *GetName(), *GetNameSafe(HeadMesh->GetAttachParent()),
-			*HeadMesh->GetAttachSocketName().ToString(), *HeadMesh->GetRelativeTransform().ToString(), *GetNameSafe(HeadMesh->LeaderPoseComponent.Get()));
+		UE_LOG(LogKeeper, Warning, TEXT("[HEAD] %s: cabeza mal anclada (padre %s socket %s, rel %s, sigue a %s): se corrige"), *GetName(), *GetNameSafe(HeadMesh->GetAttachParent()),
+			*HeadMesh->GetAttachSocketName().ToString(), *HeadMesh->GetRelativeTransform().ToString(), *GetNameSafe(HeadMesh->GetBody()));
 		if (!bParentOk) HeadMesh->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale);
 		HeadMesh->SetRelativeTransform(FTransform::Identity);
-		if (HeadMesh->LeaderPoseComponent.Get() != Body) HeadMesh->SetLeaderPoseComponent(Body);
+		if (HeadMesh->GetBody() != Body) HeadMesh->Follow(Body);
 	}
-	// Desfase: transformación de los componentes (el leader pose copia espacio de componente) y los huesos compartidos en el mundo.
+	// Desfase: transformación de los componentes (la cabeza copia espacio de componente) y los huesos compartidos en el mundo.
 	const FTransform& HT = HeadMesh->GetComponentTransform();
 	const FTransform& BT = Body->GetComponentTransform();
 	const float CompErr = FVector::Dist(HT.GetLocation(), BT.GetLocation());
@@ -6964,24 +6969,11 @@ void AMW19Character::CheckHeadAnchor(const TCHAR* When, bool bFix)
 	{
 		const int32 HI = HeadMesh->GetBoneIndex(B), BI = Body->GetBoneIndex(B);
 		if (HI == INDEX_NONE || BI == INDEX_NONE) continue;
-		// La pose de la cabeza como se dibuja: su espacio de componente (copiado del líder) por la transformación de SU componente.
-		const TArray<FTransform>& HCS = HeadMesh->GetComponentSpaceTransforms();
-		const TArray<int32>& Map = HeadMesh->GetLeaderBoneMap();
-		FVector HW = HeadMesh->GetBoneLocation(B);
-		if (HeadMesh->LeaderPoseComponent.IsValid() && Map.IsValidIndex(HI) && Map[HI] != INDEX_NONE)
-		{
-			const TArray<FTransform>& LCS = HeadMesh->LeaderPoseComponent->GetComponentSpaceTransforms();
-			if (LCS.IsValidIndex(Map[HI])) HW = HT.TransformPosition(LCS[Map[HI]].GetLocation());
-		}
-		else if (HCS.IsValidIndex(HI))
-		{
-			HW = HT.TransformPosition(HCS[HI].GetLocation());
-		}
-		BoneErr = FMath::Max(BoneErr, FVector::Dist(HW, Body->GetBoneLocation(B)));
+		BoneErr = FMath::Max(BoneErr, FVector::Dist(HeadMesh->GetBoneLocation(B), Body->GetBoneLocation(B)));
 	}
-	UE_LOG(LogKeeper, Display, TEXT("[HEAD] %s %s: padre %s%s, rel %s, leader %s | componente %.2f cm %.2f° | j_head/j_neck/j_spine4 %.2f cm | física %d visible %d"),
+	UE_LOG(LogKeeper, Display, TEXT("[HEAD] %s %s: padre %s%s, rel %s, sigue a %s, cara: %s | componente %.2f cm %.2f° | j_head/j_neck/j_spine4 %.2f cm | física %d visible %d"),
 		*GetName(), When, *GetNameSafe(HeadMesh->GetAttachParent()), bParentOk ? TEXT(" (directo)") : TEXT(" (MAL)"), bRelOk ? TEXT("identidad") : *HeadMesh->GetRelativeTransform().ToString(),
-		*GetNameSafe(HeadMesh->LeaderPoseComponent.Get()), CompErr, CompRot, BoneErr, Body->IsSimulatingPhysics() ? 1 : 0, HeadMesh->IsVisible() ? 1 : 0);
+		*GetNameSafe(HeadMesh->GetBody()), *HeadMesh->Describe(), CompErr, CompRot, BoneErr, Body->IsSimulatingPhysics() ? 1 : 0, HeadMesh->IsVisible() ? 1 : 0);
 }
 
 static void MaybeLogHeadAlive(AMW19Character* C, float Dt)

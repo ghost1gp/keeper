@@ -1,4 +1,5 @@
 #include "MW19ArmsMeshComponent.h"
+#include "MW19BodyAnimInstance.h"
 #include "MW19WeaponAnimInstance.h"
 #include "HAL/IConsoleManager.h"
 
@@ -43,7 +44,58 @@ void UMW19ArmsMeshComponent::FinalizeBoneTransform()
 	{
 		GlueLeftHand();
 	}
+	// Al final: en el clip las dos manos se mueven sobre el arma (la izquierda ya quedó en su agarre).
+	if (FidgetClip && FidgetWeight > 0.001f) AddFidget();
 	Super::FinalizeBoneTransform();
+}
+
+void UMW19ArmsMeshComponent::AddFidget()
+{
+	const USkeletalMesh* Mesh = GetSkeletalMeshAsset();
+	if (!Mesh) return;
+	const FReferenceSkeleton& Ref = Mesh->GetRefSkeleton();
+	TArray<FTransform>& CS = GetEditableComponentSpaceTransforms();
+	if (CS.Num() != Ref.GetNum()) return;
+	if (FidgetMapped != FidgetClip || FidgetTracks.Num() != CS.Num())
+	{
+		FidgetMapped = FidgetClip;
+		FidgetTracks.Init(INDEX_NONE, CS.Num());
+		for (int32 T = 0; T < FidgetClip->Bones.Num(); ++T)
+		{
+			const int32 B = Ref.FindBoneIndex(FidgetClip->Bones[T]);
+			if (B != INDEX_NONE) FidgetTracks[B] = T;
+		}
+	}
+	const float F = FMath::Clamp(FidgetTime * FidgetClip->FrameRate, 0.f, float(FidgetClip->NumFrames - 1));
+	const int32 F0 = FMath::FloorToInt(F), F1 = FMath::Min(F0 + 1, FidgetClip->NumFrames - 1);
+	const TArray<FTransform> Old = CS;
+	TArray<bool, TInlineAllocator<256>> Moved;
+	Moved.Init(false, CS.Num());
+	for (int32 i = 1; i < CS.Num(); ++i)
+	{
+		const int32 P = Ref.GetParentIndex(i), T = FidgetTracks[i];
+		FTransform Local;
+		bool bOwn = false;
+		if (T != INDEX_NONE)
+		{
+			FTransform Now;
+			Now.Blend(FidgetClip->Key(F0, T), FidgetClip->Key(F1, T), F - F0);
+			const FTransform Rest = FidgetClip->Key(0, T);
+			const FQuat Q = FQuat::Slerp(FQuat::Identity, Rest.GetRotation().Inverse() * Now.GetRotation(), FidgetWeight);
+			const FVector D = (Now.GetLocation() - Rest.GetLocation()) * FidgetWeight;
+			bOwn = Q.GetAngle() > 1e-4f || D.SizeSquared() > 1e-6f;
+			if (bOwn)
+			{
+				Local = Old[i].GetRelativeTransform(Old[P]);
+				Local.SetRotation((Local.GetRotation() * Q).GetNormalized());
+				Local.AddToTranslation(D);
+			}
+		}
+		if (!bOwn && !Moved[P]) continue;
+		if (!bOwn) Local = Old[i].GetRelativeTransform(Old[P]);
+		CS[i] = Local * CS[P];
+		Moved[i] = true;
+	}
 }
 
 void UMW19ArmsMeshComponent::CacheBones()

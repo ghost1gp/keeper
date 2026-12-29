@@ -1,5 +1,7 @@
 // MW19Frontend.cpp
 #include "MW19Frontend.h"
+#include "Misc/PackageName.h"
+#include "MW19FaceMeshComponent.h"
 #include "keeper.h"
 #include "MW19MatchSetup.h"
 #include "MW19FrontendShared.h"
@@ -38,7 +40,7 @@ AMW19DisplayOperator::AMW19DisplayOperator()
 	// Los clips del menú de IW miran a +X, como el actor: el cuerpo va sin girar (a diferencia del maniquí del campo de tiro).
 	Body->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	Body->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
-	Head = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("Head"));
+	Head = CreateDefaultSubobject<UMW19FaceMeshComponent>(TEXT("Head"));
 	Head->SetupAttachment(Body);
 	Head->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 }
@@ -47,7 +49,7 @@ void AMW19DisplayOperator::Refresh()
 {
 	Body->SetSkeletalMeshAsset(BodyMesh);
 	Head->SetSkeletalMeshAsset(HeadMesh);
-	Head->SetLeaderPoseComponent(Body);
+	Head->Follow(Body);
 	if (Clip)
 	{
 		Body->SetAnimationMode(EAnimationMode::AnimationSingleNode);
@@ -66,6 +68,8 @@ void AMW19DisplayOperator::BeginPlay()
 {
 	Super::BeginPlay();
 	Refresh();
+	UMW19FaceMeshComponent::LoadFaces();
+	Head->SetPerformance(Clip);
 	if (Weapon && Body->DoesSocketExist(WeaponSocket))
 	{
 		FActorSpawnParameters P;
@@ -79,6 +83,35 @@ void AMW19DisplayOperator::BeginPlay()
 		}
 	}
 }
+
+void AMW19DisplayOperator::PlayClip(UAnimSequence* NewClip)
+{
+	if (!NewClip) return;
+	Clip = NewClip;
+	Body->PlayAnimation(Clip, true);
+	Head->SetPerformance(Clip);
+}
+
+// cg_opClip <nombre> [segundo]: prueba, el operador más cercano a la cámara reproduce un clip del cuerpo (anim/frontend o anim/tp).
+static FAutoConsoleCommandWithWorldAndArgs GOpClipCommand(TEXT("cg_opClip"),
+	TEXT("cg_opClip <clip>: el operador que se está mostrando reproduce ese clip (carpetas anim/frontend y anim/tp)."),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W)
+	{
+		const APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
+		if (A.Num() < 1 || !PC || !PC->PlayerCameraManager) return;
+		UAnimSequence* Seq = nullptr;
+		for (const TCHAR* Dir : { TEXT("frontend"), TEXT("tp") })
+		{
+			const FString Path = FString::Printf(TEXT("/Game/_main/placeholder/anim/%s/%s"), Dir, *A[0]);
+			if (!Seq && FPackageName::DoesPackageExist(Path)) Seq = LoadObject<UAnimSequence>(nullptr, *(Path + TEXT(".") + A[0]));
+		}
+		AMW19DisplayOperator* Best = nullptr;
+		const FVector Eye = PC->PlayerCameraManager->GetCameraLocation();
+		for (TActorIterator<AMW19DisplayOperator> It(W); It; ++It)
+			if (!It->IsHidden() && (!Best || FVector::Dist(It->GetActorLocation(), Eye) < FVector::Dist(Best->GetActorLocation(), Eye))) Best = *It;
+		UE_LOG(LogKeeper, Display, TEXT("[FRONTEND] cg_opClip %s: %s"), *A[0], Seq && Best ? *Best->GetName() : TEXT("no encontrado"));
+		if (Best) Best->PlayClip(Seq);
+	}));
 
 void AMW19DisplayOperator::SetShown(bool bShown)
 {

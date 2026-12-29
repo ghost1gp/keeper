@@ -2,6 +2,7 @@
 // Vida de AMW19Character: daño, regeneración, caída, puertas de la muerte, muerte, cámaras de muerte y reaparición.
 // Números de MW19 (scripts mp de 1.64.5: healthoverlay.gsc, globallogic.gsc) y del video 2026-12-26 21-04-33. Ver Docs/LIFE.md.
 #include "MW19Character.h"
+#include "MW19FaceMeshComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "keeper.h"
 #include "MW19Combat.h"
@@ -289,7 +290,11 @@ void AMW19Character::HandleDeath(const FMW19DeathInfo& Info)
 	if (CurrentWeapon) CurrentWeapon->SetActorHiddenInGame(true);
 	if (FPBodyMesh) FPBodyMesh->SetVisibility(false);
 	GetMesh()->SetOwnerNoSee(false);
-	if (HeadMesh) HeadMesh->SetOwnerNoSee(false);
+	if (HeadMesh)
+	{
+		HeadMesh->SetOwnerNoSee(false);
+		HeadMesh->SetMood(EMW19Mood::Dead);
+	}
 	UpdateOwnShadow();		// el cuerpo se ve: recupera sus materiales
 	// El arma de la mano ya cayó al piso (DropWeaponOnDeath en el servidor, replicada como pickup): la de tercera persona se va.
 	if (ThirdPersonWeapon)

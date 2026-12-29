@@ -22,6 +22,7 @@ class UAnimSequence;
 class UWeaponPartDataAsset;
 class USkeletalMesh;
 class USkeletalMeshComponent;
+class UMW19FaceMeshComponent;
 class UWeaponReceiverDataAsset;
 
 /** Operador de exhibición: cuerpo + cabeza (leader pose) con un clip en bucle y el arma en la mano. Sin colisión ni lógica. */
@@ -38,7 +39,7 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Frontend")
 	TObjectPtr<USkeletalMeshComponent> Body;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Frontend")
-	TObjectPtr<USkeletalMeshComponent> Head;
+	TObjectPtr<UMW19FaceMeshComponent> Head;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Frontend")
 	TObjectPtr<USkeletalMesh> BodyMesh;
@@ -61,6 +62,8 @@ public:
 	int32 Order = 0;
 
 	void SetShown(bool bShown);
+	/** Cambia el clip del cuerpo (y la cara que va con él). */
+	void PlayClip(UAnimSequence* NewClip);
 
 private:
 	void Refresh();

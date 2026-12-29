@@ -31,6 +31,7 @@ class UMW19CameraComponent;
 class UMW19WeaponComponent;
 class USpringArmComponent;
 class USkeletalMeshComponent;
+class UMW19FaceMeshComponent;
 class AMW19WeaponActor;
 class UWeaponReceiverDataAsset;
 class UMW19WeaponAnimInstance;
@@ -138,10 +139,10 @@ public:
 	TObjectPtr<USkeletalMeshComponent> FirstPersonArmsMesh;
 
 	// Cabeza del cuerpo de tercera persona (los agentes de IW vienen en cuerpo + cabeza). Hija del mesh del cuerpo y con su
-	// pose (SetLeaderPoseComponent). El dueño no la ve (OwnerNoSee): no tapa la cámara ni el ADS, pero proyecta sombra y
+	// pose (UMW19FaceMeshComponent::Follow), más la cara. El dueño no la ve (OwnerNoSee): no tapa la cámara ni el ADS, pero proyecta sombra y
 	// cuenta para la luz indirecta / reflejos de Lumen. Los demás jugadores la ven normal.
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Cuerpo")
-	TObjectPtr<USkeletalMeshComponent> HeadMesh;
+	TObjectPtr<UMW19FaceMeshComponent> HeadMesh;
 
 	// Cuerpo en primera persona (truco de MW19): la misma malla del cuerpo, visible SOLO para el dueño y sin sombra. Copia la
 	// pose del cuerpo de tercera persona (sin el pitch de la mira) y arquea hacia atrás la columna de arriba, el cuello y los
@@ -451,6 +452,21 @@ protected:
 	UFUNCTION(Server, Unreliable)
 	void Server_SetTPAnimState(FMW19TPAnimState NewState);
 	void UpdateTPAnimState(float DeltaTime);
+	/** Qué cara pone (UMW19FaceMeshComponent). */
+	void UpdateMood();
+	float MoodHealth = 100.f, MoodPainUntil = -1.f, MoodFireUntil = -1.f, MoodActionUntil = -1.f;
+	uint8 MoodFire = 0, MoodAction = 0;
+	/** Gestos de las manos al quedarse quieto (UWeaponAnimSet::Fidgets), en primera persona. */
+	void UpdateFidget(float DeltaTime);
+	struct FMW19Fidget
+	{
+		const struct FMW19BakedClip* Clip = nullptr;
+		TWeakObjectPtr<UAnimSequence> Last;
+		TWeakObjectPtr<const UWeaponReceiverDataAsset> Gun;
+		float Time = 0.f, Weight = 0.f, Wait = 6.f;
+		bool bAim = false;
+		uint8 FireCount = 0;
+	} Fidget;
 
 	// Audio de movimiento (pasos por superficie, salto, aterrizaje, slide, postura, mantle) y balística (impactos, whizby).
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "MW19|Audio", meta = (AllowPrivateAccess = "true"))

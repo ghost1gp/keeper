@@ -17,6 +17,8 @@ class UMW19ArmsMeshComponent : public USkeletalMeshComponent
 
 public:
 	virtual void FinalizeBoneTransform() override;
+	/** Gesto en curso (nulo = ninguno): lo que cada hueso se aparta de la primera pose del clip se suma a la pose ya terminada. */
+	void SetFidget(const struct FMW19BakedClip* Clip, float Time, float Weight) { FidgetClip = Clip; FidgetTime = Time; FidgetWeight = Weight; }
 
 private:
 	void CacheBones();
@@ -26,6 +28,11 @@ private:
 	void StowRightArm(float Weight);
 	// Gesto de la izquierda (granada de una mano): el arma se corre como en el clip _r, con todo su brazo.
 	void MoveGunArm(const FTransform& Delta);
+	void AddFidget();
+	const FMW19BakedClip* FidgetClip = nullptr;
+	const FMW19BakedClip* FidgetMapped = nullptr;	// de qué clip es FidgetTracks
+	TArray<int32> FidgetTracks;	// por hueso: su pista en el clip, -1 = no se mueve
+	float FidgetTime = 0.f, FidgetWeight = 0.f;
 	int32 RShoulderIdx = INDEX_NONE, TagWeaponIdx = INDEX_NONE, TagTorsoIdx = INDEX_NONE;
 	TArray<int32> RightArmBones; // j_shoulder_ri y todo lo que cuelga de él (incluye j_gun y el arma)
 	// IK de dos huesos del brazo izquierdo: la muñeca va a T (espacio del componente) y la mano termina con la rotación que

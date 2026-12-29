@@ -131,6 +131,15 @@ public:
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
 	FMW19AnimTriplet Inspect;
 
+	// Gestos al quedarse quieto (vm_*_fidget_small / _large y los de apuntando): cada clip empieza y termina en la pose de Idle. Se suman a la
+	// pose del momento, así que sirven para otra arma de la misma clase. Vacíos = el arma no tiene.
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
+	TArray<TObjectPtr<UAnimSequence>> Fidgets;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
+	TArray<TObjectPtr<UAnimSequence>> FidgetsLarge;
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
+	TArray<TObjectPtr<UAnimSequence>> FidgetsADS;
+
 	// Variantes de golpe cuerpo a cuerpo (se elige una al azar o por índice)
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Actions")
 	TArray<FMW19AnimTriplet> MeleeHitVariants;

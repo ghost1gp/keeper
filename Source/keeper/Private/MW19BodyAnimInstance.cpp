@@ -1,5 +1,7 @@
 // MW19BodyAnimInstance.cpp — ver el header.
 #include "MW19BodyAnimInstance.h"
+#include "GameFramework/GameStateBase.h"
+#include "GameFramework/PlayerState.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "keeper.h"
 #include "MW19Character.h"
@@ -136,6 +138,10 @@ static TAutoConsoleVariable<float> CVarTPMantleFootBlend(TEXT("cg_tpMantleFootBl
 	TEXT("Mantle TP: segundos finales del clip en que los pies pasan a apoyar al ras del piso que tienen debajo (después sigue cg_footFloor)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarFootFloor(TEXT("cg_footFloor"), 1,
 	TEXT("Cuerpo TP: baja o sube la pose para que la suela del pie apoyado quede en el piso real (traza), en vez de a la altura de la cápsula (que flota ~2 cm)."), ECVF_Default);
+static TAutoConsoleVariable<int32> CVarIdleLife(TEXT("cg_tpIdleLife"), 1,
+	TEXT("Cuerpo parado: 0 = pose quieta, 1 = respira y los demás cada tanto miran alrededor o cambian el peso, 2 = seguido, también el propio, y con log."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarIdleGunSway(TEXT("cg_tpIdleGunSway"), 0.6f,
+	TEXT("Cuánto del vaivén del pecho parado siguen los brazos y el arma en tercera persona (apuntando, nada)."), ECVF_Default);
 static TAutoConsoleVariable<int32> CVarFeetLog(TEXT("cg_feetLog"), 0,
 	TEXT("Pruebas: [FEET] cada 0,1 s, altura de tobillos y bolas sobre el piso (cm) de la malla TP y la de primera persona."), ECVF_Default);
 
@@ -989,6 +995,10 @@ TSharedPtr<UMW19BodyAnimInstance::FClipLibrary> UMW19BodyAnimInstance::LoadClips
 				if (const FMW19BakedClip* C = BakeSequence(*SharedLibrary, Seq, false)) { Bytes += C->Frames.GetAllocatedSize(); ++Num; }
 			}
 		};
+		for (const TArray<TObjectPtr<UAnimSequence>>* List : { &Set->Fidgets, &Set->FidgetsLarge, &Set->FidgetsADS })
+		{
+			for (UAnimSequence* Seq : *List) { FMW19AnimTriplet One; One.Base = Seq; Bake(One); }
+		}
 		for (TFieldIterator<FProperty> It(UWeaponAnimSet::StaticClass()); It; ++It)
 		{
 			// Sueltos y en listas (las variantes del golpe).
@@ -1034,6 +1044,8 @@ void UMW19BodyAnimInstance::InitClips()
 			FString::Printf(TEXT("sdr_mp_strafe_slide_%d"), N) });
 	}
 	InitTurnClips();
+	Breath = FindClip({ TEXT("sdr_mp_stand_idle04") });
+	for (int32 i = 0; i < 3; ++i) LifeClips[i] = FindClip({ FString::Printf(TEXT("sdr_mp_stand_idle0%d"), i + 1) });
 
 	auto Count = [](const FStanceSet& Set)
 	{
@@ -1121,6 +1133,21 @@ void UMW19BodyAnimInstance::ApplyStance(FStanceSet& Set, float Dt, float SprintW
 		Set.IdleTime = Set.Idle->GetLength() > 0.f ? FMath::Fmod(Set.IdleTime + Dt, Set.Idle->GetLength()) : 0.f;
 	}
 	ApplyClip(Set.Idle, Set.Idle && Set.Idle->Name.Contains(TEXT("pose")) ? 0.f : Set.IdleTime, 1.f);
+	const int32 Chest = SpineTwistBones[2];
+	if (Chest > 0 && Set.Idle && !Set.bRestChest)
+	{
+		Set.bRestChest = true;
+		const TArray<FTransform> Now = Pose;
+		ApplyClip(Set.Idle, 0.f, 1.f);
+		Set.RestChest = GetComponentRotation(Chest);
+		Pose = Now;
+	}
+	if (&Set == &Stances[0] && Breath && !bStaticIdle && CVarIdleLife.GetValueOnGameThread() != 0)
+	{
+		ApplyClip(Breath, FMath::Fmod(BreathTime, Breath->GetLength()), 1.f);
+		ApplyClip(LifeClip, LifeTime, FMath::SmoothStep(0.f, 1.f, LifeW));
+	}
+	Set.ChestSway = Chest > 0 && Set.bRestChest ? FQuat::Slerp(FQuat::Identity, GetComponentRotation(Chest) * Set.RestChest.Inverse(), 1.f - MoveAlpha) : FQuat::Identity;
 	float Acc = 1.f - MoveAlpha;
 	for (const FW& M : Moving)
 	{
@@ -1129,6 +1156,41 @@ void UMW19BodyAnimInstance::ApplyStance(FStanceSet& Set, float Dt, float SprintW
 		Acc += W;
 		ApplyClip(M.Clip, Set.Phase * M.Clip->GetLength(), W / Acc);
 	}
+}
+
+void UMW19BodyAnimInstance::UpdateIdleLife(const FMW19TPAnimState& S, float Dt, float Speed, bool bFalling)
+{
+	const UWorld* World = GetWorld();
+	const int32 Mode = CVarIdleLife.GetValueOnGameThread();
+	if (!Character || bStaticIdle || !World || Mode == 0) return;
+	const APlayerState* PS = Character->GetPlayerState();
+	const uint32 Seed = PS ? (uint32)PS->GetPlayerId() : GetTypeHash(Character->GetFName());
+	BreathTime += Dt;
+	if (BreathTime <= Dt) BreathTime = float(Seed % 97) * 0.37f; // que no respiren todos a la vez
+	const bool bStill = Speed < 10.f && !bFalling && !S.bAiming && !S.bSliding && S.Stance == EMW19TPStance::Stand && StanceW[0] > 0.99f && S.FireCount == LifeFire
+		&& S.ActionSeq == LifeAction && CurrentAction == EMW19TPAction::None && VMActionKind == EMW19TPAction::None && TurnW <= 0.01f && !Death.Clip && (!Character->IsLocalHuman() || Mode == 2);
+	LifeFire = S.FireCount;
+	LifeAction = S.ActionSeq;
+	StillTime = bStill ? StillTime + Dt : 0.f;
+	// Turnos de 7 s de la hora del servidor (corridos por jugador). En cada uno, según el jugador y el turno: nada, mirar, cambiar el peso o el largo.
+	const AGameStateBase* GS = World->GetGameState();
+	const double Clock = (GS ? GS->GetServerWorldTimeSeconds() : World->GetTimeSeconds()) + (Seed % 13) * 0.53;
+	const int64 Slot = FMath::FloorToInt64(Clock / 7.0);
+	if (Slot != LifeSlot || (Mode == 2 && !LifeClip))
+	{
+		LifeSlot = Slot;
+		if (!LifeClip && StillTime > 2.5f)
+		{
+			const uint32 Roll = Mode == 2 ? 30 + FMath::RandHelper(70) : HashCombine(GetTypeHash(Slot), GetTypeHash(Seed * 7919u)) % 100;
+			LifeClip = Roll < 30 ? nullptr : Roll < 60 ? LifeClips[1] : Roll < 88 ? LifeClips[2] : LifeClips[0];
+			LifeTime = LifeW = 0.f;
+			if (Mode == 2 && LifeClip) UE_LOG(LogKeeper, Display, TEXT("[IDLE] %s: %s (%.1f s)"), *GetNameSafe(Character.Get()), *LifeClip->Name, LifeClip->GetLength());
+		}
+	}
+	if (!LifeClip) return;
+	LifeTime += Dt;
+	LifeW = FMath::Clamp(LifeW + (bStill ? Dt / 0.25f : -Dt / 0.2f), 0.f, FMath::Clamp((LifeClip->GetLength() - LifeTime) / 0.25f, 0.f, 1.f));
+	if (LifeW <= 0.f && (!bStill || LifeTime >= LifeClip->GetLength())) LifeClip = nullptr;
 }
 
 // Pesos de las 8 direcciones: el objetivo son las dos direcciones vecinas a la pedida (mezcla lineal por ángulo) y cada peso
@@ -1755,6 +1817,8 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 	for (int32 i = 0; i < 3; ++i) StanceW[i] = SumStance > 0.f ? StanceW[i] / SumStance : (i == 0 ? 1.f : 0.f);
 
 	// --- Locomoción de cada postura con peso, mezclada ---
+	UpdateIdleLife(S, Dt, Speed, bFalling);
+	ChestSway = FQuat::Identity;
 	float AccW = 0.f;
 	for (int32 i = 0; i < 3; ++i)
 	{
@@ -1764,6 +1828,7 @@ void UMW19BodyAnimInstance::NativeUpdateAnimation(float DeltaSeconds)
 		FStanceSet& Set = (Stances[i].Idle || Stances[i].NumGaits > 0) ? Stances[i] : Stances[0];
 		Pose = RefPose;
 		ApplyStance(Set, Dt, &Set == &Stances[0] ? SprintAlpha : -1.f, !bFalling);
+		ChestSway = FQuat::Slerp(FQuat::Identity, Set.ChestSway, W) * ChestSway;
 		if (AccW <= 0.f)
 		{
 			StanceAcc = Pose;
@@ -2477,7 +2542,12 @@ void UMW19BodyAnimInstance::ApplyUpperFromVM(const FMW19TPAnimState& S, float Dt
 		}
 	}
 	const FVector Off(CVarTPVMOffX.GetValueOnGameThread(), CVarTPVMOffY.GetValueOnGameThread(), CVarTPVMOffZ.GetValueOnGameThread());
-	const FTransform Frame(AimCS, GetComponentTransformCS(BodyHead).GetLocation() + AimCS.RotateVector(Off));
+	// Parado, los brazos y el arma acompañan el vaivén del pecho (hasta 4°); apuntando, el cañón va a la mira.
+	FQuat Sway = ChestSway.GetNormalized();
+	Sway.EnforceShortestArcWith(FQuat::Identity);
+	const float SwayW = CVarIdleGunSway.GetValueOnGameThread() * (1.f - ADSAlpha) * (1.f - AirW) * (1.f - SlideW), SwayDeg = FMath::RadiansToDegrees(Sway.GetAngle());
+	const FQuat FrameRot = FQuat::Slerp(FQuat::Identity, Sway, SwayDeg > 0.01f ? FMath::Min(SwayW, 4.f / SwayDeg) : 0.f) * AimCS;
+	const FTransform Frame(FrameRot, GetComponentTransformCS(BodyHead).GetLocation() + FrameRot.RotateVector(Off));
 	const FTransform CamToCS = VMCS[VM.Cam].Inverse() * Frame;
 	auto ToCS = [&](int32 I) { return VMCS[I] * CamToCS; };
 

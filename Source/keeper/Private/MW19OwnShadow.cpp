@@ -5,6 +5,7 @@
 // queda entre la cámara y el sol en un plano a 14 cm del otro lado, moviendo cada vértice sobre la línea de la luz: la silueta en el piso y en
 // las paredes es exactamente la misma, y los brazos solo reciben la sombra del mundo. Scripts/look/own_shadow.py arma el material.
 #include "MW19Character.h"
+#include "MW19FaceMeshComponent.h"
 #include "MW19WeaponActor.h"
 #include "keeper.h"
 #include "Components/DirectionalLightComponent.h"
