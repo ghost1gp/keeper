@@ -185,7 +185,7 @@ void AMW19HUD::DrawEnemyName(float CenterX, float CenterY, float UIScale)
 		const AMW19TargetDummy* Dummy = Cast<AMW19TargetDummy>(Hit.GetActor());
 		const AMW19Character* Other = Cast<AMW19Character>(Hit.GetActor());
 		// Los compañeros llevan su nombre siempre (MW19HUDMatch.cpp).
-		if ((Dummy && !Dummy->IsDown()) || (Other && !Other->IsDead() && AMW19GameState::AreEnemies(Pawn, Other))) { NamedEnemy = Hit.GetActor(); NamedTime = Now; }
+		if ((Dummy && !Dummy->IsDown() && Dummy->ShowsName()) || (Other && !Other->IsDead() && AMW19GameState::AreEnemies(Pawn, Other))) { NamedEnemy = Hit.GetActor(); NamedTime = Now; }
 	}
 	const AActor* Enemy = NamedEnemy.Get();
 	const float A = 1.f - FMath::Clamp((Now - NamedTime - 0.1f) / 0.25f, 0.f, 1.f);

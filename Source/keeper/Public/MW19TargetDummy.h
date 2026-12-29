@@ -77,8 +77,12 @@ public:
 	bool IsDown() const { return bDown; }
 	float GetHealth() const { return Health; }
 	void GetPose(int32& Stance, FVector& LocalVelocity, bool& bAir) const;
+	// Hueso equivalente cuando el cuerpo no tiene huesos (el blanco rígido del campo de tiro); nada = usar el del impacto.
+	virtual FName BoneAt(const FHitResult& Hit) const { return NAME_None; }
+	// El nombre rojo al apuntarle.
+	virtual bool ShowsName() const { return true; }
 
-private:
+protected:
 	float Health = 100.f;
 	float TimeSinceHit = 0.f;
 	int32 Shots = 0;
@@ -99,7 +103,7 @@ private:
 	void StartRagdoll();
 
 	/** Blast: de dónde vino la explosión que lo mató (nulo si fue otra cosa). */
-	void GoDown(const FVector& HitDir, const FVector& HitPoint, FName HitBone, EMW19DeathZone Zone, const FVector* Blast = nullptr);
-	void ResetDummy();
+	virtual void GoDown(const FVector& HitDir, const FVector& HitPoint, FName HitBone, EMW19DeathZone Zone, const FVector* Blast = nullptr);
+	virtual void ResetDummy();
 	void SetBodyQueryCollision();
 };

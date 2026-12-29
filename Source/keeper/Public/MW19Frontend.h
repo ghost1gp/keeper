@@ -66,6 +66,8 @@ public:
 	int32 Order = 0;
 
 	void SetShown(bool bShown);
+	/** Mientras se juega en el campo, los operadores del menú no se animan ni se dibujan (su piel se seguía calculando en la GPU). */
+	void SetAsleep(bool bSleep) { bAsleep = bSleep; SetShown(bShownNow); }
 	/** Cambia el clip del cuerpo (y la cara que va con él). */
 	void PlayClip(UAnimSequence* NewClip);
 	/** Lo viste con ese operador en cuanto sus mallas estén cargadas (TickDress); mientras tanto queda el de antes. Clip vacío: el que ya tenía. */
@@ -87,7 +89,7 @@ private:
 	UPROPERTY() TArray<TObjectPtr<UWeaponPartDataAsset>> HeldParts;
 	TSharedPtr<struct FStreamableHandle> ClipLoad;
 	float HomeYaw = 0.f;
-	bool bShownNow = true;
+	bool bShownNow = true, bAsleep = false;
 };
 
 UENUM()
@@ -144,6 +146,8 @@ public:
 	void OpenGunsmith();
 	void Unequip(bool bAll);
 	void EnterRange();
+	// Maniquíes con todas las posturas en el campo de tiro (además de los tres blancos). Se guarda en [MW19.Campo].
+	void SetDummies(bool bOn, bool bSave = true);
 	void BackToMenu();
 	/** Se eligió otro armamento en la pausa del campo de tiro: lo carga y lo pone en las manos. */
 	void UseActiveLoadout() { LoadLoadout(FMW19Loadout::GetActive()); GiveLoadout(); }
@@ -286,7 +290,7 @@ private:
 	FVector GunCam = FVector::ZeroVector;	// armero: desplazamiento en X y Z y distancia de la cámara, suavizados
 	bool bGunCamSet = false, bDragging = false;
 	float DragIdle = 0.f, IdleTime = 0.f, FadeOut = -1.f, ZoneTime = 0.f, SelectTime = 0.f, DenyTime = 9.f;
-	bool bInMenu = false, bStarted = false, bWantRange = false;
+	bool bInMenu = false, bStarted = false, bWantRange = false, bDummies = false;
 	FMW19MatchSetup Setup;
 	/** Segundos desde COMENZAR: la pantalla se cierra y se abre el mapa. */
 	float LeaveTime = -1.f;

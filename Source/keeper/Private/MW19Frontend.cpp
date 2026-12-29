@@ -1,5 +1,7 @@
 // MW19Frontend.cpp
 #include "MW19Frontend.h"
+#include "MW19TargetDummy.h"
+#include "MW19Options.h"
 #include "keeper.h"
 #include "MW19MatchSetup.h"
 #include "MW19FrontendShared.h"
@@ -115,6 +117,9 @@ void AMW19Frontend::BeginPlay()
 		if (It->ActorHasTag(TEXT("FE.Arma"))) BenchPivot = *It;
 		if (It->ActorHasTag(TEXT("FE.Armero"))) VoidPivot = *It;
 	}
+	int32 Dummies = 0;
+	if (!MW19Options::IsIsolated()) GConfig->GetInt(TEXT("MW19.Campo"), TEXT("Maniquies"), Dummies, GGameUserSettingsIni);
+	SetDummies(Dummies != 0, false);
 	auto ByOrder = [](const AMW19DisplayOperator& A, const AMW19DisplayOperator& B) { return A.Order < B.Order; };
 	Squad.Sort(ByOrder);
 	FactionOps.Sort(ByOrder);
@@ -489,6 +494,7 @@ void AMW19Frontend::Apply(bool bCut)
 			else if (PC->GetViewTarget() != Cam) PC->SetViewTargetWithBlend(Cam, 0.45f, VTBlend_Cubic);
 		}
 	}
+	for (TActorIterator<AMW19DisplayOperator> It(GetWorld()); It; ++It) It->SetAsleep(!bInMenu);
 	if (UMW19LookSubsystem* Look = GetWorld()->GetSubsystem<UMW19LookSubsystem>()) Look->SetMenuBlur(bInMenu && InOptions());
 	if (bCut && PC->PlayerCameraManager) PC->PlayerCameraManager->StartCameraFade(1.f, 0.f, 0.35f, FLinearColor::Black, false, false);
 	Menu->In.Reset();
@@ -554,6 +560,21 @@ void AMW19Frontend::EnterRange()
 	Play(EMW19MenuSound::Select);
 	bWantRange = true;
 	GoTo(EMW19FrontendZone::Campo, EMW19MenuStep::Equipo);
+}
+
+void AMW19Frontend::SetDummies(bool bOn, bool bSave)
+{
+	bDummies = bOn;
+	for (TActorIterator<AMW19TargetDummy> It(GetWorld()); It; ++It)
+	{
+		if (!It->ActorHasTag(TEXT("FE.Maniqui"))) continue;
+		It->SetActorHiddenInGame(!bOn);
+		It->SetActorEnableCollision(bOn);
+		It->SetActorTickEnabled(bOn);
+	}
+	if (!bSave || MW19Options::IsIsolated()) return;
+	GConfig->SetInt(TEXT("MW19.Campo"), TEXT("Maniquies"), bOn ? 1 : 0, GGameUserSettingsIni);
+	GConfig->Flush(false, GGameUserSettingsIni);
 }
 
 void AMW19Frontend::BackToMenu()
@@ -795,6 +816,7 @@ void AMW19Frontend::PressKey(int32 Key)
 	case EMW19MenuKey::Favorite:
 		if (IsBusy()) break;
 		if (Zone == EMW19FrontendZone::Operadores) SetFavorite(Step == EMW19MenuStep::Aspecto ? Side : 1 - Pick.Favorite);
+		else if (Zone == EMW19FrontendZone::Campo) { SetDummies(!bDummies); Play(EMW19MenuSound::Tab); }
 		else if (Zone == EMW19FrontendZone::Armeria && Step == EMW19MenuStep::Equipo)
 		{
 			// Propios o de fábrica; al volver a los propios queda el que se usa.
@@ -829,6 +851,7 @@ void AMW19Frontend::Command(const TArray<FString>& A)
 	}
 	else if (K == TEXT("aspectos")) PressKey(static_cast<int32>(EMW19MenuKey::Gunsmith));
 	else if (K == TEXT("ficha")) PressKey(static_cast<int32>(EMW19MenuKey::Details));
+	else if (K == TEXT("maniquies")) SetDummies(A.Num() > 1 ? N != 0 : !bDummies);
 	else if (K == TEXT("favorita") || K == TEXT("fabrica")) PressKey(static_cast<int32>(EMW19MenuKey::Favorite));
 	else if (K == TEXT("previa")) PressKey(static_cast<int32>(EMW19MenuKey::Preview));
 	else if (K == TEXT("objeto")) { EditItem = FMath::Clamp(N, static_cast<int32>(KitMelee), static_cast<int32>(KitLethal)); GoTo(EMW19FrontendZone::Armeria, EMW19MenuStep::Objeto); }
@@ -930,7 +953,7 @@ void AMW19Frontend::TickInput(float DeltaSeconds)
 		case EMW19MenuKey::Gunsmith: return bOps ? Step != EMW19MenuStep::Aspecto : bArmory && (Step == EMW19MenuStep::Equipo || Step == EMW19MenuStep::Arma);
 		case EMW19MenuKey::Remove: case EMW19MenuKey::RemoveAll: return bArmory && Step == EMW19MenuStep::Armero;
 		case EMW19MenuKey::Preview: return bOps && Step == EMW19MenuStep::Aspecto;
-		case EMW19MenuKey::Favorite: return bOps || (bArmory && Step == EMW19MenuStep::Equipo);
+		case EMW19MenuKey::Favorite: return bOps || Zone == EMW19FrontendZone::Campo || (bArmory && Step == EMW19MenuStep::Equipo);
 		case EMW19MenuKey::Details: return bArmory && Step != EMW19MenuStep::Ficha && Step != EMW19MenuStep::Pieza;
 		default: return true;
 		}

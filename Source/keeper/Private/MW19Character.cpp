@@ -2968,7 +2968,9 @@ bool AMW19Character::TraceBulletSegment(const FVector& A, const FVector& B, FHit
 		Params.AddIgnoredActor(CurrentWeapon);
 	}
 	Params.bReturnPhysicalMaterial = true;
-	return GetWorld()->LineTraceSingleByChannel(OutHit, A, B, FireTraceChannel, Params);
+	if (!GetWorld()->LineTraceSingleByChannel(OutHit, A, B, FireTraceChannel, Params)) return false;
+	if (const AMW19TargetDummy* D = OutHit.BoneName.IsNone() ? Cast<AMW19TargetDummy>(OutHit.GetActor()) : nullptr) OutHit.BoneName = D->BoneAt(OutHit);
+	return true;
 }
 
 void AMW19Character::IntegrateBullet(FMW19Bullet& B, float Dt, FVector& OutNewPos) const

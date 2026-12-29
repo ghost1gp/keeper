@@ -90,7 +90,7 @@ void AMW19DisplayOperator::SpawnWeapon(const TArray<TObjectPtr<UWeaponPartDataAs
 	WeaponActor->InitializeWorldModel(Weapon);
 	WeaponActor->AttachToComponent(Body, FAttachmentTransformRules::SnapToTargetNotIncludingScale, WeaponSocket);
 	WeaponActor->SetOwnerVisibility(false, false);
-	WeaponActor->SetActorHiddenInGame(!bShownNow);
+	WeaponActor->SetActorHiddenInGame(!bShownNow || bAsleep);
 }
 
 void AMW19DisplayOperator::HoldWeapon(UWeaponReceiverDataAsset* NewWeapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts)
@@ -149,8 +149,10 @@ void AMW19DisplayOperator::Dress()
 void AMW19DisplayOperator::SetShown(bool bShown)
 {
 	bShownNow = bShown;
-	SetActorHiddenInGame(!bShown);
-	if (WeaponActor) WeaponActor->SetActorHiddenInGame(!bShown);
+	const bool bHide = !bShown || bAsleep;
+	SetActorHiddenInGame(bHide);
+	Body->SetComponentTickEnabled(!bHide);
+	if (WeaponActor) WeaponActor->SetActorHiddenInGame(bHide);
 }
 
 // cg_opClip <nombre>: prueba, el operador más cercano a la cámara reproduce un clip del cuerpo (anim/frontend o anim/tp).

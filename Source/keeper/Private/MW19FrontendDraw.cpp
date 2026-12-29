@@ -242,7 +242,7 @@ void AMW19Frontend::DrawMenu(AMW19HUD& HUD, UCanvas& Canvas) const
 			P.Text(Weapons[Loadout[r]]->WeaponName.ToString(), 133.f, Y + 24.f, 13.f, LabelCol);
 			for (int32 k = 0; k < Builds[Loadout[r]].Parts.Num(); ++k) P.Dot(491.f - k * 21.f, Y + 24.f, 20.f, FEAmber);
 		}
-		P.Hints(HintX, HintY, HitKey, { HBack, Hint(EMW19MenuKey::Accept, TEXT("ENTRAR AL CAMPO")) });
+		P.Hints(HintX, HintY, HitKey, { HBack, Hint(EMW19MenuKey::Accept, TEXT("ENTRAR AL CAMPO")), Hint(EMW19MenuKey::Favorite, bDummies ? TEXT("MANIQUÍES: SÍ") : TEXT("MANIQUÍES: NO")) });
 	}
 }
 
@@ -255,7 +255,7 @@ void AMW19Frontend::DrawHome(const FMW19MenuPaint& P) const
 	const FString Name[HomeNum] = { FMW19MatchSetup::ModeName(EMW19Mode::TeamDeathmatch), FMW19MatchSetup::ModeName(EMW19Mode::FreeForAll), TEXT("Campo de tiro"), TEXT("Opciones"), TEXT("Salir del juego") };
 	const FString Under[HomeNum] = { Sub(Teams), Sub(Free), TEXT("Blancos, maniquíes y todas las armas"), TEXT("Controles, imagen, sonido y perfil"), FString() };
 	static const TCHAR* About[HomeNum] = { TEXT("Dos equipos, un límite de bajas. Los lugares que faltan los ocupan bots."), TEXT("Cada uno por su cuenta. Los tres primeros ganan la partida."),
-		TEXT("Tu equipo contra blancos a 10, 15, 25 y 35 m y maniquíes en todas las posturas."), TEXT("Sensibilidad, teclas, mando, campo de visión, gráficos, volúmenes, tu nombre y tu tarjeta."), TEXT("Vuelve al escritorio.") };
+		TEXT("Tres blancos sobre rieles a 10, 25 y 50 m. Los maniquíes en todas las posturas se activan desde su página."), TEXT("Sensibilidad, teclas, mando, campo de visión, gráficos, volúmenes, tu nombre y tu tarjeta."), TEXT("Vuelve al escritorio.") };
 	for (int32 i = 0; i < HomeNum; ++i)
 	{
 		const bool bOn = i == Focus, bMode = i <= HomeFree;

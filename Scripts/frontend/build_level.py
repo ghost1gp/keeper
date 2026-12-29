@@ -248,57 +248,74 @@ rect((vx + 40, vy + 110, vz + 120), (vx, vy, vz), 30, 190, 40, (0.84, 0.92, 1.0)
 rect((vx - 20, vy + 60, vz - 110), (vx, vy, vz - 5), 9, 190, 40, (0.80, 0.88, 1.0), Z, 'Contra de abajo', radius=900.0)
 ppv((vx, vy, vz), (1500, 1500, 1500), -1.2, Z, 'PPV Armero')
 
-# ---------------------------------------------------------------- 4. CAMPO DE TIRO: goma balistica, rieles y blancos de MWII/MWIII
-Z = 'Campo'; bx, by = 0.0, -12000.0; WID, LEN, HGT = 1306.0, 4200.0, 372.0; FM = FE + '/Meshes/'
-x0, x1, y0, y1 = bx - WID / 2, bx + WID / 2, by - 700.0, by + LEN
-box((x0 - 60, y0 - 60, -30), (x1 + 60, y1 + 260, 0), galeria, Z, 'Piso')
-box((x0 - 60, y0 - 60, HGT), (x1 + 60, y1 + 260, HGT + 30), techo, Z, 'Techo')
-for lo, hi, nm in (((x0 - 60, y0 - 60, 0), (x0, y1 + 260, HGT), 'Muro izq'), ((x1, y0 - 60, 0), (x1 + 60, y1 + 260, HGT), 'Muro der'), ((x0, y0 - 60, 0), (x1, y0, HGT), 'Muro atras'), ((x0, y1 + 200, 0), (x1, y1 + 260, HGT), 'Muro fondo')): box(lo, hi, muro, Z, nm)
-# espaldon y laterales de goma (los paneles miden 325 x 325 y van de x = -326 a 0)
-smesh(FM + 'wall_ballistic_rubber_1024x128_frontend_01', (x1, y1, 0), folder=Z)
-for i in range(4): smesh(FM + 'wall_ballistic_rubber_128x128', (x0 + 326.5 * (i + 1), y1 + 30, 0), folder=Z)
-for i in range(int(LEN // 326)):
-    y = by + 326.0 * i + 40
-    smesh(FM + 'wall_ballistic_rubber_128x128', (x0 + 12, y, 0), rot(-90), folder=Z); smesh(FM + 'wall_ballistic_rubber_128x128', (x1 - 12, y + 326, 0), rot(90), folder=Z)
-LANES = [x0 + WID * (i + 0.5) / 4 for i in range(4)]
-for k in range(3):                                     # mamparas entre puestos
-    x = x0 + WID * (k + 1) / 4
-    for j in range(2): smesh(FM + 'wall_ballistic_rubber_16x128', (x, by - 40 - 41 * j, 0), rot(90), folder=Z)
-for i, x in enumerate(LANES):
-    for j in range(int((LEN - 300) // 162.6)): smesh(FM + 'military_shooting_target_rail_01', (x, by + 200 + 162.6 * j, 0), folder=Z, col=False)
-    smesh(FM + 'military_shooting_target_rail_end_01', (x, by + 200, 0), folder=Z, col=False)
-    box((x - 150, by - 34, 0), (x + 150, by + 4, 96), metal, Z, 'Mostrador %d' % i)
-    box((x - 150, by + 4, 96), (x + 150, by + 6, 99), linea, Z, 'Filo %d' % i, False)
-for j in range(5):                                     # pantallas de techo: cruzan el salon (dos de 655 cm = el ancho)
-    for sx in (-1, 1): smesh(FM + 'military_shooting_ceiling_01', (bx + sx * 326.5, by + 885 + 650 * j, 0), rot(90), folder=Z, label='Pantalla %d' % j)
-for i, (x, d) in enumerate(((LANES[0], 1000), (LANES[1], 1500), (LANES[2], 2500), (LANES[3], 3500))): smesh(FM + 'military_shooting_target_armor_01_assembly', (x, by + d, 2), rot(-90), folder=Z, label='Blanco blindado %d m' % (d // 100))
-for d in (1000, 1500, 2500, 3500): box((x0 + 14, by + d - 3, 0), (x1 - 14, by + d + 3, 0.6), linea, Z, 'Linea %d m' % (d // 100), False)
-# fondo del salon: mesa de equipo, cajas y bultos detras de los puestos
-smesh(FM + 'ui_loadouttable_01', (bx + 20, by - 520, 0), rot(0), folder=Z)
-smesh(FM + 'military_guntable_case_01_large', (bx - 60, by - 505, 99), rot(90), folder=Z)
-smesh(FM + 'ui_guntable_rolling_table2', (x0 + 90, by - 430, 0), rot(180), folder=Z)
-for m, p, y in (('military_pile_02_mp', (x1 - 90, by - 560, 0), 80), ('military_pile_03_mp', (x1 - 80, by - 420, 0), 100), ('military_pile_04_mp', (x0 + 90, by - 600, 0), 10)): smesh(FM + m, p, rot(y), folder=Z)
-for m, p in (('ui_guntable_spray_bottle', (bx + 95, by - 540, 106)), ('ui_guntable_black_case', (bx + 130, by - 500, 106)), ('ui_guntable_small_can', (bx + 75, by - 495, 106)), ('ui_guntable_electrical_tape', (bx + 88, by - 480, 106))): smesh(FM + m, p, rot(25), folder=Z)
-# maniquies con todas las posturas: de pie, agachado, cuerpo a tierra, caminando, corriendo, en el aire, deslizandose, trepando
-D = [(-1, 700, 0, 0, 0, False, 0), (1, 900, 1, 0, 0, False, 0), (0, 1250, 0, 0, 0, False, 0), (2, 1250, 2, 0, 0, False, 0), (3, 1200, 0, 480, 0, False, 0), (0, 1800, 0, 250, 90, False, 0), (1, 2000, 0, 300, 0, True, 0), (2, 1850, 1, 600, 0, False, 1), (3, 2300, 1, 150, 180, False, 0), (0, 2900, 0, 0, 0, False, 2), (2, 3100, 0, 420, -90, False, 0)]
-for lane, d, st, sp, yw, air, ctx in D:
-    x = LANES[lane] + 85 if lane >= 0 else bx + 30
-    a = eas.spawn_actor_from_class(unreal.MW19TargetDummy, V(x, by + d, 110 if air else 0), rot(-90))
-    for k, v in dict(pose_stance=st, pose_speed=float(sp), pose_yaw=float(yw), pose_air=air, pose_context=ctx).items(): a.set_editor_property(k, v)
+# ---------------------------------------------------------------- 4. CAMPO DE TIRO: el de MWII, con las medidas de las tres capturas (campo_convert.py / campo_import.py)
+Z = 'Campo'; bx, by = 0.0, -12000.0; FM = FE + '/Meshes/'; WID, LEN, BACK = 812.0, 6000.0, -652.0
+def N(x, y, z=0.0): return (bx + WID / 2 - x, by + y, z)          # x hacia la derecha del tirador, y pista abajo (0 = marco de la cabina) -> mundo (el tirador mira a +Y)
+def rg(name, x, y, z=0.0, yaw=0.0, col=True, **k): return smesh(FM + name, N(x, y, z), rot(yaw), folder=Z, col=col, **k)
+def nbox(lo, hi, mat, label, col=True): a, b = N(*lo), N(*hi); return box([min(p, q) for p, q in zip(a, b)], [max(p, q) for p, q in zip(a, b)], mat, Z, label, col)
+def nrect(loc, to, inten, w, h, col, label, **k): return rect(N(*loc), N(*to), inten, w, h, col, Z, label, **k)
+def nspot(loc, to, inten, inner, outer, col, label, **k): return spot(N(*loc), N(*to), inten, inner, outer, col, Z, label, **k)
+def decal(mat, x, y, z, sy, sz, r, label, depth=14.0, order=0):
+    """Pintura proyectada: sy y sz son el ancho y el alto en cm segun los ejes Y y Z del calco."""
+    a = eas.spawn_actor_from_class(unreal.DecalActor, V(*N(x, y, z)), r); c = a.decal; c.set_editor_property('decal_size', V(depth, sy / 2.0, sz / 2.0)); c.set_decal_material(unreal.load_asset(FE + '/Materials/MI_rg_dec_' + mat)); c.set_editor_property('sort_order', order); c.set_editor_property('fade_screen_size', 0.0)
+    a.set_actor_label(label); a.set_folder_path(Z); return a
+def piso_dec(mat, x0, x1, y0, y1, label, order=0): return decal(mat, (x0 + x1) / 2.0, (y0 + y1) / 2.0, 0.0, y1 - y0, x1 - x0, PISO, label, 5.0, order)
+def limpio(a): a.static_mesh_component.set_editor_property('receives_decals', False); return a          # la pintura del piso no trepa a lo que esta apoyado
+PISO = rot(180, -90)                                              # calco sobre el piso, leido desde la cabina: el ancho de la textura va en el eje Z del calco
+IZQ, DER, ATR = rot(0), rot(180), rot(-90)                        # hacia la pared izquierda, la derecha y la de atras
+rg('rg_piso', 0, 0); limpio(rg('rg_cabina', 0, 0)); rg('rg_vidrios', 0, 0, shadow=False); rg('rg_techo', 0, 0); rg('rg_atras', 0, BACK); rg('rg_fondo', 0, LEN)
+for i in range(-1, 10):                                          # paredes de goma, modulos de 650.5
+    rg('rg_muro', 0, 650.5 * i, label='Goma izq %d' % i); rg('rg_muro', WID, 650.5 * (i + 1), yaw=180, label='Goma der %d' % i)
+nbox((-90, BACK - 60, 0), (-30, LEN + 130, 430), negro, 'Cierre izq'); nbox((WID + 30, BACK - 60, 0), (WID + 90, LEN + 130, 430), negro, 'Cierre der'); nbox((-90, 0, 400), (WID + 90, LEN + 130, 430), techo, 'Losa'); nbox((-90, LEN, 0), (WID + 90, LEN + 60, 430), techo, 'Cierre fondo'); nbox((-90, 0, 309), (WID + 90, 8, 402), techo, 'Dintel')
+nbox((-90, BACK - 60, 318), (WID + 90, 2, 330), negro, 'Losa sala'); nbox((-90, BACK - 60, 0), (WID + 90, BACK - 30, 330), negro, 'Cierre atras')
+LIPS = [160.0 + 430.0 * k for k in range(14)]                    # labios a 5.7 y 10.0 m del marco, como en la captura del tunel
+for k, y in enumerate(LIPS): rg('rg_pantalla', 0, y, label='Pantalla %d' % k).set_actor_scale3d(V(1, 0.7 if k == 0 else 1, 1)); nbox((79, y - (143 if k == 0 else 205), 339), (733, y - (139 if k == 0 else 201), 401), negro, 'Cenefa %d' % k, False)          # tapa el canto de arriba, que quedaba a la vista y encendido
+# pintura: franja roja a 278 en las dos paredes y atras, una vertical en cada distancia, rojo y blanco del piso, numeros
+for y0, y1 in ((BACK, 0), (0, LEN)):
+    for x, r in ((0, IZQ), (WID, DER)): decal('franja', x, (y0 + y1) / 2, 278, y1 - y0, 18, r, 'Franja', 16)
+decal('franja', WID / 2, BACK, 278, WID, 18, ATR, 'Franja atras', 8)
+DIST = (1000, 2500, 5000)
+for d in DIST:
+    s = str(d // 100)
+    for x, r, c in ((0, IZQ, 54), (WID, DER, WID - 54)): decal('franja', x, d - 45, 137, 14, 264, r, 'Vertical %s m' % s, 16); piso_dec(s, c - 46, c + 46, d - 118, d - 56, 'Numero %s' % s)
+    for j in range(4): smesh(FM + 'military_shooting_target_rail_01', N(81 + 162.6 * j, d), rot(90), (0.75, 1, 0.6), Z, col=False, label='Riel %s m' % s)
+piso_dec('piso_rojo', 0, WID, -13, 55, 'Rojo del frente'); piso_dec('piso_rojo', 0, WID, -129, -116, 'Rojo de atras'); piso_dec('blanco', 0, WID, -135.5, -129, 'Linea blanca'); piso_dec('cinta', 78, 288, -9, -3, 'Cinta del vano', 1)
+for s, x in (('1', 203), ('2', 508), ('3', 711)): piso_dec(s, x - 19, x + 19, -218, -148, 'Puesto ' + s)
+# portones de vaiven, bolsas y vainas
+for m, x in (('rg_porton_izq', 60.5), ('rg_porton_der', 295.5)):
+    a = eas.spawn_actor_from_class(unreal.MW19SwingGate, V(*N(x, 3))); a.get_editor_property('leaf').set_static_mesh(unreal.load_asset(FM + m)); a.set_actor_label(m); a.set_folder_path(Z)
+for i, (x, w, z, r) in enumerate(((104, 20, 0.0, 0), (142, 24, 3.4, -8), (182, -4, 4.6, 3), (222, 22, 0.6, -5), (258, 26, 3.6, -9))): limpio(smesh(FM + 'rg_bolsa', N(x, 15 + (i % 2) * 3, z), rot(w, r), (0.98, 0.86, 1.0 + 0.06 * (i % 3)), Z, col=False, label='Bolsa %d' % i))
+for m, x, y, w, s in [(F10 + '/Meshes/shell_casings_ar_08_frontend', x, y, w, 0.38) for x, y, w in ((170, 190, 0), (300, 330, 70), (180, 520, 140), (520, 210, 200), (470, 470, 260), (690, 230, 30), (660, 560, 310), (420, 760, 100))] + \
+    [(KM + n, x, y, w, 0.34) for n, x, y, w in (('shell_casings_ar_01', 40, 45, 20), ('shell_casings_ar_01', 260, 95, 130), ('shell_casings_ar_07', 505, 75, 190), ('shell_casings_ar_01', 470, 120, 250), ('shell_casings_ar_07', 700, 80, 60), ('shell_casings_ar_07', 90, 120, 300))]: limpio(smesh(m, N(x, y, 0.1), rot(w), (s,) * 3, Z, col=False, shadow=False, label='Vainas'))
+# mugre: manchones oscuros a lo largo de las lineas de tiro y contra las paredes
+for x0, x1, y0, y1 in ((0, WID, 60, 2100), (0, WID, 2100, 4200), (0, WID, 4200, 5980)): piso_dec('mugre', x0, x1, y0, y1, 'Mugre')
+piso_dec('mugre_sala', 0, WID, BACK, -136, 'Mugre de la sala')
+# blancos: van y vienen por el riel; los maniquies con todas las posturas quedan apagados salvo que se activen en el menu
+for i, (d, st) in enumerate(zip(DIST, (-0.95, 0.1, 0.6))):
+    a = eas.spawn_actor_from_class(unreal.MW19RailTarget, V(*N(WID / 2, d, 2)), rot(-90))
+    for k, v in dict(rail_half=255.0, rail_speed=(95.0, 110.0, 130.0)[i], rail_start=st).items(): a.set_editor_property(k, v)
+    a.set_actor_label('Blanco %d m' % (d // 100)); a.set_folder_path(Z)
+D = [(180, 1450, 1, 0, 0, False, 0), (406, 1450, 0, 0, 0, False, 0), (640, 1450, 2, 0, 0, False, 0), (200, 1950, 0, 480, 0, False, 0), (406, 1950, 0, 300, 0, True, 0), (630, 1950, 0, 250, 90, False, 0), (170, 3100, 1, 600, 0, False, 1), (406, 3100, 1, 150, 180, False, 0), (640, 3100, 0, 0, 0, False, 2), (250, 3900, 0, 420, -90, False, 0), (560, 3900, 0, 0, 0, False, 0)]
+for x, d, st, sp, yw, air, ctx in D:
+    a = eas.spawn_actor_from_class(unreal.MW19TargetDummy, V(*N(x, d, 110 if air else 0)), rot(-90))
+    for k, v in dict(pose_stance=st, pose_speed=float(sp), pose_yaw=float(yw), pose_air=air, pose_context=ctx, tags=['FE.Maniqui']).items(): a.set_editor_property(k, v)
     a.set_actor_label('Maniqui %d m' % (d // 100)); a.set_folder_path(Z)
-# tubos: caja emisiva (se ve) + luz de area (ilumina)
-for j, y in enumerate((by - 430, by - 90, by + 560, by + 1210, by + 1860, by + 2510, by + 3160, by + 3810)):
-    for sx in (-1, 1):
-        x = bx + sx * 326; box((x - 8, y - 75, HGT - 14), (x + 8, y + 75, HGT - 9), tubo, Z, 'Tubo %d' % j, False)
-        rect((x, y, HGT - 18), (x, y, 0), 18.0 if j < 2 else 24.0, 30, 150, (1.0, 0.93, 0.82) if j < 2 else (0.92, 0.96, 1.0), Z, 'Luz tubo %d' % j, radius=900.0, shadow=j % 2 == 0)
-rect((bx, y1 - 260, HGT - 30), (bx, y1, 150), 30, 900, 30, (1.0, 0.86, 0.66), Z, 'Bano del espaldon', radius=1200.0)
-camera('FE.Cam.Campo', (bx - 250, by - 330, 168), (bx + 60, by + 1300, 95), 62.0, Z)
-ps = eas.spawn_actor_from_class(unreal.PlayerStart, V(LANES[1], by - 180, 100), rot(90)); ps.set_folder_path(Z)
-# claridad del puesto: sin esto el arma en primera persona queda a contraluz
-rect((bx, by - 420, HGT - 40), (bx, by - 60, 120), 26.0, 420, 60, (1.0, 0.95, 0.88), Z, 'Luz del puesto', radius=900.0)
-# relleno suave pista abajo: los maniquies miran al tirador y con los tubos arriba quedaban a contraluz
-rect((bx, by + 60, HGT - 60), (bx, by + 1500, 60), 34.0, 700, 40, (0.94, 0.97, 1.0), Z, 'Relleno de la pista', radius=2600.0, shadow=False)
-ppv((bx, by + 1700, 180), (3000, 6500, 1200), 1.55, Z, 'PPV Campo', color_saturation=unreal.Vector4(1, 1, 1, 0.82), color_offset_shadows=unreal.Vector4(0, 0, 0, 0.004))
+# fondo de la sala: mesa de equipo, valijas y bultos
+rg('ui_loadouttable_01', 330, BACK + 75, yaw=180); rg('military_guntable_case_01_large', 390, BACK + 95, 99, yaw=-90); rg('ui_guntable_rolling_table2', 95, BACK + 120, yaw=0)
+for m, x, y, w in (('military_pile_02_mp', 60, BACK + 260, 80), ('military_pile_03_mp', 575, BACK + 45, 180), ('military_pile_04_mp', 500, BACK + 45, 175)): rg(m, x, y, yaw=w)
+for m, x, y in (('ui_guntable_spray_bottle', 235, BACK + 70), ('ui_guntable_black_case', 200, BACK + 95), ('ui_guntable_small_can', 260, BACK + 105), ('ui_guntable_electrical_tape', 248, BACK + 60)): rg(m, x, y, 106, yaw=25, col=False)
+# luces. Tunel: una detras de cada labio, escondida, que barre la pantalla siguiente y el piso
+FRIA = (0.90, 0.95, 1.0)
+for k, y in enumerate(LIPS): nrect((WID / 2, y + 28, 352), (WID / 2, y + 430, 262), (10.0, 11.0)[k] if k < 2 else 6.5, 560, 14, FRIA, 'Luz de pantalla %d' % k, radius=760.0, shadow=k == 0, vol=0.3, ind=2.2)
+nrect((WID / 2, LEN - 190, 318), (WID / 2, LEN, 150), 0.95, 700, 20, (1.0, 0.98, 0.94), 'Bano del espaldon', radius=900.0, shadow=False)
+for x in (182, 442, 672): nspot((x, 117, 277), (x - 3, 44, 0), 40.0, 21, 34, FRIA, 'Luz de entrada', radius=760.0, vol=0.4, src=1.5)          # la que tira la sombra de los portones sobre las alfombras
+nrect((WID / 2, 186, 306), (WID / 2, 620, 120), 11.0, 640, 14, FRIA, 'Relleno del frente', radius=1100.0, shadow=False, ind=1.6)          # las paredes de los primeros metros
+nrect((WID / 2, 24, 238), (WID / 2, 150, 300), 3.2, 700, 10, FRIA, 'Primer tramo del techo', radius=420.0, shadow=False)          # lo que se ve por los vidrios de arriba
+for x in (203, 609): nrect((x, -330, 302), (x, -300, 0), 15.0, 120, 16, (0.96, 0.98, 1.0), 'Luz de la sala', radius=900.0, vol=0.2); nbox((x - 60, -338, 305.4), (x + 60, -322, 306.2), tubo, 'Tubo de la sala', False)
+nrect((WID / 2, -540, 302), (WID / 2, BACK, 110), 7.0, 500, 16, (1.0, 0.95, 0.88), 'Luz de la mesa', radius=700.0, shadow=False); nbox((WID / 2 - 60, -548, 305.4), (WID / 2 + 60, -532, 306.2), tubo, 'Tubo de la mesa', False)
+camera('FE.Cam.Campo', N(300, -470, 172), N(560, 700, 112), 58.0, Z)
+ps = eas.spawn_actor_from_class(unreal.PlayerStart, V(*N(508, -170, 100)), rot(90)); ps.set_folder_path(Z)
+ppv((bx, by + 2700, 180), (3000, 7600, 1200), 1.36, Z, 'PPV Campo', color_saturation=unreal.Vector4(1, 1, 1, 0.84), color_offset_shadows=unreal.Vector4(-0.0012, 0.0004, 0.0022, 0.0012))          # sombras apenas azules, como en las capturas (marco 5,14,21)
 
 # ---------------------------------------------------------------- general
 fog = eas.spawn_actor_from_class(unreal.ExponentialHeightFog, V(0, 0, 0)); fc = fog.component; fog.set_folder_path('General')
