@@ -291,6 +291,12 @@ void UMW19MovementComponent::TickComponent(float DeltaTime, ELevelTick TickType,
 		SyncMeshToCapsule();
 		return;
 	}
+	// Tirarse pedido en el aire. No va en NotifyLanded: el motor avisa del aterrizaje cuando todavía figura cayendo.
+	if (bProneOnLand && IsMovingOnGround())
+	{
+		bProneOnLand = false;
+		if (CurrentState != EMW19MovementState::Prone) TryProne();
+	}
 	if (CharacterOwner && !(CharacterOwner->GetLocalRole() == ROLE_AutonomousProxy))
 	{
 		bMoveSlideStart = bMoveSlideJump = false; // sin cliente no hay movimiento que mandar
@@ -871,6 +877,11 @@ void UMW19MovementComponent::TryProne()
 	if (CurrentState == EMW19MovementState::Sliding || CurrentState == EMW19MovementState::Mantling)
 	{
 		return; // no entramos a Prone en medio de un slide/mantle
+	}
+	if (IsFalling())
+	{
+		bProneOnLand = !bProneOnLand;		// en el aire no hay dónde tirarse: el pedido espera al piso (otra vez la tecla lo borra)
+		return;
 	}
 
 	if (Owner->bIsCrouched)

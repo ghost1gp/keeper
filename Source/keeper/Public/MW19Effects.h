@@ -31,6 +31,9 @@ namespace MW19Effects
 
 	// Marcas que quedan (cg_marks): el agujero de una bala según la superficie y la quemadura de una explosión.
 	void SpawnBulletHole(UWorld* World, const FHitResult& Hit, EMW19Surface Surface);
+	/** Una marca de cada clase delante de la cámara, en el aire (no toca nada: no se ve), y un polvo y una chispa transparentes. El motor recién arma
+	    un material cuando lo dibuja por primera vez: la primera marca salía un cuadro como un cuadrado negro. */
+	void WarmMarks(UWorld* World, const FVector& At);
 	void SpawnScorch(UWorld* World, const FVector& At, const FVector& Normal, EMW19Surface Surface);
 
 	// Golpe de culata, puño o cuchillo contra algo que no es un cuerpo: un poco de polvo (chispas si es metal y el arma también).

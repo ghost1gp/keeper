@@ -68,6 +68,7 @@ AMW19Casing::AMW19Casing()
 	Mesh->SetCastShadow(false);
 	Mesh->SetCanEverAffectNavigation(false);
 	Mesh->SetMobility(EComponentMobility::Movable);
+	Mesh->SetReceivesDecals(false);
 	// Casquillo real de IW (recortado de las pilas shell_casings_ar del mapa, escala real: 3,9 cm de largo).
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> Shell(TEXT("/Game/_main/fx/SM_ShellCasing_AR.SM_ShellCasing_AR"));
 	if (Shell.Succeeded()) Mesh->SetStaticMesh(Shell.Object);

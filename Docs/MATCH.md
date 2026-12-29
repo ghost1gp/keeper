@@ -82,6 +82,14 @@ Esc o F3: armamentos (la clase nueva entra en la próxima aparición), cambio de
 ## Pantalla de carga
 La primera parte la dibuja Slate en su hilo (MoviePlayer), porque el juego está detenido; la segunda, el HUD. Las dos usan `MW19Loading::Paint` y el mismo reloj.
 Los mapas con World Partition se cargan enteros ahí (`cg_loadWholeMap`): si no, faltaban zonas al empezar y un cliente quedaba congelado 8 s.
+La foto queda puesta hasta que llegan las texturas (`cg_holdLoading`, `MW19Loading::TickHold`; 1,9 s en proto, 2,8-4,2 s en Armistice, 6 s como mucho). Antes el nivel, los brazos y el arma aparecían borrosos hasta 2 s. Recién ahí se abre desde negro y se levanta el arma.
+Los brazos, las armas que se llevan y el equipo tienen siempre las texturas enteras (`HeldTextures`, 159 a 323 MB). Cargar enteras las de todo el mapa se probó y no va: 2,6 GB y paradas de segundos.
+Las pruebas automáticas no esperan (con `-dpcvars=cg_holdLoading=2`, sí).
+
+## Armas en el piso
+- El que muere suelta el arma con las balas que tenía de verdad, también un cliente: las informa al servidor hasta 5 veces por segundo (`Server_ReportAmmo`). No suelta nada el que se mata solo ni quien tiene el cargador vacío (`weapons.gsc`).
+- Pasar por encima de un arma igual a la que llevas te da sus balas, hasta la reserva con la que apareces; el sobrante queda en el piso y, si se vacía, el arma desaparece.
+- Suenan al caer según el piso (`PlayWeaponDrop`), al recogerlas y al sacarles las balas. Los volúmenes son estimados.
 
 ## Rendimiento (12 jugadores, Armistice, 1080p, RTX 3070)
 - Cuadros de más de 25 ms en 50 s de partida: 54 de 1330 al empezar, 0 de 3549 ahora (mediana 13,5 ms, la marca la placa de video).

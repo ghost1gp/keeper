@@ -1225,3 +1225,39 @@ static FAutoConsoleCommandWithWorldAndArgs GPhotoCamCommand(TEXT("cg_photoCam"),
 		GPhotoCam->GetCameraComponent()->bConstrainAspectRatio = false;
 		PC->SetViewTarget(GPhotoCam.Get());
 	}));
+
+// ---------------- Estado en una línea: lo que no puede quedar trabado después de cortar una acción con otra ----------------
+
+void AMW19Character::DumpState(const TCHAR* Label) const
+{
+	const UMW19MovementComponent* M = GetMW19Movement();
+	const UMW19WeaponAnimInstance* A = const_cast<AMW19Character*>(this)->GetArmsAnimInstance();
+	const UMW19WeaponComponent* W = WeaponComponent;
+	const FVector Gun = CurrentWeapon && FirstPersonCamera ? FirstPersonCamera->GetComponentTransform().InverseTransformPosition(CurrentWeapon->GetActorLocation()) : FVector::ZeroVector;
+	const FVector Wrist = FirstPersonCamera && FirstPersonArmsMesh ? FirstPersonCamera->GetComponentTransform().InverseTransformPosition(FirstPersonArmsMesh->GetSocketLocation(TEXT("j_wrist_ri"))) : FVector::ZeroVector;
+	bool bGunShown = false;
+	if (CurrentWeapon) for (const USkeletalMeshComponent* C : CurrentWeapon->GetAllMeshComponents()) bGunShown |= C && C->IsVisible() && !C->bHiddenInGame;
+	UE_LOG(LogKeeper, Display, TEXT("[ESTADO] %s | mov=%d agachado=%d aire=%d capsula=%.0f vel=%.0f correr=%d | slot=%d arma=%s visible=%d cambiando=%d | accion=%d corriendo=%d loco=%d recarga=%d cuerpo=%d equipo=%d apuntar=%d ads=%.2f gatillo=%d puede=%d | balas=%d+%d dispersion=%.2f | arma=(%.1f %.1f %.1f) mano=(%.1f %.1f %.1f) roll=%.1f fov=%.1f ojo=%.1f"),
+		Label, M ? (int32)M->GetMovementState() : -1, bIsCrouched, M && M->IsFalling(), GetCapsuleComponent()->GetUnscaledCapsuleHalfHeight(), GetVelocity().Size2D(), M && M->IsSprintWanted(),
+		ActiveWeaponSlot, WeaponSlots.IsValidIndex(ActiveWeaponSlot) && WeaponSlots[ActiveWeaponSlot].Weapon ? *WeaponSlots[ActiveWeaponSlot].Weapon->GetName() : TEXT("-"), bGunShown, bSwitchingWeapon,
+		A ? (int32)A->CurrentAction : -1, A && A->IsActionRunningPublic(), A ? (int32)A->LocomotionState : -1, W && W->IsReloading(), Melee.bActive, (int32)Equip.Phase, bCommittedAimState,
+		FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f, bFireHeld, W && W->CanFire(), W ? W->GetAmmoInMagazine() : -1, W ? W->GetReserveAmmo() : -1, W ? W->GetCurrentSpreadDeg() : 0.f,
+		Gun.X, Gun.Y, Gun.Z, Wrist.X, Wrist.Y, Wrist.Z, FirstPersonCamera ? FRotator::NormalizeAxis(FirstPersonCamera->GetComponentRotation().Roll) : 0.f, FirstPersonCamera ? FirstPersonCamera->FieldOfView : 0.f,
+		FirstPersonCamera ? FirstPersonCamera->GetComponentLocation().Z - (GetActorLocation().Z - GetCapsuleComponent()->GetScaledCapsuleHalfHeight()) : 0.f);
+}
+
+static FAutoConsoleCommandWithWorldAndArgs GStateDumpCommand(TEXT("cg_stateDump"), TEXT("[ESTADO]: una línea con todo lo que puede quedar trabado. cg_stateDump [nombre]"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		const APlayerController* PC = World ? World->GetFirstPlayerController() : nullptr;
+		if (const AMW19Character* C = PC ? Cast<AMW19Character>(PC->GetPawn()) : nullptr) C->DumpState(Args.Num() ? *Args[0] : TEXT("-"));
+	}));
+
+// Los pasos de una prueba larga no entran en la línea de comandos: un archivo con un comando por renglón.
+static FAutoConsoleCommandWithWorldAndArgs GAutoTestFileCommand(TEXT("cg_autoTestFile"), TEXT("Ejecuta los comandos de un archivo, uno por renglón: cg_autoTestFile <ruta>"),
+	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& Args, UWorld* World)
+	{
+		TArray<FString> Lines;
+		if (Args.Num() < 1 || !FFileHelper::LoadFileToStringArray(Lines, *Args[0])) { UE_LOG(LogKeeper, Warning, TEXT("[AUTOTEST] no se pudo leer %s"), Args.Num() ? *Args[0] : TEXT("(falta la ruta)")); return; }
+		for (const FString& Line : Lines) if (!Line.TrimStartAndEnd().IsEmpty()) GEngine->Exec(World, *Line);
+	}));

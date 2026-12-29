@@ -36,6 +36,7 @@ AMW19WeaponActor::AMW19WeaponActor()
 	ReceiverMeshComp = CreateDefaultSubobject<USkeletalMeshComponent>(TEXT("ReceiverMesh"));
 	ReceiverMeshComp->SetupAttachment(WeaponRoot);
 	ReceiverMeshComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	ReceiverMeshComp->bReceivesDecals = false;		// la pintura del piso y las quemaduras no se pintan sobre el arma
 
 	// Marca este mesh para el sistema de First Person Rendering de Unreal (5.5+): se renderiza
 	// con el FOV/profundidad custom de la cámara en vez del FOV normal de la escena, así no se
@@ -113,6 +114,7 @@ USkeletalMeshComponent* AMW19WeaponActor::GetOrCreatePartComponent(EWeaponPartSl
 	NewComp->SetupAttachment(ReceiverMeshComp);
 	NewComp->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	NewComp->SetCanEverAffectNavigation(false);
+	NewComp->bReceivesDecals = false;
 
 	// Marcamos TODAS las piezas como First Person (uniforme) — se probó separar solo las
 	// piezas traseras (Receiver/Magazine/Stock/Grip) del cañón/boca para lograr el efecto de

@@ -1,5 +1,8 @@
 // MW19Character.cpp
 #include "MW19Character.h"
+#include "Materials/MaterialInterface.h"
+#include "Engine/Texture2D.h"
+#include "MW19LoadingScreen.h"
 #include "MW19FaceMeshComponent.h"
 #include "Components/LocalLightComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
@@ -46,6 +49,7 @@
 #include "EngineUtils.h"
 #include "Engine/DirectionalLight.h"
 #include "Components/DirectionalLightComponent.h"
+#include "Components/SkyAtmosphereComponent.h"
 #include "Net/UnrealNetwork.h"
 #include "Components/BoxComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -327,6 +331,7 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	FirstPersonArmsMesh->SetOnlyOwnerSee(true);
 	FirstPersonArmsMesh->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	FirstPersonArmsMesh->CastShadow = false;
+	FirstPersonArmsMesh->bReceivesDecals = false;
 
 	// CLAVE: los brazos se proyectan con el FOV de viewmodel (FirstPersonFieldOfView) igual
 	// que el arma. Antes SOLO las piezas del arma estaban marcadas FirstPerson y los brazos
@@ -372,6 +377,7 @@ AMW19Character::AMW19Character(const FObjectInitializer& ObjectInitializer)
 	// no habría hueso) y el cuerpo lo bloquea con los cuerpos de su Physics Asset.
 	GetCapsuleComponent()->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Ignore);
 	GetMesh()->SetCollisionEnabled(ECollisionEnabled::QueryOnly);
+	GetMesh()->bReceivesDecals = false;		// si no, la pintura del piso y las quemaduras aparecen en las botas
 	GetMesh()->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Block);
 	// El cuerpo TP anima aunque el dueño no lo vea (su sombra y reflejo tienen que moverse).
 	GetMesh()->VisibilityBasedAnimTickOption = EVisibilityBasedAnimTickOption::AlwaysTickPoseAndRefreshBones;
@@ -468,7 +474,12 @@ void AMW19Character::PreloadGameplayAssets()
 		IAssetRegistry::GetChecked().GetAssetsByPath(FName(Folder), Assets, /*bRecursive*/ true);
 		for (const FAssetData& A : Assets)
 		{
-			if (UObject* O = A.GetAsset()) { O->AddToRoot(); ++N; }
+			UObject* O = A.GetAsset();
+			if (!O) continue;
+			O->AddToRoot();
+			++N;
+			// Marcas de bala, polvo, chispas y fogonazos duran menos de lo que tarda en llegar su textura: la primera marca salía como un cuadrado liso.
+			if (UTexture2D* T = Folder == Folders[0] ? Cast<UTexture2D>(O) : nullptr) T->bForceMiplevelsToBeResident = true;
 		}
 	}
 	UE_LOG(LogKeeper, Display, TEXT("[PRELOAD] %d assets de efectos, sonido y animaciones cargados en %.2f s"), N, FPlatformTime::Seconds() - T0);
@@ -639,6 +650,71 @@ void AMW19Character::PawnClientRestart()
 	if (!IsLocalHuman()) return;
 	SpawnFadeStart = GetWorld()->GetTimeSeconds();
 	if (GEngine) GEngine->ForceGarbageCollection(true);
+}
+
+// ---------------- Nitidez: ni la pantalla de carga se va ni un arma aparece con las texturas a medio cargar ----------------
+
+void AMW19Character::TickPresentation()
+{
+	if (MW19Loading::TickHold(GetWorld())) OnWorldShown();
+	if (!bMarksWarmed && FirstPersonCamera && GetWorld()->GetTimeSeconds() > 0.2f)
+	{
+		bMarksWarmed = true;
+		MW19Effects::WarmMarks(GetWorld(), FirstPersonCamera->GetComponentLocation() + FirstPersonCamera->GetForwardVector() * 60.f);
+	}
+	const double Now = FApp::GetCurrentTime();
+	if (Now < HeldTexturesTime) return;
+	HeldTexturesTime = Now + 5.0;
+
+	// Todo lo que puede pasar por delante de los ojos, lo que está en la mano y lo que está guardado.
+	TArray<const USkeletalMesh*, TInlineAllocator<48>> Meshes;
+	if (FirstPersonArmsMesh) Meshes.AddUnique(FirstPersonArmsMesh->GetSkeletalMeshAsset());
+	if (FPBodyMesh) Meshes.AddUnique(FPBodyMesh->GetSkeletalMeshAsset());
+	for (const FMW19WeaponSlot& S : WeaponSlots)
+	{
+		if (!S.HasWeapon()) continue;
+		Meshes.AddUnique(S.Weapon->ReceiverMesh);
+		for (const auto& Part : S.Weapon->DefaultParts) if (Part.Value) Meshes.AddUnique(Part.Value->PartMesh);
+		for (const UWeaponPartDataAsset* Part : S.Parts) if (Part) Meshes.AddUnique(Part->PartMesh);
+	}
+	for (const UMW19EquipmentDataAsset* E : { LethalItem.Get(), TacticalItem.Get() }) if (E) Meshes.AddUnique(E->ViewMesh);
+	uint32 Key = 0;
+	for (const USkeletalMesh* M : Meshes) Key = HashCombine(Key, PointerHash(M));
+	if (Key != HeldTexturesKey)
+	{
+		HeldTexturesKey = Key;
+		TSet<UTexture*> All;
+		TArray<UTexture*> Used;
+		for (const USkeletalMesh* M : Meshes)
+		{
+			if (!M) continue;
+			for (const FSkeletalMaterial& Slot : M->GetMaterials())
+			{
+				if (!Slot.MaterialInterface) continue;
+				Used.Reset();
+				Slot.MaterialInterface->GetUsedTextures(Used, EMaterialQualityLevel::Num, true, GMaxRHIFeatureLevel, true);
+				All.Append(Used);
+			}
+		}
+		HeldTextures.Reset();
+		int64 Bytes = 0;
+		for (UTexture* T : All)
+		{
+			UTexture2D* T2 = Cast<UTexture2D>(T);
+			if (!T2 || !T2->IsStreamable()) continue;
+			HeldTextures.Add(T2);
+			Bytes += T2->CalcTextureMemorySizeEnum(TMC_AllMips);
+		}
+		UE_LOG(LogKeeper, Display, TEXT("[NITIDEZ] %d mallas de manos y armas: %d texturas siempre enteras (%.0f MB)"), Meshes.Num(), HeldTextures.Num(), Bytes / 1048576.0);
+	}
+	for (const TWeakObjectPtr<UTexture2D>& T : HeldTextures) if (T.IsValid()) T->SetForceMipLevelsToBeResident(20.f);
+}
+
+void AMW19Character::OnWorldShown()
+{
+	SpawnFadeStart = GetWorld()->GetTimeSeconds();
+	UMW19WeaponAnimInstance* AnimInst = GetArmsAnimInstance();
+	if (AnimInst && CurrentWeapon && !bSwitchingWeapon && !bDead) AnimInst->PlayRaise(/*bFirstEquip=*/ true, /*bQuick=*/ false);
 }
 
 void AMW19Character::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -821,6 +897,7 @@ void AMW19Character::Tick(float DeltaTime)
 		return;
 	}
 	UpdateFirstPersonLive();
+	if (IsLocalHuman()) TickPresentation();
 	TickHealth(DeltaTime);
 	UpdateWeaponFeel(DeltaTime);
 	// Balas del cargador visibles = munición del HUD.
@@ -838,6 +915,8 @@ void AMW19Character::Tick(float DeltaTime)
 	UpdateMood();
 	TickRemoteFire(DeltaTime);
 	TickMantleNet(DeltaTime);
+	if (IsLocalHuman()) TickAmmoReport();
+	if (HasAuthority()) TickAmmoGrab();
 	// Trepando no se apunta (vuelve solo al terminar si se sigue apretando: el bloque de ADS de abajo lo reaplica).
 	if (IsMantling() && bCommittedAimState) CommitAimState(false);
 	UpdateFPBody();
@@ -1722,6 +1801,7 @@ void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData
 
 	CurrentWeapon->SetPartOverrides(Parts);
 	CurrentWeapon->InitializeWeapon(ReceiverData);
+	HeldTexturesTime = 0.0;
 	// Banco de alias de IW: precarga sus wav al equipar (el primer uso de cada uno llegaba tarde a su tick agendado).
 	if (IWWeaponAudio && ReceiverData->IWSoundBank && IsLocalHuman())
 	{
@@ -1746,6 +1826,11 @@ void AMW19Character::SpawnViewmodelWeapon(UWeaponReceiverDataAsset* ReceiverData
 		if (!bPlayRaise)
 		{
 			AnimInst->ForceReadyState();
+		}
+		else if (!bHasEquippedWeaponBefore && MW19Loading::IsHolding(GetWorld()))
+		{
+			AnimInst->ForceReadyState();		// todavía se ve la pantalla de carga: la saca en OnWorldShown
+			bHasEquippedWeaponBefore = true;
 		}
 		else if (bIsFalling)
 		{
@@ -1961,6 +2046,7 @@ void AMW19Character::Input_SlideOrCrouch()
 	UMW19MovementComponent* Move = GetMW19Movement();
 	if (!Move) return;
 
+	Move->bProneOnLand = false;
 	if (Move->IsProne())
 	{
 		// Tumbado + C (Crouch) = levantarse a AGACHADO, no de pie.
@@ -4664,6 +4750,72 @@ void AMW19Character::RequestPickupWeapon(AMW19WeaponPickup* Pickup)
 	}
 }
 
+// La munición la lleva el dueño: el servidor la necesita para el arma que cae al piso cuando muere (caía llena).
+void AMW19Character::TickAmmoReport()
+{
+	if (HasAuthority() || !WeaponComponent || bSwitchingWeapon) return;
+	const FIntPoint Now(WeaponComponent->GetAmmoInMagazine(), WeaponComponent->GetReserveAmmo());
+	const double T = GetWorld()->GetRealTimeSeconds();
+	if ((Now == ReportedAmmo && ReportedAmmoSlot == ActiveWeaponSlot) || T < NextAmmoReport) return;
+	NextAmmoReport = T + 0.2;
+	ReportedAmmo = Now;
+	ReportedAmmoSlot = ActiveWeaponSlot;
+	Server_ReportAmmo((uint8)ActiveWeaponSlot, (int16)FMath::Clamp(Now.X, 0, MAX_int16), (int16)FMath::Clamp(Now.Y, 0, MAX_int16));
+}
+
+void AMW19Character::Server_ReportAmmo_Implementation(uint8 Slot, int16 Mag, int16 Reserve)
+{
+	ReportedAmmoSlot = Slot;
+	ReportedAmmo = FIntPoint(Mag, Reserve);
+}
+
+void AMW19Character::Multicast_WeaponPicked_Implementation(UWeaponReceiverDataAsset* Gun)
+{
+	if (UMW19AudioComponent* A = UMW19AudioComponent::Local(GetWorld())) A->PlayWeaponPickup(Gun, GetActorLocation(), IsLocalHuman());
+}
+
+void AMW19Character::Client_GiveAmmo_Implementation(int16 Amount, bool bToHeld)
+{
+	if (bToHeld && WeaponComponent) WeaponComponent->AddReserveAmmo(Amount);
+	if (UMW19AudioComponent* A = IsLocalHuman() ? UMW19AudioComponent::Local(GetWorld()) : nullptr) A->PlayAmmoPickup();
+}
+
+// Como en CoD: un arma tirada igual a una que ya se lleva no se cambia, se le sacan las balas al pasar por encima. Lo que no entra queda en ella.
+void AMW19Character::TickAmmoGrab()
+{
+	const double Now = GetWorld()->GetTimeSeconds();
+	if (bDead || !WeaponComponent || Now < NextAmmoGrab) return;
+	NextAmmoGrab = Now + 0.1;
+	const FVector Feet = GetActorLocation() - FVector(0.f, 0.f, GetCapsuleComponent()->GetScaledCapsuleHalfHeight());
+	for (TActorIterator<AMW19WeaponPickup> It(GetWorld()); It; ++It)
+	{
+		AMW19WeaponPickup* P = *It;
+		if (!P->WeaponData || P->IsClaimed() || P->IsActorBeingDestroyed()) continue;
+		const FVector D = P->GetFocusLocation() - Feet;
+		if (D.SizeSquared2D() > FMath::Square(60.f) || D.Z < -60.f || D.Z > 100.f) continue;
+		for (int32 i = 0; i < FMath::Min(NumGunSlots, WeaponSlots.Num()); ++i)
+		{
+			FMW19WeaponSlot& Slot = WeaponSlots[i];
+			if (Slot.Weapon != P->WeaponData) continue;
+			const bool bHeld = i == ActiveWeaponSlot && !bSwitchingWeapon, bOwn = OwnsAmmoState();
+			if (bHeld && !bOwn && ReportedAmmoSlot != i) continue;		// el cliente todavía no dijo cuántas le quedan
+			const int32 Clip = FMath::Max(P->WeaponData->BaseMagazineCapacity, 1), Most = Clip * FMath::Max(P->WeaponData->Stats.ReserveMagazines, 1);
+			const int32 Has = bHeld ? (bOwn ? WeaponComponent->GetReserveAmmo() : ReportedAmmo.Y) : Slot.ReserveAmmo;
+			const int32 Offer = (P->AmmoInMagazine < 0 ? Clip : P->AmmoInMagazine) + (P->ReserveAmmo < 0 ? Most : P->ReserveAmmo);
+			const int32 Take = Has < 0 ? 0 : FMath::Min(Most - Has, Offer);		// -1: guardada sin usar, está llena
+			if (Take <= 0) continue;
+			if (!bHeld) Slot.ReserveAmmo = Has + Take;
+			else if (bOwn) WeaponComponent->AddReserveAmmo(Take);
+			else ReportedAmmo.Y += Take;
+			if (IsPlayerControlled()) Client_GiveAmmo(static_cast<int16>(Take), bHeld && !bOwn);
+			UE_LOG(LogKeeper, Display, TEXT("[INVENTORY] %s junta %d balas de %s (tenía %d de reserva, quedan %d en el piso)"), *GetName(), Take, *P->WeaponData->WeaponName.ToString(), Has, Offer - Take);
+			if (Offer - Take <= 0) { if (P->TryClaim()) P->Destroy(); }
+			else { P->ReserveAmmo = FMath::Max(Offer - Take - Clip, 0); P->AmmoInMagazine = Offer - Take - P->ReserveAmmo; }
+			break;
+		}
+	}
+}
+
 void AMW19Character::Server_PickupWeapon_Implementation(AMW19WeaponPickup* Pickup, int32 CurrentAmmoInMagazine, int32 CurrentReserveAmmo)
 {
 	Auth_PickupWeapon(Pickup, CurrentAmmoInMagazine, CurrentReserveAmmo);
@@ -4719,6 +4871,7 @@ void AMW19Character::Auth_PickupWeapon(AMW19WeaponPickup* Pickup, int32 CurrentA
 	UE_LOG(LogKeeper, Display, TEXT("[INVENTORY] %s recoge %s (balas %d + %d) en el slot %d%s"), *GetName(), *New.Weapon->WeaponName.ToString(),
 		New.AmmoInMagazine, New.ReserveAmmo, Target, bReplacingHeld ? TEXT(" y suelta la que tenia") : TEXT(""));
 	Pickup->Destroy();
+	Multicast_WeaponPicked(New.Weapon);
 
 	if (!bSwitchingWeapon)
 	{
@@ -4775,18 +4928,24 @@ AMW19WeaponPickup* AMW19Character::SpawnDroppedWeaponWithParts(UWeaponReceiverDa
 	return P;
 }
 
-AMW19WeaponPickup* AMW19Character::DropWeaponOnDeath(const FVector& ShotDir)
+AMW19WeaponPickup* AMW19Character::DropWeaponOnDeath(const FVector& ShotDir, bool bDrop)
 {
 	const int32 Slot = GetGunSlot(); // con el cuchillo o los puños en la mano, la de fuego que llevaba
 	if (!HasAuthority() || !WeaponSlots.IsValidIndex(Slot)) return nullptr;
 	FMW19WeaponSlot& Lost = WeaponSlots[Slot];
 	if (!Lost.HasWeapon()) return nullptr;
-	// Munición: la del componente si esta máquina la lleva (bot / jugador del servidor); si no, la última replicada del slot.
+	// Munición: la del componente si esta máquina la lleva (bot / jugador del servidor); si no, la última que avisó el cliente.
 	int32 Mag = Lost.AmmoInMagazine, Reserve = Lost.ReserveAmmo;
+	if (ReportedAmmoSlot == Slot && Slot == ActiveWeaponSlot) { Mag = ReportedAmmo.X; Reserve = ReportedAmmo.Y; }
 	if (WeaponComponent && OwnsAmmoState() && Slot == ActiveWeaponSlot)
 	{
 		Mag = WeaponComponent->GetAmmoInMagazine();
 		Reserve = WeaponComponent->GetReserveAmmo();
+	}
+	if (!bDrop || Mag == 0)		// weapons.gsc: quien se mata solo no suelta nada, y un arma con el cargador vacío tampoco cae
+	{
+		Lost = FMW19WeaponSlot();
+		return nullptr;
 	}
 	AMW19WeaponPickup* P = SpawnDroppedWeaponWithParts(Lost.Weapon, Lost.Parts, Mag, Reserve); // -1 = lleno / reserva inicial (como en el slot)
 	if (P)
@@ -6622,7 +6781,25 @@ void AMW19Character::UpdateFPBodySun(bool bVisible)
 	// Copia del sol (puede cambiar en juego: hora del día, scripts).
 	FPBodySun->SetWorldRotation(Sun->GetComponentRotation());
 	FPBodySun->SetIntensity(Sun->Intensity * FPBodySunLit);
-	FPBodySun->SetLightColor(Sun->GetLightColor(), false);
+	// El sol del mapa pierde luz y se tiñe al cruzar la atmósfera; la copia no pasa por ahí: se le aplica lo mismo (con el sol bajo las
+	// piernas quedaban blancas en una escena rojiza).
+	const FVector SunDir = Sun->GetForwardVector();
+	if (!SunDir.Equals(FPBodySunDir, 1e-4))
+	{
+		FPBodySunDir = SunDir;
+		FPBodySunTint = FLinearColor::White;
+		if (Sun->IsUsedAsAtmosphereSunLight())
+		{
+			for (TObjectIterator<USkyAtmosphereComponent> It; It; ++It)
+			{
+				if (It->GetWorld() != GetWorld() || !It->IsVisible()) continue;
+				FPBodySunTint = It->GetAtmosphereTransmitanceOnGroundAtPlanetTop(const_cast<UDirectionalLightComponent*>(Sun));
+				break;
+			}
+		}
+		UE_LOG(LogKeeper, Display, TEXT("[FPBODY] sol sobre las piernas: tinte (%.2f %.2f %.2f)"), FPBodySunTint.R, FPBodySunTint.G, FPBodySunTint.B);
+	}
+	FPBodySun->SetLightColor(Sun->GetLightColor() * FPBodySunTint, false);
 	FPBodySun->SetTemperature(Sun->Temperature);
 	FPBodySun->SetUseTemperature(Sun->bUseTemperature);
 	FPBodySun->SetSpecularScale(Sun->SpecularScale);

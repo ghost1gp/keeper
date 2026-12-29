@@ -54,6 +54,8 @@ void AMW19SpriteFX::Init(const FMW19SpriteParams& InParams)
 		MID->SetScalarParameterValue(TEXT("Rows"), (float)FMath::Max(P.Rows, 1));
 		MID->SetVectorParameterValue(TEXT("Color"), P.Color);
 		MID->SetScalarParameterValue(TEXT("Intensity"), P.Intensity);
+		MID->SetScalarParameterValue(TEXT("Gain"), P.Gain);
+		if (P.bInvert) MID->SetScalarParameterValue(TEXT("Invert"), 1.f);
 		Mesh->SetMaterial(0, MID);
 	}
 	SetLifeSpan(P.Life + 0.1f);

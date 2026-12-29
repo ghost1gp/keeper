@@ -1,5 +1,6 @@
 // MW19HUD.cpp
 #include "MW19HUD.h"
+#include "MW19LoadingScreen.h"
 #include "MW19Pause.h"
 #include "MW19Options.h"
 #include "MW19Keys.h"
@@ -112,6 +113,12 @@ void AMW19HUD::DrawHUD()
 
 	ON_SCOPE_EXIT { if (Pause.IsValid()) Pause->DrawTelemetry(*Canvas); };
 
+	if (MW19Loading::IsHolding(GetWorld()))
+	{
+		const AMW19GameState* Coming = AMW19GameState::Get(this);
+		FMW19MatchHUD::DrawLoading(*this, *Canvas, Coming ? Coming->Mode : EMW19Mode::Practice);
+		return;
+	}
 	// En el menú del nivel frontend solo va el menú.
 	if (const AMW19Frontend* Frontend = AMW19Frontend::Get(GetWorld()))
 	{

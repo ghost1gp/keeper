@@ -1,5 +1,6 @@
 // MW19Frontend.cpp
 #include "MW19Frontend.h"
+#include "MW19LoadingScreen.h"
 #include "MW19TargetDummy.h"
 #include "MW19Options.h"
 #include "keeper.h"
@@ -1081,6 +1082,7 @@ void AMW19Frontend::Tick(float DeltaSeconds)
 	Super::Tick(DeltaSeconds);
 	APlayerController* PC = GetPC();
 	if (!PC || !PC->IsLocalController()) return;
+	MW19Loading::TickHold(GetWorld());
 	if (!bStarted)
 	{
 		if (!PC->GetPawn() || !PC->PlayerCameraManager) return;		// el pawn aparece después que el nivel

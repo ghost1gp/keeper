@@ -56,6 +56,9 @@ sin rehacer el proceso ni pedir aprobaciones. Todo lo que está acá ya está im
 | Audio del juego | Lanzar con `-ini:Engine:[Audio]:UnfocusedVolumeMultiplier=1.0` o graba silencio. |
 | Cuadros y audio del video sin ffmpeg | APIs de Windows (WinRT `MediaComposition` y `MediaTranscoder`) desde PowerShell; análisis en C# por `Add-Type`. |
 
+**Prueba de esfuerzo de controles:** combinaciones al azar de 2 a 5 teclas encimadas y, después de cada una, `cg_stateDump` escribe `[ESTADO]` (movimiento, cápsula, acción, arma, mano).
+`cg_autoTestFile <archivo>` corre una lista larga de comandos, uno por línea. En 280 combinaciones (170 al aire libre, 110 contra un muro trepable) nada quedó trabado.
+
 Las notas de tiempo de los `.seanim` (notetracks `ps_wfoly_*`, `show_full_magazine`, `ik_out_*`...) se leen
 del archivo y dan el momento exacto de cada sonido de foley.
 

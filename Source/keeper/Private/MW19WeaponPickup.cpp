@@ -1,5 +1,6 @@
 // MW19WeaponPickup.cpp
 #include "MW19WeaponPickup.h"
+#include "MW19AudioComponent.h"
 #include "keeper.h"
 #include "MW19WeaponActor.h"
 #include "WeaponPartDataAsset.h"
@@ -31,6 +32,7 @@ AMW19WeaponPickup::AMW19WeaponPickup()
 	// Caja chica cayendo sobre pisos finos: CCD para que no los atraviese.
 	CollisionBox->BodyInstance.bUseCCD = true;
 	CollisionBox->SetCanEverAffectNavigation(false); // un arma tirada no corta el camino de los bots
+	CollisionBox->SetNotifyRigidBodyCollision(true);
 	CollisionBox->SetGenerateOverlapEvents(false);   // nadie los usa: se junta por mirada y distancia
 }
 
@@ -76,11 +78,21 @@ void AMW19WeaponPickup::BeginPlay()
 {
 	Super::BeginPlay();
 	BuildVisual();
+	if (CollisionBox) CollisionBox->OnComponentHit.AddDynamic(this, &AMW19WeaponPickup::OnBoxHit);
 	if (HasAuthority() && bSimulatePhysics && CollisionBox)
 	{
 		CollisionBox->SetMassOverrideInKg(NAME_None, MassKg, true);
 		CollisionBox->SetSimulatePhysics(true);
 	}
+}
+
+void AMW19WeaponPickup::OnBoxHit(UPrimitiveComponent* Mine, AActor* Other, UPrimitiveComponent* OtherComp, FVector Impulse, const FHitResult& Hit)
+{
+	const float Now = GetWorld()->GetTimeSeconds(), Speed = static_cast<float>(Impulse.Size()) / FMath::Max(MassKg, 0.1f);
+	if (Speed < 60.f || HitsHeard >= 4 || Now - LastHitTime < 0.13f) return;
+	LastHitTime = Now;
+	++HitsHeard;
+	if (UMW19AudioComponent* A = UMW19AudioComponent::Local(GetWorld())) A->PlayWeaponDrop(WeaponData, Hit.ImpactPoint, A->DetectSurfaceFromHit(Hit), Speed);
 }
 
 void AMW19WeaponPickup::EndPlay(const EEndPlayReason::Type EndPlayReason)

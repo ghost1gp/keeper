@@ -2,6 +2,7 @@
 // Sonidos del equipo arrojadizo (métodos de UMW19AudioComponent): piques por superficie, explosiones por capas y distancia, humo, y el
 // oído aturdido. Los reproduce el componente del jugador de esta máquina, que es el que oye. Ver Docs/EQUIPMENT.md.
 #include "MW19AudioComponent.h"
+#include "WeaponReceiverDataAsset.h"
 #include "MW19Options.h"
 #include "keeper.h"
 #include "MW19BlastLimiter.h"
@@ -151,6 +152,47 @@ void UMW19AudioComponent::PlayEquipmentPickup(EMW19EquipmentKind Kind)
 {
 	const bool bKnife = Kind == EMW19EquipmentKind::ThrowingKnife;
 	if (USoundBase* S = EquipmentSound(bKnife ? TEXT("pu_throwing_knife") : TEXT("iw8_gren_pickup_frag"), 0)) UGameplayStatics::PlaySound2D(GetWorld(), S, 0.5f);
+}
+
+static const TCHAR* const DropAudio = TEXT("/Game/_main/audio/drop/");
+
+void UMW19AudioComponent::PlayWeaponDrop(const UWeaponReceiverDataAsset* Gun, const FVector& Where, EMW19AudioSurface Surface, float Speed)
+{
+	if (!Gun || Gun->IsMelee()) return;
+	const TCHAR* Name = TEXT("concrete");
+	switch (Surface)
+	{
+	case EMW19AudioSurface::Dirt: case EMW19AudioSurface::Gravel: Name = TEXT("dirt"); break;
+	case EMW19AudioSurface::Sand: Name = TEXT("sand"); break;
+	case EMW19AudioSurface::Mud: Name = TEXT("mud"); break;
+	case EMW19AudioSurface::Water: Name = TEXT("water"); break;
+	case EMW19AudioSurface::Grass: Name = TEXT("grass"); break;
+	case EMW19AudioSurface::Wood: Name = TEXT("wood_solid"); break;
+	case EMW19AudioSurface::Metal: Name = TEXT("metal"); break;
+	case EMW19AudioSurface::Carpet: case EMW19AudioSurface::Cloth: case EMW19AudioSurface::Flesh: Name = TEXT("carpet"); break;
+	default: break;
+	}
+	const FString Group = FString::Printf(TEXT("weap_drop_metal_%s_%s"), Gun->WeaponClass == EMW19WeaponClass::SMG ? TEXT("smg") : TEXT("ar"), Name);
+	USoundBase* S = Surface == EMW19AudioSurface::Water ? LoadSoundCached(FString::Printf(TEXT("%s%s.%s"), DropAudio, *Group, *Group)) : PickRandomSound(DropAudio, Group, 4);
+	PlaySpatial(S, Where, FMath::GetMappedRangeValueClamped(FVector2f(60.f, 450.f), FVector2f(0.12f, 0.42f), Speed), FMath::FRandRange(0.96f, 1.04f), FootstepSprintAttenuation, true);
+}
+
+void UMW19AudioComponent::PlayWeaponPickup(const UWeaponReceiverDataAsset* Gun, const FVector& Where, bool bOwn)
+{
+	if (!Gun) return;
+	const TCHAR* Name = Gun->WeaponClass == EMW19WeaponClass::SMG ? TEXT("iw8_weap_pickup_medium") : TEXT("iw8_weap_pickup_large");
+	USoundBase* Layers[] = { LoadSoundCached(FString::Printf(TEXT("%s%s.%s"), DropAudio, Name, Name)), PickRandomSound(DropAudio, TEXT("iw8_weap_pickup_rattle"), 5) };
+	for (USoundBase* S : Layers)
+	{
+		if (!S) continue;
+		if (bOwn) UGameplayStatics::PlaySound2D(GetWorld(), S, 0.28f);
+		else PlaySpatial(S, Where, 0.4f, 1.f, FootstepWalkAttenuation, true);
+	}
+}
+
+void UMW19AudioComponent::PlayAmmoPickup()
+{
+	if (USoundBase* S = LoadSoundCached(FString::Printf(TEXT("%siw8_ammo_pickup.iw8_ammo_pickup"), DropAudio))) UGameplayStatics::PlaySound2D(GetWorld(), S, 0.3f);
 }
 
 void UMW19AudioComponent::PlayEquipmentCue(USoundBase* Sound, const FVector& Where, float Volume)

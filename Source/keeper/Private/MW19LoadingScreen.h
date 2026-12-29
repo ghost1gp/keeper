@@ -34,6 +34,10 @@ namespace MW19Loading
 
 	/** Modo de la partida que se está por abrir (con el nombre del mapa solo no se sabe). */
 	void SetNextMode(EMW19Mode Mode);
+	/** La pantalla sigue puesta hasta que las texturas de lo que se va a ver terminan de llegar (si no, el nivel aparece borroso uno o dos segundos). */
+	bool IsHolding(const UWorld* World);
+	/** Por cuadro, desde que hay algo que mirar. Verdadero una sola vez: cuando la pantalla se puede sacar. */
+	bool TickHold(const UWorld* World);
 	/** Se engancha a la carga de mapas. Una vez, al arrancar el módulo. */
 	void Register();
 }

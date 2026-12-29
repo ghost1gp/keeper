@@ -92,6 +92,23 @@ void MW19Effects::SpawnBulletHole(UWorld* World, const FHitResult& Hit, EMW19Sur
 	SpawnMark(World, Set, N, Hit.ImpactPoint, Hit.ImpactNormal, Size * FMath::FRandRange(0.88f, 1.12f), 5.f, Hit.GetComponent(), Hit.BoneName);
 }
 
+void MW19Effects::WarmMarks(UWorld* World, const FVector& At)
+{
+	for (const TCHAR* Name : { TEXT("MI_decal_concrete_1"), TEXT("MI_decal_scorch_1") })
+	{
+		UMaterialInterface* M = LoadCached<UMaterialInterface>(FString::Printf(TEXT("/Game/_main/fx/sheet/%s.%s"), Name, Name));
+		if (UDecalComponent* D = M ? UGameplayStatics::SpawnDecalAtLocation(World, M, FVector(3.f), At, FRotator::ZeroRotator, 1.5f) : nullptr) D->FadeScreenSize = 0.f;
+	}
+	// El polvo, las chispas y el fogonazo, igual: la primera vez no salían.
+	for (const TCHAR* Name : { TEXT("M_FX_Dust"), TEXT("M_FX_Add") })
+	{
+		FMW19SpriteParams P;
+		P.Material = Mat(Name);
+		P.Life = 1.f; P.SizeStart = P.SizeEnd = 1.f; P.OpacityStart = P.OpacityEnd = 0.002f;
+		AMW19SpriteFX::Spawn(World, At, P);
+	}
+}
+
 void MW19Effects::SpawnScorch(UWorld* World, const FVector& At, const FVector& Normal, EMW19Surface Surface)
 {
 	if (Surface == EMW19Surface::Flesh || Surface == EMW19Surface::Glass) return;
@@ -211,6 +228,7 @@ void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, cons
 		L->PointLightComponent->SetAttenuationRadius(350.f * FMath::Max(Scale, 1.f));
 		L->PointLightComponent->SetLightColor(FLinearColor(1.f, 0.7f, 0.4f));
 		L->PointLightComponent->SetCastShadows(false);
+		L->PointLightComponent->SetLightingChannels(true, true, false); // el 1 es el de las piernas en primera persona
 		L->SetLifeSpan(0.04f);
 	}
 
@@ -219,13 +237,12 @@ void MW19Effects::SpawnMuzzleFX(UWorld* World, const FVector& VisualMuzzle, cons
 	if (SmokeOp > 0.005f)
 	{
 		FMW19SpriteParams Smoke;
-		Smoke.Material = Mat(TEXT("M_FX_Smoke"));
+		Smoke.Material = Mat(TEXT("M_FX_Dust"));
 		Smoke.Texture = Tex(TEXT("T_vfx_vol_smk_muz"));
 		Smoke.Life = FMath::FRandRange(0.7f, 1.1f);
 		Smoke.SizeStart = 8.f; Smoke.SizeEnd = 45.f;
 		Smoke.OpacityStart = SmokeOp; Smoke.OpacityEnd = 0.f;
 		Smoke.Color = FLinearColor(0.55f, 0.53f, 0.5f);
-		Smoke.Intensity = 1.f;
 		Smoke.Roll = FMath::FRandRange(0.f, 360.f);
 		Smoke.Velocity = F * (bADS ? 220.f : 120.f) + FVector(0.f, 0.f, 35.f) + FMath::VRand() * 10.f;
 		Smoke.Drag = 2.5f;
@@ -246,7 +263,7 @@ void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVec
 
 	// Sonido de impacto por superficie.
 	const TCHAR* Snd = TEXT("blt_imp_masonry_near");
-	FLinearColor Dust(0.6f, 0.58f, 0.55f);
+	FLinearColor Dust(0.74f, 0.72f, 0.69f); // más claro que la pared: es lo de adentro, recién molido
 	switch (S)
 	{
 	case EMW19Surface::Plaster:   Snd = TEXT("blt_imp_plaster_near"); Dust = FLinearColor(0.75f, 0.73f, 0.7f); break;
@@ -289,24 +306,24 @@ void MW19Effects::SpawnImpactFX(UWorld* World, const FHitResult& Hit, const FVec
 	}
 	// Bocanada de polvo animada (8 cuadros) que sale de la superficie.
 	FMW19SpriteParams D;
-	D.Material = Mat(TEXT("M_FX_Smoke"));
+	D.Material = Mat(TEXT("M_FX_Dust"));
 	D.Texture = Tex(TEXT("T_vfx_vol_dust_impact_anim_1_c"));
 	D.Cols = 4; D.Rows = 2; D.FirstFrame = 0; D.NumFrames = 8;
 	D.Life = 0.6f; D.SizeStart = 18.f; D.SizeEnd = 55.f;
 	D.OpacityStart = (S == EMW19Surface::Metal || S == EMW19Surface::MetalThin) ? 0.3f : 0.85f; D.OpacityEnd = 0.f;
-	D.Color = Dust; D.Intensity = 0.45f;
+	D.Color = Dust; D.Gain = 1.8f;
 	D.Roll = FMath::FRandRange(-20.f, 20.f);
 	D.Velocity = N * 90.f + FVector(0.f, 0.f, 15.f);
 	D.Drag = 4.f;
 	AMW19SpriteFX::Spawn(World, P + N * 6.f, D);
 	// Nube más lenta que queda flotando.
 	FMW19SpriteParams D2;
-	D2.Material = Mat(TEXT("M_FX_SmokeInv"));
+	D2.Material = Mat(TEXT("M_FX_Dust"));
 	D2.Texture = Tex(TEXT("T_vfx_vol_dust_wall_impact_front_anim_1_c"));
 	D2.Cols = 4; D2.Rows = 4; D2.FirstFrame = 0; D2.NumFrames = 16;
 	D2.Life = 1.2f; D2.SizeStart = 30.f; D2.SizeEnd = 80.f;
 	D2.OpacityStart = 0.45f; D2.OpacityEnd = 0.f;
-	D2.Color = Dust; D2.Intensity = 0.45f;
+	D2.Color = Dust; D2.Gain = 1.8f; D2.bInvert = true;
 	D2.Velocity = N * 30.f + FVector(0.f, 0.f, 10.f); D2.Drag = 1.5f;
 	AMW19SpriteFX::Spawn(World, P + N * 10.f, D2);
 }
@@ -327,12 +344,12 @@ void MW19Effects::SpawnMeleeFX(UWorld* World, const FVector& Point, const FVecto
 	}
 	if (!bDust) return;
 	FMW19SpriteParams D;
-	D.Material = Mat(TEXT("M_FX_Smoke"));
+	D.Material = Mat(TEXT("M_FX_Dust"));
 	D.Texture = Tex(TEXT("T_vfx_vol_dust_impact_anim_1_c"));
 	D.Cols = 4; D.Rows = 2; D.FirstFrame = 0; D.NumFrames = 8;
 	D.Life = 0.45f; D.SizeStart = 8.f; D.SizeEnd = 26.f;
 	D.OpacityStart = 0.4f; D.OpacityEnd = 0.f;
-	D.Color = Dust; D.Intensity = 0.45f;
+	D.Color = Dust; D.Gain = 1.8f;
 	D.Roll = FMath::FRandRange(-20.f, 20.f);
 	D.Velocity = Normal * 35.f; D.Drag = 4.f;
 	AMW19SpriteFX::Spawn(World, P + Normal * 3.f, D);

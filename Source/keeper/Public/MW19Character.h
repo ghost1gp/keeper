@@ -417,7 +417,7 @@ public:
 	AMW19WeaponPickup* SpawnDroppedWeapon(UWeaponReceiverDataAsset* Weapon, int32 InAmmoInMagazine, int32 InReserveAmmo);
 	AMW19WeaponPickup* SpawnDroppedWeaponWithParts(UWeaponReceiverDataAsset* Weapon, const TArray<TObjectPtr<UWeaponPartDataAsset>>& Parts, int32 InAmmoInMagazine, int32 InReserveAmmo);
 	// Al morir (servidor): el arma de la mano cae al piso como pickup físico, donde estaba el arma TP y con su munición.
-	AMW19WeaponPickup* DropWeaponOnDeath(const FVector& ShotDir);
+	AMW19WeaponPickup* DropWeaponOnDeath(const FVector& ShotDir, bool bDrop = true);
 	// La cabeza tiene que ser hija directa de CharacterMesh0, sin desplazamiento y con su Leader Pose (también en la muerte y el
 	// ragdoll). bFix corrige lo que encuentre distinto (p. ej. un override del BP); siempre escribe [HEAD] con lo medido.
 	void CheckHeadAnchor(const TCHAR* When, bool bFix);
@@ -1163,6 +1163,9 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<class UDirectionalLightComponent> FPBodySun;
 	float FPBodySunLit = 1.f;
+	bool bMarksWarmed = false;	// MW19Effects::WarmMarks
+	FVector FPBodySunDir = FVector::ZeroVector;
+	FLinearColor FPBodySunTint = FLinearColor::White;
 	void UpdateFPBodySun(bool bVisible);
 	// Topes de pitch de la cámara cuerpo a tierra (0-1 hacia cg_pronePitchMin/Max) y los del PlayerCameraManager de pie.
 	float PronePitchAlpha = 0.f;
@@ -1342,6 +1345,30 @@ public:
 	bool bFirstPersonLive = true;
 	TWeakObjectPtr<AMW19WeaponActor> FirstPersonOffWeapon;
 	void UpdateFirstPersonLive();
+	/** Persona de esta máquina: mantiene enteras las texturas de las manos y de las armas que lleva, y avisa cuándo se puede sacar la pantalla de carga. */
+	void TickPresentation();
+	/** Se fue la pantalla de carga: abre desde negro y saca el arma. */
+	void OnWorldShown();
+	TArray<TWeakObjectPtr<UTexture2D>> HeldTextures;
+	uint32 HeldTexturesKey = 0;
+	double HeldTexturesTime = 0.0;
+	/** Cliente -> servidor: lo que queda en el arma que tiene en la mano (para el arma que suelta al morir). */
+	void TickAmmoReport();
+	UFUNCTION(Server, Unreliable)
+	void Server_ReportAmmo(uint8 Slot, int16 Mag, int16 Reserve);
+	FIntPoint ReportedAmmo = FIntPoint(-1, -1);
+	int32 ReportedAmmoSlot = -1;
+	double NextAmmoReport = 0.0;
+	/** Servidor: pasar por encima de un arma igual a una de las propias se lleva sus balas. */
+	void TickAmmoGrab();
+	double NextAmmoGrab = 0.0;
+	/** Balas para el arma de la mano: las suma el dueño, que es quien lleva la cuenta. */
+	UFUNCTION(Client, Reliable)
+	void Client_GiveAmmo(int16 Amount, bool bToHeld);
+	UFUNCTION(NetMulticast, Unreliable)
+	void Multicast_WeaponPicked(UWeaponReceiverDataAsset* Gun);
+	/** Una línea con todo lo que puede quedar trabado: postura, arma, acciones, balas (cg_stateDump). */
+	void DumpState(const TCHAR* Label) const;
 	/** Cuándo tomó el control la persona de esta máquina (la pantalla abre desde negro). */
 	float SpawnFadeStart = -100.f;
 	/** Fuera de la zona de juego: hora del servidor en que muere si no vuelve (0 = adentro). Le llega solo al dueño. */

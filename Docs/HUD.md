@@ -16,9 +16,11 @@ DIN del sistema (`bahnschrift.ttf`), con Roboto de respaldo. Sin hinting. `DrawU
 - El plano sale de la geometría: trazas verticales cada 20 cm. Techo con más de 1,8 m de aire abajo = interior (relleno y borde blanco); macizo alto = rayado; 0,45-1,7 m = borde gris. Terreno, plantas y alambre se descartan por el nombre del material.
 - En Armistice cuesta 10 ms por bloque, así que va horneado: `cg_minimapBake [radio=100]` → `Content/_main/ui/minimap/<mapa>.mm` (184 KB, 6 s). **Volver a hornear si cambia el mapa.** En los demás niveles se arma al vuelo con 1,2 ms por cuadro como máximo.
 - Los enemigos aparecen en rojo donde dispararon por última vez (2 s) y como rombo rojo sobre la brújula. Los compañeros, con una flecha celeste que marca para dónde miran. Los maniquíes no disparan.
+- Con límites de partida, lo de afuera va tapado con una trama roja que se apaga en 95 px y una línea de 2 px (225, 85, 50), medido en el mismo video. Los límites son `AreaMin`/`AreaMax` de `AMW19GameState`.
 
 ## Munición
 Ícono de 150 × 75 centrado en (1569, 988,5). Cargador en negrita de 26 px contra x = 1748, reserva fina de 18 px. Rojo con 30 % o menos, y ahí aparece «R RECARGAR» a 94,5 px bajo la mira.
+Con el cargador bajo y sin reserva, en ese mismo lugar «POCA MUNICIÓN» en amarillo (226, 204, 52), como en el video (883-1037 px de ancho contra 880-1039). «SIN MUNICIÓN» en rojo cuando no queda nada: el color es propio, no sale en ninguna captura.
 
 ## Nombre del enemigo (`cg_enemyNames`)
 Rombo y nombre en rojo cuando está bajo la mira (canal Bullet, 60 m).

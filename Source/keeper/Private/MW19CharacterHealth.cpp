@@ -2,6 +2,7 @@
 // Vida de AMW19Character: daño, regeneración, caída, puertas de la muerte, muerte, cámaras de muerte y reaparición.
 // Números de MW19 (scripts mp de 1.64.5: healthoverlay.gsc, globallogic.gsc) y del video 2026-12-26 21-04-33. Ver Docs/LIFE.md.
 #include "MW19Character.h"
+#include "MW19LoadingScreen.h"
 #include "MW19FaceMeshComponent.h"
 #include "ProfilingDebugging/CpuProfilerTrace.h"
 #include "keeper.h"
@@ -62,7 +63,7 @@ EMW19DamageKind UMW19DamageType::KindOf(const FDamageEvent& E)
 bool AMW19Character::IsMatchFrozen() const
 {
 	const AMW19GameState* G = AMW19GameState::Get(this);
-	return G && G->IsFrozen();
+	return (G && G->IsFrozen()) || (IsLocalHuman() && MW19Loading::IsHolding(GetWorld()));
 }
 
 bool AMW19Character::IsMatchOver() const
@@ -243,7 +244,7 @@ void AMW19Character::Die(EWeaponHitZone Zone, FName HitBone, const FVector& Shot
 	Health = 0.f;
 	if (AMW19GameMode* Match = AMW19GameMode::Get(this)) Match->NotifyDeath(this, Kill, Cast<AMW19PlayerState>(Kill.KillerPlayer.Get()));
 	DropLiveEquipment();
-	DropWeaponOnDeath(I.ShotDir);
+	DropWeaponOnDeath(I.ShotDir, !Kill.KillerPlayer.Get() || Kill.KillerPlayer.Get() != GetPlayerState());
 	SetReplicateMovement(false); // desde acá cada máquina mueve el cuerpo con la misma información (FMW19DeathMotion)
 	Multicast_Die(I);
 	GetWorldTimerManager().SetTimer(RespawnTimer, this, &AMW19Character::Respawn, FMath::Max(RespawnDelay, 0.5f), false);

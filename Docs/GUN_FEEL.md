@@ -1055,3 +1055,10 @@ En MW el poste casi no se mueve y el aro se balancea alrededor. keeper tenía lo
 - MP5: no hay video de MW caminando apuntando. Va con el criterio de la M4 (`ads_front_post_max_px` 5,5, lock 0,88, subida 9). Medida
   con 0,84 / 13: poste 16,5 → 8, desfase 9 → 23.
 - Valores: `Scripts/ads_sight_gap_1227.py`. Respaldo: `Saved/Backup_sights_1227`.
+
+## Polvo de los impactos y primera marca (2026-12-29)
+- El polvo de bala, el de los golpes y el humo de boca tenían un gris fijo: casi negros al sol y claros en un lugar oscuro. Ahora los dibuja `M_FX_Dust` (`Scripts/equipment/dust_material.py`),
+  que recibe la luz del lugar, también la del fogonazo. Se apaga contra las paredes en 7 cm, sin corte.
+- La primera marca de bala de cada sesión salía un cuadro como un cuadrado negro: el motor arma el material de una calcomanía recién cuando la dibuja. `MW19Effects::WarmMarks` dibuja una de cada
+  clase en el aire, donde no se ve, al aparecer.
+- El fogonazo alumbra también las piernas en primera persona, y la luz de las piernas toma el color del sol después de cruzar la atmósfera (proto: 0,90 / 0,79 / 0,63; antes, blanca).

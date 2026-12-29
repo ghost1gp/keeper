@@ -1,5 +1,8 @@
 // MW19LoadingScreen.cpp
 #include "MW19LoadingScreen.h"
+#include "UObject/UObjectIterator.h"
+#include "Engine/Texture2D.h"
+#include "MW19Options.h"
 #include "keeper.h"
 #include "MW19Character.h"
 #include "MW19HUD.h"
@@ -18,6 +21,9 @@
 
 static TAutoConsoleVariable<int32> CVarLoadWholeMap(TEXT("cg_loadWholeMap"), 1,
 	TEXT("1 = en mapas con World Partition se cargan todas las zonas al empezar (sin tirones al llegar a una zona nueva). 0 = streaming normal."), ECVF_Default);
+
+static TAutoConsoleVariable<int32> CVarHoldLoading(TEXT("cg_holdLoading"), 1,
+	TEXT("1 = la pantalla de carga espera a las texturas (hasta 6 s); las pruebas automáticas no esperan. 2 = también en las pruebas. 0 = no espera."), ECVF_Default);
 
 namespace MW19Loading
 {
@@ -188,6 +194,43 @@ namespace MW19Loading
 		static FDelegateHandle Handle;
 		FCoreUObjectDelegates::PostLoadMapWithWorld.Remove(Handle);
 		Handle = FCoreUObjectDelegates::PostLoadMapWithWorld.AddStatic(&OnMapLoaded);
+	}
+
+	static TWeakObjectPtr<const UWorld> GHoldWorld;
+	static double GHoldStart = 0.0, GHoldBusy = 0.0;
+	static bool bHoldDone = true;
+	static int32 GHoldFrames = 0, GHoldQuiet = 0;
+
+	bool IsHolding(const UWorld* World)
+	{
+		if (!World || World->WorldType != EWorldType::Game || World->GetNetMode() == NM_DedicatedServer) return false;
+		if (GHoldWorld != World)
+		{
+			GHoldWorld = World;
+			GHoldStart = 0.0;
+			GHoldFrames = GHoldQuiet = 0;
+			const int32 Mode = CVarHoldLoading.GetValueOnGameThread();
+			bHoldDone = Mode == 0 || (Mode == 1 && MW19Options::IsIsolated());
+		}
+		return !bHoldDone;
+	}
+
+	bool TickHold(const UWorld* World)
+	{
+		if (!IsHolding(World)) return false;
+		const double Now = FPlatformTime::Seconds();
+		if (GHoldStart == 0.0) GHoldStart = GHoldBusy = Now;
+		int32 Pending = 0;
+		for (TObjectIterator<UTexture2D> It; It; ++It) if (It->HasPendingInitOrStreaming()) ++Pending;
+		++GHoldFrames;
+		++GHoldQuiet;
+		if (Pending > 2) { GHoldBusy = Now; GHoldQuiet = 0; }
+		// El motor tarda unos cuadros en pedir lo que falta: al menos 0,6 s y 20 cuadros, y un cuarto de segundo (8 cuadros) sin nada en camino.
+		const bool bLate = Now - GHoldStart > 6.0;
+		if (!bLate && (Now - GHoldStart < 0.6 || GHoldFrames < 20 || Now - GHoldBusy < 0.25 || GHoldQuiet < 8)) return false;
+		bHoldDone = true;
+		UE_LOG(LogKeeper, Display, TEXT("[NITIDEZ] pantalla de carga: %.2f s y %d cuadros más hasta tener las texturas%s"), Now - GHoldStart, GHoldFrames, bLate ? *FString::Printf(TEXT(" (faltan %d)"), Pending) : TEXT(""));
+		return true;
 	}
 
 	void Register()

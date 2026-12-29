@@ -162,8 +162,13 @@ void AMW19HUD::DrawAmmo(float UIScale)
 	Bar(*Canvas, RX + 1614.f * S, 1036.2f * S, 13.f * S, 4.f * S, bSemi ? On : Off, S);
 	Bar(*Canvas, RX + (bSemi ? 1608.f : 1575.f) * S, 1053.f * S, 25.f * S, 1.5f * S, On, S);
 
-	// "R RECARGAR" (o la tecla que tenga) bajo la mira cuando queda poco en el cargador.
-	if (bLow && Reserve > 0 && !Weapon->IsReloading() && !Character->IsSwitchingWeapon())
+	// "R RECARGAR" (o la tecla que tenga) bajo la mira cuando queda poco en el cargador; sin reserva, el aviso amarillo (video 2026-12-26 21-04-33:
+	// mayúsculas de 15 px centradas en 961, 634). El rojo del cargador vacío no está en ninguna captura.
+	if (bLow && Reserve <= 0)
+	{
+		DrawUIText(Mag > 0 ? TEXT("POCA MUNICIÓN") : TEXT("SIN MUNICIÓN"), Canvas->ClipX * 0.5f + S, Canvas->ClipY * 0.5f + 94.f * S, 15.f, Mag > 0 ? Col(226, 204, 52) : Col(218, 84, 48), S, TEXT("Default"), 0.5f, 0.6f, 1.03f);
+	}
+	else if (bLow && Reserve > 0 && !Weapon->IsReloading() && !Character->IsSwitchingWeapon())
 	{
 		const float CX = Canvas->ClipX * 0.5f, CY = Canvas->ClipY * 0.5f + 94.5f * S;
 		DrawKey(EMW19Key::Reload, CX - 76.f * S - MeasureKey(EMW19Key::Reload, 22.f, S), CY, 22.f, S);

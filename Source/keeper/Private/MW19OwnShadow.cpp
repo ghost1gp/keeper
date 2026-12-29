@@ -69,7 +69,7 @@ struct FMW19OwnShadow
 	}
 };
 
-// Los brazos y el arma en primera persona dan sombra en el lugar donde se ven (comprimidos junto a la c·mara): se la dan entre ellos con la forma
+// Los brazos y el arma en primera persona dan sombra en el lugar donde se ven (comprimidos junto a la c√°mara): se la dan entre ellos con la forma
 // justa, y al piso no llega nada que no tape ya la cabeza.
 void AMW19Character::UpdateViewmodelShadow()
 {
@@ -90,7 +90,7 @@ void AMW19Character::UpdateOwnShadow()
 	USkeletalMeshComponent* Body = GetMesh();
 	if (!Body || !IsLocalHuman()) return;
 	UpdateViewmodelShadow();
-	// Ocultas para el dueÒo, pero con sombra: el cuerpo, la cabeza y el arma de la mano (si no est· guardada).
+	// Ocultas para el due√±o, pero con sombra: el cuerpo, la cabeza y el arma de la mano (si no est√° guardada).
 	const bool bShadow = CVarOwnShadow.GetValueOnGameThread() != 0;
 	auto Hidden = [](UPrimitiveComponent* M, bool bOn)
 	{

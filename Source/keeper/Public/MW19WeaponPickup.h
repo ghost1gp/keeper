@@ -84,5 +84,11 @@ private:
 	UPROPERTY(Transient)
 	TObjectPtr<UWeaponReceiverDataAsset> VisualBuiltFor;
 
+	/** Suena al pegar contra el piso, en cada máquina con su propia física. */
+	UFUNCTION()
+	void OnBoxHit(UPrimitiveComponent* Mine, AActor* Other, UPrimitiveComponent* OtherComp, FVector Impulse, const FHitResult& Hit);
+	float LastHitTime = -10.f;
+	int32 HitsHeard = 0;
+
 	bool bClaimed = false;
 };

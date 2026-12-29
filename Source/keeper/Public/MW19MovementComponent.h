@@ -248,6 +248,8 @@ public:
 
 	UFUNCTION(BlueprintPure, Category = "MW19|Movement|CrouchProne")
 	bool IsProne() const { return CurrentState == EMW19MovementState::Prone; }
+	/** Se apretó cuerpo a tierra en el aire: se tira al tocar el piso. */
+	bool bProneOnLand = false;
 
 	// Altura de la cápsula de pie (cacheada en BeginPlay); la usa la pose del arma agachado.
 	float GetStandingCapsuleHalfHeight() const { return StandingCapsuleHalfHeight; }

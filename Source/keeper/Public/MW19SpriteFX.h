@@ -29,6 +29,8 @@ struct FMW19SpriteParams
 	float OpacityStart = 1.f;
 	float OpacityEnd = 0.f;
 	float Intensity = 1.f;
+	float Gain = 1.f;             // M_FX_Dust: cuánto tapa la hoja donde es densa
+	bool bInvert = false;         // M_FX_Dust: la hoja viene al revés (humo oscuro sobre blanco)
 	FLinearColor Color = FLinearColor::White;
 	FVector Velocity = FVector::ZeroVector; // cm/s
 	float Drag = 0.f;             // 1/s

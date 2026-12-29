@@ -259,6 +259,12 @@ public:
 	/** Pitido del semtex o zumbido del cuchillo, pegado al objeto. Null en los que vuelan callados. */
 	UAudioComponent* StartGrenadeLoop(EMW19EquipmentKind Kind, USceneComponent* On);
 	void PlayEquipmentPickup(EMW19EquipmentKind Kind);
+	/** Un arma que cae al piso o rebota (Speed: cm/s contra la superficie). */
+	void PlayWeaponDrop(const class UWeaponReceiverDataAsset* Gun, const FVector& Where, EMW19AudioSurface Surface, float Speed);
+	/** Alguien levanta un arma. bOwn: la persona de esta máquina. */
+	void PlayWeaponPickup(const class UWeaponReceiverDataAsset* Gun, const FVector& Where, bool bOwn);
+	/** Balas juntadas al pasar por encima de un arma igual a la propia. */
+	void PlayAmmoPickup();
 	/** Explosión por capas: cuerpo, chasquido, graves, escombros, sala o cielo abierto y las colas lejanas. Late: segundos que ya pasaron. */
 	void PlayExplosion(EMW19EquipmentKind Kind, const FVector& Where, EMW19Surface Surface, float Late = 0.f);
 	/** Un sonido de las manos de otro jugador (la anilla, el brazo), en su lugar. */

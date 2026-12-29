@@ -317,6 +317,76 @@ static FAutoConsoleCommandWithWorldAndArgs CmdMinimapBake(TEXT("cg_minimapBake")
 		if (PC) FMW19Minimap().Bake(PC->GetPawn(), A.Num() ? FCString::Atof(*A[0]) : 100.f);
 	}));
 
+// Lo que queda fuera de la zona de juego: raya roja en el límite y una trama roja que se apaga al alejarse (video 2026-12-26 21-04-33, 145 s: raya de
+// 2 px (225, 85, 50); trama de puntos de 2 px en filas alternadas que llega hasta unos 95 px de la raya).
+static void DrawOutside(UCanvas& C, const FVector2D& AreaMin, const FVector2D& AreaMax, const FVector2D& Me, const FVector2D& Fwd, const FVector2D& Right, const FBox2D& Box, double PxPerCm, double S)
+{
+	static TStrongObjectPtr<UTexture2D> Weave(MW19UI::Make(4, 4, TF_Nearest, TA_Wrap, false, [](int32 x, int32 y) { return (y == 0 && x < 2) || (y == 2 && x >= 2) ? 1.f : 0.16f; }));
+	if (!Weave.IsValid() || !Weave->GetResource()) return;
+	const FVector2D Mid = Box.GetCenter();
+	auto ToMap = [&](const FVector2D& World) { const FVector2D D = World - Me; return Mid + FVector2D(FVector2D::DotProduct(D, Right), -FVector2D::DotProduct(D, Fwd)) * PxPerCm; };
+	const FVector2D Corner[4] = { ToMap(AreaMin), ToMap(FVector2D(AreaMax.X, AreaMin.Y)), ToMap(AreaMax), ToMap(FVector2D(AreaMin.X, AreaMax.Y)) };
+	const FVector2D Center = ToMap((AreaMin + AreaMax) * 0.5);
+	const double Reach = 95.0 * S;
+	auto Tri = [&](const FTexture* T, const FVector2D& A, const FVector2D& B, const FVector2D& D, const FLinearColor& KA, const FLinearColor& KB, const FLinearColor& KD)
+	{
+		const double Tile = 4.0 * FMath::Max(1.0, FMath::RoundToDouble(S));
+		FCanvasUVTri V;
+		V.V0_Pos = A; V.V1_Pos = B; V.V2_Pos = D;
+		V.V0_UV = (A - Box.Min) / Tile; V.V1_UV = (B - Box.Min) / Tile; V.V2_UV = (D - Box.Min) / Tile;
+		V.V0_Color = KA; V.V1_Color = KB; V.V2_Color = KD;
+		FCanvasTriangleItem I(TArray<FCanvasUVTri>{ V }, T);
+		I.BlendMode = SE_BLEND_Translucent;
+		C.DrawItem(I);
+	};
+	for (int32 Side = 0; Side < 4; ++Side)
+	{
+		const FVector2D A = Corner[Side], B = Corner[(Side + 1) % 4], Along = (B - A).GetSafeNormal();
+		FVector2D Out(-Along.Y, Along.X);
+		if (FVector2D::DotProduct(Center - A, Out) > 0.0) Out = -Out;
+		auto Dist = [&](const FVector2D& P) { return FVector2D::DotProduct(P - A, Out); };
+		// El recuadro recortado entre el límite y donde la trama se apaga.
+		TArray<FVector2D, TInlineAllocator<8>> Poly = { Box.Min, FVector2D(Box.Max.X, Box.Min.Y), Box.Max, FVector2D(Box.Min.X, Box.Max.Y) };
+		auto Clip = [&](double Sign, double At)
+		{
+			TArray<FVector2D, TInlineAllocator<8>> Kept;
+			for (int32 i = 0; i < Poly.Num(); ++i)
+			{
+				const FVector2D P = Poly[i], Q = Poly[(i + 1) % Poly.Num()];
+				const double DP = Sign * (Dist(P) - At), DQ = Sign * (Dist(Q) - At);
+				if (DP >= 0.0) Kept.Add(P);
+				if ((DP >= 0.0) != (DQ >= 0.0)) Kept.Add(FMath::Lerp(P, Q, DP / (DP - DQ)));
+			}
+			Poly = MoveTemp(Kept);
+		};
+		Clip(1.0, 0.0);
+		Clip(-1.0, Reach);
+		auto Shade = [&](const FVector2D& P) { return MW19UI::Col(205, 58, 42, 0.62f * static_cast<float>(1.0 - FMath::Clamp(Dist(P) / Reach, 0.0, 1.0))); };
+		for (int32 i = 2; i < Poly.Num(); ++i) Tri(Weave->GetResource(), Poly[0], Poly[i - 1], Poly[i], Shade(Poly[0]), Shade(Poly[i - 1]), Shade(Poly[i]));
+		// La raya, recortada al recuadro.
+		double T0 = 0.0, T1 = (B - A).Size();
+		bool bIn = true;
+		for (int32 Axis = 0; Axis < 2; ++Axis)
+		{
+			const double From = A[Axis], Step = Along[Axis];
+			if (FMath::Abs(Step) < 1e-6) { bIn &= From >= Box.Min[Axis] && From <= Box.Max[Axis]; continue; }
+			double E = (Box.Min[Axis] - From) / Step, L = (Box.Max[Axis] - From) / Step;
+			if (E > L) Swap(E, L);
+			T0 = FMath::Max(T0, E);
+			T1 = FMath::Min(T1, L);
+		}
+		if (!bIn || T1 <= T0) continue;
+		const FVector2D P = A + Along * T0, Q = A + Along * T1;
+		for (int32 Pass = 0; Pass < 2; ++Pass)		// borde suave por fuera
+		{
+			const FVector2D W = Out * (Pass == 0 ? 1.7 : 0.9) * S;
+			const FLinearColor K = MW19UI::Col(225, 85, 50, Pass == 0 ? 0.35f : 0.9f);
+			Tri(MW19UI::White()->GetResource(), P - W, Q - W, Q + W, K, K, K);
+			Tri(MW19UI::White()->GetResource(), P - W, Q + W, P + W, K, K, K);
+		}
+	}
+}
+
 void FMW19Minimap::Draw(UCanvas& C, const APawn* Viewer, float Yaw, float S)
 {
 	const UWorld* W = Viewer ? Viewer->GetWorld() : nullptr;
@@ -358,6 +428,7 @@ void FMW19Minimap::Draw(UCanvas& C, const APawn* Viewer, float Yaw, float S)
 		Tri(Map->GetResource(), PA, UA, K);
 		Tri(Map->GetResource(), PB, UB, K);
 	}
+	if (const AMW19GameState* G = AMW19GameState::Get(Viewer); G && G->IsMatch() && G->AreaMax.X > G->AreaMin.X) DrawOutside(C, FVector2D(G->AreaMin), FVector2D(G->AreaMax), Me, Fwd, Right, FBox2D(FVector2D(X, Y), FVector2D(X + N, Y + N)), PxPerCm, S);
 	// Cono de vista: 90 grados, se apaga a los 60 px.
 	{
 		const FVector2D UV[3] = { { 0.5, 0.5 }, { 0.5, 0.5 }, { 0.5, 0.5 } };
