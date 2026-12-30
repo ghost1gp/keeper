@@ -57,3 +57,5 @@
   la preparación de sombreadores la primera vez (no confirmado).
 - **Shipping** (`-Conf Shipping -SoloArmar`): 13 min, 5,9 GB. Probado por el menú: Killhouse, King, Shipment, Armistice y Prototipo; «Abandonar
   partida» seis veces, siempre de vuelta al menú, sin cierres.
+- Shipping definitiva con la luz de la ronda 3 (`LOOK.md`): vuelta a armar con lo ya cocinado, 15 min. Killhouse, King y Shipment jugados y
+  abandonados desde el menú, sin cierres.
