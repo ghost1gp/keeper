@@ -4,6 +4,7 @@ Fases (variable de entorno MAPIMPORT_PHASES, separadas por coma; por defecto tod
   textures  -> /Game/Maps/<mapa>/Textures   (color sRGB, normal TC_Normalmap, gloss/reveal grises lineales)
   materials -> masters /Game/Maps/_IW/M_IW_Opaque y M_IW_Masked + una instancia por material del mapa
   meshes    -> /Game/Maps/<mapa>/Meshes     (importador OBJ clasico; Nanite en mallas opacas; colision compleja)
+  layers    -> color de vertice y capas de mugre (antes: layers.py; despues de meshes)
   level     -> /Game/Maps/<mapa>/<mapa>     (geometria + 4263 props, luz, cielo, niebla, PlayerStart, GameMode)
 
 Lanzar:
@@ -421,6 +422,137 @@ def phase_gloss():
     log('brillo', n, 'de', len(sc))
 
 
+# ---------------------------------------------------------------- capas de mugre
+# Pesos pintados en los vértices (layers.py + cg_vertexColors). Husky no exporta las texturas de las capas de arriba, así que lo que hace cada una es
+# un estimado; dónde va cada una es el dato real: verde = suciedad oscura (lo que queda sin pintar es piso seco, más claro), azul = humedad, alfa = mugre de los rincones. Un ruido de 2,6 m a 10 cm le
+# quita el borde liso de la interpolación entre vértices, como hace la altura de la textura en IW.
+HLSL_CAPAS = """
+float3 P = WSDemote(WPos);
+float up = saturate(NW.z * 1.6 - 0.3);
+float2 q = (up > 0.5 ? P.xy : float2(P.x + P.y, P.z)) / 260.0;
+float n = 0, a = 0.42;
+[unroll] for (int i = 0; i < 6; i++)
+{
+  float2 c = floor(q), f = frac(q); f = f * f * (3 - 2 * f);
+  float4 h = float4(dot(c, float2(12.99, 78.23)), dot(c + float2(1, 0), float2(12.99, 78.23)), dot(c + float2(0, 1), float2(12.99, 78.23)), dot(c + 1, float2(12.99, 78.23)));
+  h = frac(sin(h) * 43758.55);
+  n += a * lerp(lerp(h.x, h.y, f.x), lerp(h.z, h.w, f.x), f.y);
+  q = float2(q.x * 1.93 - q.y * 0.92, q.x * 0.92 + q.y * 1.93) + 17.3; a *= 0.66;
+}
+n = (n - 0.56) * 1.9;
+float3 w = VC.yzw * (min(VC.y, min(VC.z, VC.w)) < 0.99 ? 1 : 0);
+float dirt = smoothstep(0.25, 0.75, w.x + n * 0.9);
+float damp = smoothstep(0.30, 0.55, w.y + n * 0.8 - 0.08) * DampAmount * lerp(0.35, 1.0, up);
+float grime = smoothstep(0.25, 0.75, w.z + n * 0.6) * DirtAmount;
+float3 B = lerp(Base, dot(Base, float3(0.3, 0.59, 0.11)).xxx, 0.45 * up);
+B *= lerp(1.0, lerp(1.0 + 0.32 * up, 0.66, dirt), DirtAmount);
+B *= lerp(1.0, 0.52, damp) * lerp(1.0, 0.5, grime);
+float R = saturate(Rough + n * RoughVar);
+OutRough = clamp(lerp(R, R * 0.35, damp), 0.12, 1.0);
+float3 N3 = Nrm; N3.xy *= NormalBoost * lerp(1.0, 0.4, damp);
+OutNormal = normalize(N3);
+return B;
+"""
+# Capas sueltas: IW compara el alfa del vértice con la altura de la capa (sale primero lo alto y los bordes siguen el dibujo). Logos y calcos: máscara.
+HLSL_SUELTA = "return lerp(Mask * Alpha, saturate((Mask - (1.0 - Alpha * 1.2)) / 0.2), HeightBlend);"
+
+
+def custom(m, name, code, inputs, outputs, x, y):
+    e = mel.create_material_expression(m, unreal.MaterialExpressionCustom, x, y)
+    e.set_editor_property('description', name); e.set_editor_property('code', code.strip())
+    e.set_editor_property('output_type', unreal.CustomMaterialOutputType.CMOT_FLOAT3 if outputs else unreal.CustomMaterialOutputType.CMOT_FLOAT1)
+    ins = []
+    for k, _, _ in inputs:
+        i = unreal.CustomInput(); i.set_editor_property('input_name', k); ins.append(i)
+    e.set_editor_property('inputs', ins)
+    outs = []
+    for k, t in outputs:
+        o = unreal.CustomOutput(); o.set_editor_property('output_name', k); o.set_editor_property('output_type', t); outs.append(o)
+    e.set_editor_property('additional_outputs', outs)
+    for k, src, out in inputs:
+        if not mel.connect_material_expressions(src, out, e, k):
+            log('FALLO conexion', name, k)
+    return e
+
+
+def ensure_layers(mo, mm):
+    """Agrega las capas a los masters sin tocar lo que ya hay: interruptor 'Layers' en el opaco y 'VertexBlend' en el de recorte (apagados)."""
+    P = unreal.MaterialProperty
+    node = lambda m, p: (mel.get_material_property_input_node(m, p), mel.get_material_property_input_node_output_name(m, p))
+    if 'Layers' not in [str(x) for x in mel.get_static_switch_parameter_names(mo)]:
+        writable(IW + '/M_IW_Opaque')
+        base, rough, nrm = node(mo, P.MP_BASE_COLOR), node(mo, P.MP_ROUGHNESS), node(mo, P.MP_NORMAL)
+        E = lambda c, x, y: mel.create_material_expression(mo, c, x, y)
+        vc = E(unreal.MaterialExpressionVertexColor, 100, 700)
+        rgba = E(unreal.MaterialExpressionAppendVector, 250, 700)
+        mel.connect_material_expressions(vc, '', rgba, 'A'); mel.connect_material_expressions(vc, 'A', rgba, 'B')
+        ins = [('Base',) + base, ('Rough',) + rough, ('Nrm',) + nrm, ('VC', rgba, ''), ('WPos', E(unreal.MaterialExpressionWorldPosition, 100, 850), ''),
+               ('NW', E(unreal.MaterialExpressionVertexNormalWS, 100, 950), '')]
+        ins += [(k, scalar(mo, k, v, 100, 1050 + 80 * i), '') for i, (k, v) in enumerate(
+            (('DirtAmount', 1.0), ('DampAmount', 1.0), ('RoughVar', 0.3), ('NormalBoost', 1.3)))]
+        cu = custom(mo, 'Capas IW', HLSL_CAPAS, ins, [('OutRough', unreal.CustomMaterialOutputType.CMOT_FLOAT1), ('OutNormal', unreal.CustomMaterialOutputType.CMOT_FLOAT3)], 450, 500)
+        for i, (p, old, out) in enumerate(((P.MP_BASE_COLOR, base, 'return'), (P.MP_ROUGHNESS, rough, 'OutRough'), (P.MP_NORMAL, nrm, 'OutNormal'))):
+            sw = switch(mo, 'Layers', False, 800, 200 * i)
+            ok = mel.connect_material_expressions(cu, out, sw, 'True') and mel.connect_material_expressions(old[0], old[1], sw, 'False')
+            log('capa', out, 'ok', ok and mel.connect_material_property(sw, '', p))
+        mel.recompile_material(mo); eal.save_loaded_asset(mo, False)
+    else:                                   # ya estaba: pone al dia el codigo si cambio
+        cu = mel.get_inputs_for_material_expression(mo, mel.get_material_property_input_node(mo, P.MP_BASE_COLOR))[0]
+        if cu.get_editor_property('code') != HLSL_CAPAS.strip():
+            writable(IW + '/M_IW_Opaque')
+            cu.set_editor_property('code', HLSL_CAPAS.strip()); mel.recompile_material(mo); eal.save_loaded_asset(mo, False); log('codigo de capas al dia')
+    if 'VertexBlend' not in [str(x) for x in mel.get_static_switch_parameter_names(mm)]:
+        writable(IW + '/M_IW_Masked')
+        dither = mel.get_material_property_input_node(mm, P.MP_OPACITY_MASK)
+        di, so = mel.get_inputs_for_material_expression(mm, dither)[:2]
+        vc = mel.create_material_expression(mm, unreal.MaterialExpressionVertexColor, -700, 950)
+        cu = custom(mm, 'Capa suelta', HLSL_SUELTA, [('Mask', so, ''), ('Alpha', vc, 'A'), ('HeightBlend', scalar(mm, 'HeightBlend', 0.0, -700, 1050), '')], [], -400, 950)
+        sw = switch(mm, 'VertexBlend', False, -300, 750)
+        ok = [mel.connect_material_expressions(cu, '', sw, 'True'), mel.connect_material_expressions(so, '', sw, 'False'),
+              mel.connect_material_expressions(sw, '', di, 'Alpha Threshold'), mel.connect_material_expressions(sw, '', dither, 'False')]
+        log('capa suelta', so.get_name(), di.get_name(), 'ok', ok)
+        mel.recompile_material(mm); eal.save_loaded_asset(mm, False)
+
+
+def phase_layers():
+    if os.environ.get('MAPIMPORT_LAYERS') == 'codigo':      # solo refrescar el codigo del master
+        return ensure_layers(unreal.load_asset(IW + '/M_IW_Opaque'), unreal.load_asset(IW + '/M_IW_Masked'))
+    alt = json.load(open(os.path.join(CONV, 'layers.json')))
+    tasks = []
+    for r in alt:
+        an = safe(r)
+        if not eal.does_asset_exist(TEX + '/' + an):
+            continue
+        writable(TEX + '/' + an)
+        t = unreal.AssetImportTask()
+        t.filename = os.path.join(CONV, 'reveal', an + '.tga'); t.destination_path = TEX; t.destination_name = an
+        t.automated = True; t.replace_existing = True; t.save = False
+        tasks.append(t)
+    at.import_asset_tasks(tasks)
+    for t in tasks:
+        tx = unreal.load_asset(TEX + '/' + t.destination_name)
+        tx.set_editor_property('compression_settings', unreal.TextureCompressionSettings.TC_GRAYSCALE); tx.set_editor_property('srgb', False)
+        tx.set_editor_property('lod_group', unreal.TextureGroup.TEXTUREGROUP_WORLD_SPECULAR); eal.save_loaded_asset(tx, False)
+    mo, mm = unreal.load_asset(IW + '/M_IW_Opaque'), unreal.load_asset(IW + '/M_IW_Masked')
+    ensure_layers(mo, mm)
+    capas = sueltas = 0
+    for name in sorted({r for me in man['meshes'] for r in me['mats_raw']}):
+        path, mode, tech = MATS + '/MI_' + safe(name), mat_mode(name), (mats.get(name) or {}).get('TechSet', '')
+        multi = mode == 'opaque' and ('_0_2_2_' in tech or '_0_3_3_' in tech)
+        if is_glass(name) or not (multi or mode == 'layer') or not eal.does_asset_exist(path):
+            continue
+        writable(path); mi = unreal.load_asset(path)
+        if multi:
+            mel.set_material_instance_static_switch_parameter_value(mi, 'Layers', True); capas += 1
+        else:
+            rv = ((mats[name]['Textures'].get('revealMap')) or {}).get('Name')
+            mel.set_material_instance_static_switch_parameter_value(mi, 'VertexBlend', True)
+            mel.set_material_instance_scalar_parameter_value(mi, 'HeightBlend', 1.0 if alt.get(rv) == 'altura' else 0.0); sueltas += 1
+        mel.update_material_instance(mi); eal.save_loaded_asset(mi, False)
+    log('capas', capas, 'sueltas', sueltas, 'mascaras', len(tasks))
+    unreal.SystemLibrary.execute_console_command(None, 'cg_vertexColors MapImport/%s/colors %s' % (MAP, MESH))
+
+
 # ---------------------------------------------------------------- mallas
 NOCOLLIDE = ('foliage_grass', 'grass_', 'weeds', 'foliage_strip', 'feather_grass', 'shell_casings', 'jumbled_electrical_wire',
              'electrical_wires', 'wire_', '_wires', 'barbed_wire', 'ivy', 'moss', 'debris_paper', 'trash', 'leaves',
@@ -621,5 +753,5 @@ def phase_level():
 for ph in PHASES:
     ph = ph.strip()
     log('fase', ph)
-    {'textures': phase_textures, 'materials': phase_materials, 'gloss': phase_gloss, 'meshes': phase_meshes, 'level': phase_level}[ph]()
+    {'textures': phase_textures, 'materials': phase_materials, 'gloss': phase_gloss, 'layers': phase_layers, 'meshes': phase_meshes, 'level': phase_level}[ph]()
 log('FIN')

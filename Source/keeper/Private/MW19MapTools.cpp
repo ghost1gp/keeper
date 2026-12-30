@@ -8,6 +8,9 @@
 // cg_buildReflections
 //   Hornea las capturas de reflexión del nivel abierto (Scripts/map_import/reflections.py las pone). Sin ellas, dentro de un galpón todo refleja
 //   el cielo abierto y parece mojado. Necesita el editor con placa de video (no sirve con -nullrhi).
+//
+// cg_vertexColors <carpeta de .bin, dentro de Saved> </Game/Maps/<mapa>/Meshes>
+//   Pasa a las mallas el color de vértice que layers.py sacó del .c2m (el OBJ no lo lleva): es lo que dice dónde va cada capa de mugre.
 
 #include "CoreMinimal.h"
 
@@ -28,6 +31,11 @@
 #include "UObject/SavePackage.h"
 #include "ShaderCompiler.h"
 #include "AssetCompilingManager.h"
+#include "MeshDescription.h"
+#include "StaticMeshAttributes.h"
+#include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
+#include "Serialization/MemoryReader.h"
 
 static void PackInstances(const TArray<FString>& Args)
 {
@@ -105,4 +113,78 @@ static FAutoConsoleCommand GBuildReflectionsCommand(TEXT("cg_buildReflections"),
 		}
 		UE_LOG(LogKeeper, Display, TEXT("[REFL] %s: %d de %d capturas con datos, paquete %s guardado=%d"), *World->GetName(), Ok, N, Data ? *Data->GetOutermost()->GetName() : TEXT("ninguno"), bSaved);
 	}));
+
+/** Los .bin traen n, y n veces la posición (cm, ya en ejes de UE) y el color de 8 bits. Se empareja por posición: el importador reordena los vértices. */
+static void ApplyVertexColors(const TArray<FString>& Args)
+{
+	if (Args.Num() < 2) { UE_LOG(LogKeeper, Error, TEXT("[COLOR] uso: cg_vertexColors <carpeta> </Game/Maps/<mapa>/Meshes>")); return; }
+	TArray<FString> Files;
+	const FString Dir = FPaths::ProjectSavedDir() / Args[0];	// relativa a Saved: la consola parte los argumentos en los espacios
+	IFileManager::Get().FindFiles(Files, *(Dir / TEXT("*.bin")), true, false);
+	int32 Done = 0, Verts = 0, Far = 0;
+	float Worst = 0.f;
+	for (const FString& File : Files)
+	{
+		const FString Path = Args[1] / FPaths::GetBaseFilename(File);
+		TArray<uint8> Raw;
+		UStaticMesh* Mesh = LoadObject<UStaticMesh>(nullptr, *Path, nullptr, LOAD_NoWarn | LOAD_Quiet);
+		FMeshDescription* D = Mesh ? Mesh->GetMeshDescription(0) : nullptr;
+		if (!D || !FFileHelper::LoadFileToArray(Raw, *(Dir / File))) { UE_LOG(LogKeeper, Warning, TEXT("[COLOR] sin malla: %s"), *Path); continue; }
+
+		FMemoryReader Ar(Raw);
+		uint32 N = 0;
+		Ar << N;
+		TArray<FVector3f> Pos; TArray<FColor> Col;
+		TMultiMap<FIntVector, int32> Grid;		// celdas de 1 cm
+		Pos.SetNum(N); Col.SetNum(N);
+		auto Cell = [](const FVector3f& P) { return FIntVector(FMath::FloorToInt32(P.X), FMath::FloorToInt32(P.Y), FMath::FloorToInt32(P.Z)); };
+		for (uint32 i = 0; i < N; ++i)
+		{
+			Ar << Pos[i];
+			Ar << Col[i].R; Ar << Col[i].G; Ar << Col[i].B; Ar << Col[i].A;
+			Grid.Add(Cell(Pos[i]), i);
+		}
+
+		FStaticMeshAttributes Attr(*D);
+		Attr.Register(true);
+		TVertexAttributesRef<FVector3f> P = Attr.GetVertexPositions();
+		TVertexInstanceAttributesRef<FVector4f> C = Attr.GetVertexInstanceColors();
+		TArray<int32> Near;
+		for (const FVertexID V : D->Vertices().GetElementIDs())
+		{
+			int32 Best = INDEX_NONE;
+			float BestD = 1.f;		// más lejos que 1 cm no es el mismo vértice
+			const FIntVector Base = Cell(P[V]);
+			for (int32 k = 0; k < 27; ++k)
+			{
+				Near.Reset();
+				Grid.MultiFind(Base + FIntVector(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1), Near);
+				for (const int32 i : Near)
+				{
+					const float Dist = FVector3f::Distance(Pos[i], P[V]);
+					if (Dist < BestD) { BestD = Dist; Best = i; }
+				}
+			}
+			++Verts;
+			if (Best == INDEX_NONE) { ++Far; continue; }
+			Worst = FMath::Max(Worst, BestD);
+			const FVector4f Value(FLinearColor::FromSRGBColor(Col[Best]));		// el motor lo vuelve a pasar a sRGB al armar la malla
+			for (const FVertexInstanceID I : D->GetVertexVertexInstanceIDs(V)) C[I] = Value;
+		}
+		Mesh->Modify();
+		Mesh->CommitMeshDescription(0);
+		Mesh->Build(true);
+		Mesh->PostEditChange();
+		UPackage* Pkg = Mesh->GetOutermost();
+		const FString Out = FPackageName::LongPackageNameToFilename(Pkg->GetName(), FPackageName::GetAssetPackageExtension());
+		FPlatformFileManager::Get().GetPlatformFile().SetReadOnly(*Out, false);
+		FAssetCompilingManager::Get().FinishAllCompilation();
+		FSavePackageArgs SaveArgs;
+		SaveArgs.TopLevelFlags = RF_Public | RF_Standalone;
+		if (UPackage::SavePackage(Pkg, Mesh, *Out, SaveArgs)) ++Done;
+	}
+	UE_LOG(LogKeeper, Display, TEXT("[COLOR] %s: %d de %d mallas, %d vértices, %d sin pareja, distancia máxima %.3f cm"), *Args[1], Done, Files.Num(), Verts, Far, Worst);
+}
+static FAutoConsoleCommand GVertexColorsCommand(TEXT("cg_vertexColors"), TEXT("cg_vertexColors <carpeta de .bin, dentro de Saved> <carpeta de mallas>: pinta las mallas importadas con el color de vértice de IW."),
+	FConsoleCommandWithArgsDelegate::CreateStatic(&ApplyVertexColors));
 #endif

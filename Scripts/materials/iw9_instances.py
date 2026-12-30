@@ -27,11 +27,18 @@ save(m)
 m = unreal.load_asset(W + 'mike4/att_vm_p01_ar_mike4_mag_v0_LOD0/Materials/wpn_p01_ar_mike4_mag_556n_v0')
 b = m.get_editor_property('base_property_overrides'); b.set_editor_property('override_two_sided', True); b.set_editor_property('two_sided', False)
 m.set_editor_property('base_property_overrides', b); save(m)
-# MP5: es de MW19 y sus referencias muestran el acero pavonado mas pulido que con la curva comun.
-for a in unreal.EditorAssetLibrary.list_assets(W + 'mpapa5', True, False):
-    if '/Materials/' not in a: continue
-    m = unreal.load_asset(a)
-    if isinstance(m, unreal.MaterialInstanceConstant) and m.get_editor_property('parent') and m.get_editor_property('parent').get_name() == 'IW9_Base' and 'mpapa5' in m.get_name():
-        M.set_material_instance_scalar_parameter_value(m, 'Roughness Scale', 0.8 if any(x in m.get_name() for x in ('upper', 'sight', 'suppressor', 'mag')) else 1.0)   # polimero (lower, handguard) sin pulido extra
+# Pulido (Ghost, 2026-12-30): el acero al 0,8 de rugosidad y un poco más de reflejo en lo gastado, para que cantos y guardamanos corten la luz.
+# El polímero (culatas, empuñaduras, tapas de riel, cargadores plásticos) queda mate: es lo que separa un material del otro.
+ACERO = {'kastov762': ('receiver', 'barrel', 'barhvy', 'brake', 'rail', '_mag_', 'xmag', 'stockwire'), 'mike4': ('receiver', 'barrel', 'barhvy', 'barlgt', 'barlong', 'barmidhvy', 'barshort', 'brake', 'sights', 'slingmount'),
+         'mpapa5': ('upper', 'sight', 'suppressor', 'mag')}
+for arma, partes in ACERO.items():
+    for a in unreal.EditorAssetLibrary.list_assets(W + arma, True, False):
+        if '/Materials/' not in a: continue
+        m = unreal.load_asset(a)
+        if not isinstance(m, unreal.MaterialInstanceConstant) or not m.get_editor_property('parent') or m.get_editor_property('parent').get_name() != 'IW9_Base': continue
+        if arma == 'mpapa5' and 'mpapa5' not in m.get_name(): continue
+        acero = any(x in m.get_name() for x in partes)
+        M.set_material_instance_scalar_parameter_value(m, 'Roughness Scale', 0.8 if acero else 1.0)
+        M.set_material_instance_scalar_parameter_value(m, 'Rough Specular', 0.5 if acero else 0.38)
         save(m)
 L('fin')

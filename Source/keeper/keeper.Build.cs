@@ -15,7 +15,7 @@ public class keeper : ModuleRules
 		// Herramientas de editor (cg_importWeaponAnims): solo en builds con editor.
 		if (Target.bBuildEditor)
 		{
-			PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "AssetRegistry", "AnimGraph", "BlueprintGraph", "Kismet" });
+			PrivateDependencyModuleNames.AddRange(new string[] { "UnrealEd", "AssetRegistry", "AnimGraph", "BlueprintGraph", "Kismet", "MeshDescription", "StaticMeshDescription" });
 		}
 
 		// Prueba de cuadros lentos (cg_hitchProbe): módulos cargados y nombres de función.
