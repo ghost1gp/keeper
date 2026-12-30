@@ -37,7 +37,7 @@ Imágenes en `Saved/fase3_tools/informe/` y `Saved/fase3_tools/fotos/`.
 - **Estimaciones propias:** daño 50 y alcance 1,27 m de culatazo y puños; reacción y puntería de bots; puntos de medallas (menos baja 125 y
   primera sangre / quemarropa 25, vistos en video); volúmenes de casi todo lo nuevo; tiempos de los gestos en reposo; curvas del mando;
   movimiento de los blancos y portones; límite fuera de zona 5 s (el script de MW19 dice 3).
-- La AR15 esprinta a 6,92 m/s, muy por encima de Kastov (6,1) y MP5 (5,6). No se tocó.
+- La AR15 esprinta a 6,92 m/s, muy por encima de Kastov (6,1) y MP5 (5,6). Corregido después: `Docs/MOVEMENT_SPEEDS.md`.
 - BBQ es de SpecGru según las fuentes; está en KorTac para equilibrar. Scorch, sin confirmar.
 - MP5, cuchillo y puños no tienen gestos en reposo: IW no trae versión de subfusil.
 - Sprint con cuchillo y puños: las manos asoman un instante por paso, como el clip de MWIII. No hay video para comparar.

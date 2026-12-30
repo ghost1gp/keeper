@@ -453,6 +453,8 @@ void UMW19MovementComponent::SetWeaponMobility(float MoveSpeedMs, float CrouchSp
 	// Tactical sprint del arma si lo define; si no, el del componente. Nunca menor que el sprint.
 	SuperSprintSpeed = FMath::Max(SuperSprintSpeedMs > 0.f ? SuperSprintSpeedMs * 100.f : DefaultSuperSprintSpeed, SprintSpeed);
 	WeaponADSMoveSpeed = ADSMoveSpeedMs * 100.f;
+	UE_LOG(LogKeeper, Log, TEXT("[SPEED] %s: caminar %.0f, sprint %.0f, táctico %.0f, agachado %.0f, ADS %.0f, x%.2f"), *GetNameSafe(GetOwner()),
+		WalkSpeed, SprintSpeed, SuperSprintSpeed, CrouchSpeed, WeaponADSMoveSpeed, WeaponSpeedMultiplier);
 
 	MaxWalkSpeedCrouched = CrouchSpeed * WeaponSpeedMultiplier;
 	if (CurrentState != EMW19MovementState::Sprinting)

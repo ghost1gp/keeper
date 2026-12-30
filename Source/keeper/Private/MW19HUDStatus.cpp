@@ -43,6 +43,9 @@ namespace
 		const FString M = W.GetMapName();
 		if (M.Contains(TEXT("L_Frontend"))) return TEXT("CAMPO DE TIRO");
 		if (M.Contains(TEXT("mp_br_tut"))) return TEXT("ARMISTICE");
+		if (M.Contains(TEXT("mp_shipment"))) return TEXT("SHIPMENT");
+		if (M.Contains(TEXT("mp_m_king"))) return TEXT("KING");
+		if (M.Contains(TEXT("mp_killhouse"))) return TEXT("KILLHOUSE");
 		return FString();
 	}
 }

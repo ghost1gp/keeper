@@ -21,6 +21,17 @@ TEX = GAME + '/Textures'
 MATS = GAME + '/Materials'
 MESH = GAME + '/Meshes'
 IW = '/Game/Maps/_IW'
+
+# Luz de cada mapa. sol = (inclinacion, rumbo, lux, angulo del disco: grande = sombras difusas de nublado), cielo = intensidad del SkyLight,
+# piso = color que rebota desde abajo, niebla = densidad, bruma = dispersion Mie del cielo (blanco de nublado), nubes = VolumetricCloud,
+# cielo_color = tinte del SkyLight (interiores calidos), volumen = niebla volumetrica (rayos de sol por las claraboyas),
+# instancias = props repetidos esa cantidad de veces o mas quedan en un solo actor (cg_packInstances; 0 = no).
+BASE = dict(sol=(-32, 135, 10.0, 0.5357), cielo=1.0, piso=(0.16, 0.152, 0.14), niebla=0.02, bruma=None, nubes=True, ev=(0.0, 3.5), instancias=0, cielo_color=(1, 1, 1), volumen=False)
+LUZ = dict(BASE, **{
+    'mp_shipment': dict(sol=(-33, 200, 9.0, 1.2), cielo=1.8, piso=(0.13, 0.12, 0.11), niebla=0.07, bruma=0.02, cielo_color=(1.0, 0.93, 0.82), ev=(-1.0, 3.5), instancias=6),
+    'mp_m_king': dict(sol=(-38, 195, 13.0, 0.5357), cielo=3.0, piso=(0.17, 0.14, 0.11), ev=(-2.0, 3.5), instancias=6, cielo_color=(1.0, 0.86, 0.68), volumen=True),
+    'mp_killhouse': dict(sol=(-40, 160, 13.0, 0.5357), cielo=3.0, piso=(0.17, 0.15, 0.125), ev=(-2.0, 3.5), instancias=6, cielo_color=(1.0, 0.90, 0.76), volumen=True),
+}.get(MAP, {}))
 LEVEL = GAME + '/' + MAP
 
 IMG = os.path.join(SRC, 'exported_images', 'modern_warfare_4')
@@ -225,16 +236,122 @@ def build_master(name, masked):
     return m
 
 
+# Tinte: en IW el color de un contenedor es una textura casi blanca por un tinte del material, y Husky no exporta los tintes ("Settings" viene
+# vacio). Se deduce del nombre: si el material dice un color que su textura no dice, se tine. Rojo, azul, verde y naranja: de las capturas de Shipment
+# de Ghost (color de cada contenedor dividido por el de los de color crema, que no llevan tinte). El resto son estimados.
+TINTES = dict(red=(.30, .035, .040), blue=(.060, .125, .34), green=(.13, .18, .12), orange=(.42, .11, .065), yellow=(.42, .27, .045),
+              teal=(.16, .30, .30), brown=(.13, .08, .05), black=(.03, .03, .03), gray=(.20, .20, .20), grey=(.20, .20, .20))
+SIN_TINTE = ('foliage', 'asphalt', 'sign', 'police', 'proto_', 'flag', 'sandbag')
+
+
+def tint_of(name, tex_name):
+    if any(k in name for k in SIN_TINTE):
+        return None
+    w = [k for k in TINTES if re.search('(^|_)%s(_|$)' % k, name) and k not in (tex_name or '')]
+    if not w:
+        return None
+    w = w[-1] if w[-1] not in ('gray', 'grey') or len(w) == 1 else w[0]
+    avg = tex_mean(tex_name)
+    return [min(c / max(avg, 0.05), 3.0) for c in TINTES[w]] if avg else None
+
+
+def tex_mean(tex_name):
+    """Luminancia lineal media de un TGA sin comprimir (de 1 de cada 97 pixeles)."""
+    fn = have_img.get(tex_name.lower())
+    if not fn:
+        return None
+    b = open(os.path.join(IMG, fn), 'rb').read()
+    bpp = b[16] // 8
+    if b[2] != 2 or bpp < 3:
+        return None
+    o, n, t = 18 + b[0], 0, 0.0
+    for i in range(o, len(b) - bpp, bpp * 97):
+        t += sum(((b[i + k] / 255.0) ** 2.2) for k in range(3)) / 3; n += 1
+    return t / max(n, 1)
+
+
+def ensure_tint(m):
+    """Agrega el parametro Tint (blanco = sin cambio) entre lo que ya entra a Base Color y la salida, sin tocar el resto del grafo."""
+    writable(m.get_path_name().split('.')[0])
+    if not m.get_editor_property('used_with_instanced_static_meshes'):     # sin esto, fuera del editor las instancias salen con el damero gris
+        m.set_editor_property('used_with_instanced_static_meshes', True); mel.recompile_material(m); eal.save_loaded_asset(m, False)
+    if 'Tint' in [str(x) for x in mel.get_vector_parameter_names(m)]:
+        return
+    P = unreal.MaterialProperty.MP_BASE_COLOR
+    src, out = mel.get_material_property_input_node(m, P), mel.get_material_property_input_node_output_name(m, P)
+    v = mel.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -700, -480)
+    v.set_editor_property('parameter_name', 'Tint'); v.set_editor_property('default_value', unreal.LinearColor(1, 1, 1, 1))
+    mu = mel.create_material_expression(m, unreal.MaterialExpressionMultiply, -300, -350)
+    mel.connect_material_expressions(src, out, mu, 'A'); mel.connect_material_expressions(v, '', mu, 'B')
+    mel.connect_material_property(mu, '', P)
+    mel.recompile_material(m); eal.save_loaded_asset(m, False)
+    log('tinte agregado a', m.get_name(), 'entrada', src and src.get_name(), out)
+
+
+def ensure_gloss(m):
+    """Agrega GlossScale (1 = sin cambio) antes de Roughness: 1 - (1 - rugosidad) * GlossScale. Ver gloss_range.py."""
+    if 'GlossScale' in [str(x) for x in mel.get_scalar_parameter_names(m)]:
+        return
+    writable(m.get_path_name().split('.')[0])
+    P = unreal.MaterialProperty.MP_ROUGHNESS
+    src, out = mel.get_material_property_input_node(m, P), mel.get_material_property_input_node_output_name(m, P)
+    a = mel.create_material_expression(m, unreal.MaterialExpressionOneMinus, -250, 300)
+    mu = mel.create_material_expression(m, unreal.MaterialExpressionMultiply, -150, 300)
+    b = mel.create_material_expression(m, unreal.MaterialExpressionOneMinus, -50, 300)
+    mel.connect_material_expressions(src, out, a, ''); mel.connect_material_expressions(a, '', mu, 'A')
+    mel.connect_material_expressions(scalar(m, 'GlossScale', 1.0, -300, 420), '', mu, 'B'); mel.connect_material_expressions(mu, '', b, '')
+    mel.connect_material_property(b, '', P)
+    mel.recompile_material(m); eal.save_loaded_asset(m, False)
+    log('brillo agregado a', m.get_name(), 'entrada', src and src.get_name(), out, 'ok', mel.get_material_property_input_node(m, P) == b)
+
+
+def is_glass(name):
+    """Vidrio de IW: capa de mezcla ('bad'/'bar') con la mascara en blanco. Opaco tapaba el cielo y el sol de ventanales y claraboyas."""
+    r = (mats.get(name) or {}).get('Textures', {}).get('revealMap')
+    return 'glass' in name and 'debris' not in name and mat_mode(name) == 'layer' and (r is None or r['Name'] == '$white')
+
+
+def build_glass():
+    """M_IW_Glass: translucido, mugre de la textura + 'Opacity' de base, con brillo de cielo ('Glow') para que el pano sucio se vea claro."""
+    path = IW + '/M_IW_Glass'
+    if eal.does_asset_exist(path) and not os.environ.get('MAPIMPORT_MASTERS'):
+        return unreal.load_asset(path)
+    if eal.does_asset_exist(path):
+        writable(path); m = unreal.load_asset(path); mel.delete_all_material_expressions(m)
+    else:
+        m = at.create_asset('M_IW_Glass', IW, unreal.Material, unreal.MaterialFactoryNew())
+    P = unreal.MaterialProperty
+    m.set_editor_property('blend_mode', unreal.BlendMode.BLEND_TRANSLUCENT); m.set_editor_property('two_sided', True)
+    m.set_editor_property('used_with_instanced_static_meshes', True)
+    col = tex_param(m, 'Color', 'color', -900, -300)
+    v = mel.create_material_expression(m, unreal.MaterialExpressionVectorParameter, -900, -100)
+    v.set_editor_property('parameter_name', 'Tint'); v.set_editor_property('default_value', unreal.LinearColor(1, 1, 1, 1))
+    mu = mel.create_material_expression(m, unreal.MaterialExpressionMultiply, -500, -250)
+    mel.connect_material_expressions(col, 'RGB', mu, 'A'); mel.connect_material_expressions(v, '', mu, 'B')
+    mel.connect_material_property(mu, '', P.MP_BASE_COLOR)
+    ge = mel.create_material_expression(m, unreal.MaterialExpressionMultiply, -300, 0)
+    mel.connect_material_expressions(mu, '', ge, 'A'); mel.connect_material_expressions(scalar(m, 'Glow', 0.0, -500, 60), '', ge, 'B')
+    mel.connect_material_property(ge, '', P.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(scalar(m, 'Opacity', 0.28, -500, 160), '', P.MP_OPACITY)
+    mel.connect_material_property(scalar(m, 'Roughness', 0.25, -500, 260), '', P.MP_ROUGHNESS)
+    mel.recompile_material(m); eal.save_loaded_asset(m, False)
+    return m
+
+
 def phase_materials():
+    only = [k for k in os.environ.get('MAPIMPORT_ONLY', '').split(',') if k]     # MAPIMPORT_ONLY=glass,plywood: rehace solo esos materiales
+    mg = build_glass()
     mo = build_master('M_IW_Opaque', False)
     mm = build_master('M_IW_Masked', True)
+    for m in (mo, mm):
+        ensure_tint(m); ensure_gloss(m)
     used = set()
     for me in man['meshes']:
         for r in me['mats_raw']:
             used.add(r)
     n = 0
     for name in sorted(used):
-        if name.startswith(SKIP_MATS):
+        if name.startswith(SKIP_MATS) or (only and not any(k in name for k in only)):
             continue
         an = 'MI_' + safe(name)
         path = MATS + '/' + an
@@ -244,6 +361,15 @@ def phase_materials():
             mi = unreal.load_asset(path)
         else:
             mi = at.create_asset(an, MATS, unreal.MaterialInstanceConstant, unreal.MaterialInstanceConstantFactoryNew())
+        if is_glass(name):
+            mel.set_material_instance_parent(mi, mg)
+            cn = (mats[name]['Textures'].get('colorMap') or {}).get('Name')
+            p = TEX + '/' + safe(cn or '')
+            if cn and eal.does_asset_exist(p):
+                mel.set_material_instance_texture_parameter_value(mi, 'Color', unreal.load_asset(p))
+            mel.set_material_instance_scalar_parameter_value(mi, 'Opacity', 0.6 if name.startswith('veh') else 0.28)
+            mel.update_material_instance(mi); eal.save_loaded_asset(mi, False); n += 1; log('vidrio', name)
+            continue
         mel.set_material_instance_parent(mi, mo if mode == 'opaque' else mm)
         tx = (mats.get(name) or {}).get('Textures', {})
 
@@ -256,6 +382,10 @@ def phase_materials():
         c, nm, g, rv = tex('colorMap'), tex('normalMap'), tex('glossMap'), tex('revealMap')
         if c:
             mel.set_material_instance_texture_parameter_value(mi, 'Color', c)
+            ti = tint_of(name, tx['colorMap']['Name'])
+            if ti:
+                mel.set_material_instance_vector_parameter_value(mi, 'Tint', unreal.LinearColor(*ti, 1))
+                log('tinte', name, ['%.2f' % x for x in ti])
         mel.set_material_instance_static_switch_parameter_value(mi, 'HasNormal', nm is not None)
         if nm:
             mel.set_material_instance_texture_parameter_value(mi, 'Normal', nm)
@@ -271,6 +401,24 @@ def phase_materials():
         eal.save_loaded_asset(mi, False)
         n += 1
     log('materiales', n)
+
+
+# ---------------------------------------------------------------- brillo
+def phase_gloss():
+    """GlossScale por material (gloss_range.py): el rango de brillo que Husky no exporta."""
+    f = os.path.join(os.path.dirname(os.path.abspath(__file__)), MAP + '_gloss.json')
+    sc, n = json.load(open(f)), 0
+    for m in ('M_IW_Opaque', 'M_IW_Masked'):
+        ensure_gloss(unreal.load_asset(IW + '/' + m))
+    for name, v in sc.items():
+        path = MATS + '/MI_' + safe(name)
+        if is_glass(name) or not eal.does_asset_exist(path):
+            continue
+        writable(path)
+        mi = unreal.load_asset(path)
+        mel.set_material_instance_scalar_parameter_value(mi, 'GlossScale', v)
+        mel.update_material_instance(mi); eal.save_loaded_asset(mi, False); n += 1
+    log('brillo', n, 'de', len(sc))
 
 
 # ---------------------------------------------------------------- mallas
@@ -405,26 +553,40 @@ def phase_level():
 
     # luz y ambiente (Lumen): sol bajo de invierno, cielo, niebla
     sun = eas.spawn_actor_from_class(unreal.DirectionalLight, unreal.Vector(0, 0, 2000), unreal.Rotator(-0, -35, 135))
-    sun.set_actor_rotation(unreal.Rotator(roll=0, pitch=-32, yaw=135), False)
+    sun.set_actor_rotation(unreal.Rotator(roll=0, pitch=LUZ['sol'][0], yaw=LUZ['sol'][1]), False)
     lc = sun.light_component
     lc.set_mobility(unreal.ComponentMobility.MOVABLE)
-    lc.set_intensity(10.0)
+    lc.set_intensity(LUZ['sol'][2])
+    lc.set_editor_property('light_source_angle', LUZ['sol'][3])
     lc.set_editor_property('atmosphere_sun_light', True)
     lc.set_editor_property('dynamic_shadow_distance_movable_light', 20000.0)
     sun.set_actor_label('Sun'); sun.set_folder_path('Lighting')
     sky = eas.spawn_actor_from_class(unreal.SkyAtmosphere, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
+    if LUZ['bruma'] is not None:
+        sky.get_component_by_class(unreal.SkyAtmosphereComponent).set_editor_property('mie_scattering_scale', LUZ['bruma'])
     sky.set_actor_label('SkyAtmosphere'); sky.set_folder_path('Lighting')
     sl = eas.spawn_actor_from_class(unreal.SkyLight, unreal.Vector(0, 0, 1000), unreal.Rotator(0, 0, 0))
     slc = sl.light_component
     slc.set_mobility(unreal.ComponentMobility.MOVABLE)
     slc.set_editor_property('real_time_capture', True)
+    slc.set_editor_property('intensity', LUZ['cielo'])
+    slc.set_light_color(unreal.LinearColor(*LUZ['cielo_color'], 1))
+    slc.set_editor_property('lower_hemisphere_is_black', True)      # con color propio: el piso
+    slc.set_editor_property('lower_hemisphere_color', unreal.LinearColor(*LUZ['piso'], 1))
     sl.set_actor_label('SkyLight'); sl.set_folder_path('Lighting')
     fog = eas.spawn_actor_from_class(unreal.ExponentialHeightFog, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
     fc = fog.component
-    fc.set_editor_property('fog_density', 0.02)
+    fc.set_editor_property('fog_density', LUZ['niebla'])
+    if LUZ['volumen']:
+        fc.set_volumetric_fog(True)
+        fc.set_volumetric_fog_scattering_distribution(0.55)
+        fc.set_volumetric_fog_extinction_scale(2.0)
+        fc.set_volumetric_fog_distance(9000.0)
     fc.set_editor_property('fog_height_falloff', 0.2)
     fog.set_actor_label('HeightFog'); fog.set_folder_path('Lighting')
     try:
+        if not LUZ['nubes']:
+            raise RuntimeError('apagadas en este mapa')
         cl = eas.spawn_actor_from_class(unreal.VolumetricCloud, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
         cl.set_actor_label('Clouds'); cl.set_folder_path('Lighting')
     except Exception as e:
@@ -432,8 +594,8 @@ def phase_level():
     ppv = eas.spawn_actor_from_class(unreal.PostProcessVolume, unreal.Vector(0, 0, 0), unreal.Rotator(0, 0, 0))
     ppv.set_editor_property('unbound', True)
     s = ppv.settings
-    s.set_editor_property('override_auto_exposure_min_brightness', True); s.set_editor_property('auto_exposure_min_brightness', 0.0)
-    s.set_editor_property('override_auto_exposure_max_brightness', True); s.set_editor_property('auto_exposure_max_brightness', 3.5)
+    s.set_editor_property('override_auto_exposure_min_brightness', True); s.set_editor_property('auto_exposure_min_brightness', LUZ['ev'][0])
+    s.set_editor_property('override_auto_exposure_max_brightness', True); s.set_editor_property('auto_exposure_max_brightness', LUZ['ev'][1])
     s.set_editor_property('override_auto_exposure_method', True); s.set_editor_property('auto_exposure_method', unreal.AutoExposureMethod.AEM_HISTOGRAM)
     ppv.set_editor_property('settings', s)
     ppv.set_actor_label('PostProcess'); ppv.set_folder_path('Lighting')
@@ -450,6 +612,8 @@ def phase_level():
     if gm:
         ws.set_editor_property('default_game_mode', gm)
     ws.set_editor_property('kill_z', -3000.0)
+    if LUZ['instancias']:
+        unreal.SystemLibrary.execute_console_command(world, 'cg_packInstances %d' % LUZ['instancias'])
     unreal.EditorLoadingAndSavingUtils.save_map(world, LEVEL)
     log('nivel guardado', LEVEL)
 
@@ -457,5 +621,5 @@ def phase_level():
 for ph in PHASES:
     ph = ph.strip()
     log('fase', ph)
-    {'textures': phase_textures, 'materials': phase_materials, 'meshes': phase_meshes, 'level': phase_level}[ph]()
+    {'textures': phase_textures, 'materials': phase_materials, 'gloss': phase_gloss, 'meshes': phase_meshes, 'level': phase_level}[ph]()
 log('FIN')

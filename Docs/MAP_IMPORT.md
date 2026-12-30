@@ -3,6 +3,8 @@
 Mapa importado: **Armistice Training Facility (mp_br_tut, MW19)** → `/Game/Maps/mp_br_tut/mp_br_tut`.
 Uso local como campo de pruebas (no se distribuye).
 
+Después se importaron igual **Shipment** (`mp_shipment`), **King** (`mp_m_king`) y **Killhouse** (`mp_killhouse`): ver el final.
+
 ## Qué trae el export
 - `.c2m`: binario con la geometría del mundo (`mapGeometry`, 95 superficies) y los 341 xmodels usados. Formato
   descifrado en `Scripts/map_import/c2m_convert.py` (cabecera del archivo).
@@ -31,3 +33,34 @@ Uso local como campo de pruebas (no se distribuye).
   como simple; pasto, cables, casquillos, capas de mezcla y periferia sin colisión.
 - Luz: sol móvil 10 lux + SkyAtmosphere + SkyLight en tiempo real + niebla + nubes; exposición histograma EV100 0–3.5.
 - GameMode del nivel: `BP_GameMode`. KillZ −3000.
+
+## Shipment, King y Killhouse (2026-12-30)
+Mismos pasos, más dos al final. `MAPIMPORT_MAP` / `MAPIMPORT_SRC` dicen qué mapa; el centro y la zona de juego están en `MW19MatchSetup.cpp` y
+`Config/DefaultGame.ini` (`PlayAreas`).
+
+| Mapa | Actores | Grupos de copias | Capturas de reflexión |
+|---|---|---|---|
+| Shipment | 9656 | 99 | no lleva (al aire libre) |
+| King | 2746 | 90 | 13 |
+| Killhouse | 6890 | 206 | 16 |
+
+- **Copias juntas**: la fase `level` llama a `cg_packInstances`: cada malla repetida pasa a un solo actor con instancias. De los 9535 props de
+  Shipment, 4600 son contenedores del horizonte.
+- **Vidrio**: los materiales de vidrio salían opacos y negros. Ahora van a `M_IW_Glass` (translúcido; opacidad 0,28, vehículos 0,6). En King y
+  Killhouse es lo que deja entrar el sol por las claraboyas.
+- **Tintes**: Husky no exporta el color con que IW tiñe contenedores y maderas. Se estiman por el nombre del material (`TINTES` en
+  `ue_import_map.py`), con los contenedores medidos sobre las capturas de Ghost.
+- **Brillo** (`gloss_range.py` → `<mapa>_gloss.json` → `MAPIMPORT_PHASES=gloss`): en IW el mapa de gloss viene estirado de 0 a 1 y cada material
+  lo achica con una constante que Husky no exporta. Un ladrillo sucio quedaba en 0,87 y paredes, lonas y bolsas de arena parecían mojadas. Se
+  estima un tope por tipo de superficie (`GlossScale` en los maestros); lo que dice `wet`, los vidrios y los vehículos no se tocan. Gloss medio:
+  Killhouse 0,43 → 0,27, Shipment 0,47 → 0,34, King 0,44 → 0,28, Armistice 0,41 → 0,26. **Son topes estimados**, no datos de IW.
+- **Reflejos**: dentro de un galpón todo reflejaba el cielo. `Scripts/map_import/reflections.py` pone una captura de caja y una grilla de
+  esferas y las hornea (`cg_buildReflections` → `<mapa>_BuiltData`). **Hay que correrlo después de cada fase `level`**, que las borra, y necesita
+  el editor con placa de video.
+- `MAPIMPORT_ONLY=glass,…` rehace solo los materiales con ese texto. `MAPIMPORT_MASTERS=1` rehace los maestros, pero el editor se cierra al borrar
+  un grafo ya usado: para agregar un parámetro, hacerlo como `ensure_tint` / `ensure_gloss`.
+- Volver a hornear reflejos encima de un `_BuiltData` cerraba el editor sin guardar (el paquete viene cargado a medias) y el mapa quedaba sin
+  datos. Corregido en `cg_buildReflections`; el registro tiene que decir `16 de 16 capturas con datos … guardado=1`.
+- **Minimapa**: `cg_minimapBake 60 560` en King y Killhouse, `60 1500` en Shipment (ver `Docs/HUD.md`).
+- **Foto aérea y de carga**: ver las cabeceras de `Scripts/match/aerial.py` y `loading_pictures.py`.
+- **Límite conocido**: en King falta la franja roja de las paredes: no viene en el export.

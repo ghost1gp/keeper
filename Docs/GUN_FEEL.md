@@ -882,7 +882,7 @@ ProneKickFactor 0,7; CoreRedirects en DefaultEngine.ini). Multiplican el kick de
   a 60 Hz, sonidos de disparo por capas y foley en los cuadros de los notetracks.
 - Stats del panel: 800 RPM, 513 m/s, cargador 30, daño 30/22/17 (0 / 15,2 / 40,6 m), cabeza 1,6×, torso y cuello 1,13×,
   miembros 1×. ADS 211 ms, sprint-to-fire 110 ms, cambio de arma 433 + 733 ms (los clips drop/raise). Velocidades 5,0 / 5,6 /
-  7,2 / 2,1 / 3,3 m/s, costado 0,88 y atrás 0,76.
+  7,2 / 2,1 / 3,3 m/s, costado 0,88 y atrás 0,76. (Desde el 2026-12-29 el sprint es 6,33 y el táctico 7,55: `Docs/MOVEMENT_SPEEDS.md`.)
 - Recoil: gun kick 48,91 °/s y control 33,70 / 11,89 °/s; patrón `Curve_MP5_RecoilVertical/Horizontal` (30 claves): sube en
   diagonal a la derecha ~16 tiros y después vira hacia arriba a la izquierda. Las curvas se importan como CSV **sin cabecera**
   (con cabecera el importador la toma como una clave en t = 0 y valor 0).
@@ -1106,3 +1106,25 @@ Aro de la MP5 contra MW19 (`2026-12-26 21-04-33.mp4`, 44,8-46,7 s, cg_fov 90; px
 - Los pasos se detectan en trote y sprint con las cinco armas (período 0,29-0,38 s).
 - Comprobación final: con `cg_vmBobSync 0` y `cg_headBobScale 0`, el orden viejo y el nuevo dan los mismos números en `hands` y `hands_m4`, y
   a 0,1 px en la repetición `rec_sesion_20261129_055835`. Línea base actualizada el 2026-12-29.
+
+## Correcciones después de jugar el .exe (2026-12-29)
+
+**Retroceso ("armas ultra láser")**. AR15 y Kastov se volvieron a medir tiro por tiro en video (`Scripts/recoil/recoil_videos_1229.py`).
+Curvas nuevas `Curve_{AR15,Kastov762}_Recoil{Vertical,Horizontal}`. **Cadera**: el patrón medido afloja al final, así que se subió un 25-27 %: cargador entero
+Kastov 30,5° (antes 29,9), AR15 17,4° (antes 21,4); ráfaga corta Kastov 11,7° (9,3), AR15 11,8° (9,2).
+
+| ADS, cargador entero | Antes (arriba / costado) | Ahora | Referencia |
+|---|---|---|---|
+| AR15 | 3,7° / 0,5° | **9,4° / 5,7°** | MW19 9,4° / 5,7° |
+| Kastov | 9,0° / 2,9° | **15,7° / 6,3°** | videos 12,6-15,3° / 3,5-6,5° |
+| MP5 | 11° / 1,5° | 12,3° / 2,2° (sin tocar) | MW19 ~6° / 2,2° |
+
+**La bala va al poste delantero.** El fuego en ADS salía por el eje del arma y el poste visible quedaba hasta ~25 px abajo (AR15).
+Ahora la dirección sigue al poste que se ve en pantalla: error máximo 0,06 px en ráfagas de 30 con las tres armas.
+
+**Apuntar tumbado.** Las capas de postura movían el arma respecto del ojo. `cg_stanceAnimADS` y `cg_stanceCamADS` dicen cuánto de esas capas
+queda apuntando. Reptando, girando, mirando arriba y abajo y tirando, la mira queda firme.
+
+**Reaparecer bugeado.** Los límites de cabeceo de tumbado quedaban puestos al morir. Ahora salen siempre del valor de la clase y se reponen al
+reaparecer: -81° / +81° después de morir tumbado o deslizándose. **Vacío**: `cg_voidFallSec` (4 s cayendo sin piso) o salir del mundo mata y
+reaparece en un punto normal.

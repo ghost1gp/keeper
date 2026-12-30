@@ -64,9 +64,9 @@ def build():
             SHOTS.append((w + '_' + side, [a], V(m.x, m.y + sg * 100, m.z + 6), V(m.x, m.y, m.z + 6), 28.0))
         SHOTS.append((w + '_mag', [a], V(m.x, m.y - 45, m.z + 2), V(m.x, m.y, m.z - 6), 28.0))
         SHOTS.append((w + '_tras', [a], V(m.x - 62, m.y - 38, m.z + 38), V(m.x + 2, m.y, m.z + 6), 32.0))
-    for n, fo in (('white', 'white_dummy'), ('red', 'red_dummy'), ('ghost', 'ghost')):
+    for n, fo in (('white', 'white_dummy'), ('red', 'red_dummy'), ('ghost', 'ghost'), ('milsim', 'specgru'), ('barrage', 'barrage'), ('thirst', 'thirst'), ('ghostc', 'ghostc'), ('bale', 'bale')):
         if ONLY and n not in ONLY: continue
-        ms = [x for x in meshes(A + fo) if '/vm_' not in x]; ag = agent(n, ms)
+        ms = [x for x in meshes(A + fo) if '/vm_' not in x and '_vm_' not in x]; ag = agent(n, ms)
         SHOTS.append((n + '_busto', ag, V(0, 0, 0), V(0, 0, 138), 30.0)); SHOTS.append((n + '_cabeza', ag, V(0, 0, 0), V(0, 0, 162), 14.0))
 build()
 ALL = {id(x): x for s in SHOTS for x in s[1]}

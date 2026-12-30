@@ -32,10 +32,20 @@ En red: `?listen` en el que hace de anfitrión; el otro entra con la IP. El nomb
 
 **Fases:** `Loading` (navegación y apariciones) → `Prematch` (todos quietos) → `Playing` → `Ended` 4,5 s → `Results` 12 s → otra vez `Prematch`.
 
+## Mapas
+| Mapa | Jugadores | Bajas en 80 s con bots regulares | Puntería de los bots |
+|---|---|---|---|
+| Shipment (el que sale primero) | 12 | 71 | 13-28 % |
+| Killhouse | 12 | 48 | 7-23 % |
+| King | 6 | 8 en 35 s | 9-19 % |
+| Armistice, Prototipo | 12 | | |
+
+La puntería sube en mapas chicos porque se pelea a pocos metros (Armistice daba 8,7 %). Armistice queda en la lista, reservado para el tutorial.
+
 ## Agregar un mapa
 1. Una línea en `FMW19MatchSetup::Maps()` (`MW19MatchSetup.cpp`).
 2. Su zona en `Config/DefaultGame.ini`, `[/Script/keeper.MW19GameMode] +PlayAreas`: centro y medio tamaño en cm. Sin eso se usa un cuadrado de 80 m alrededor del PlayerStart.
-3. Su foto: `Scripts/match/loading_pictures.py` → `/Game/_main/ui/match/load_<mapa>`.
+3. Su foto de carga (`Scripts/match/loading_pictures.py`), su foto aérea para la pausa (`aerial.py`) y su minimapa (`cg_minimapBake`).
 4. Si trae mallas chicas muy densas: `Scripts/map_import/collision_density.py` (ver Rendimiento).
 
 La navegación se arma sola al empezar (1,5 s en Armistice). `cg_spawnDebug [segundos]` dibuja la zona, lo caminable y las apariciones.

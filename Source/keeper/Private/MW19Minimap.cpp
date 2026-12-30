@@ -139,9 +139,11 @@ bool FMW19Minimap::TraceChunk(const UWorld& W, FPending& P, const APawn* Viewer,
 {
 	const double End = FPlatformTime::Seconds() + BudgetMs * 0.001;
 	if (P.Row == 0) { P.Cells.Reset(); P.Cells.SetNum(Side * Side); }
-	const float From = RefZ + 6000.f, To = RefZ - 2500.f;
+	const float From = RefZ + CeilingCm, To = RefZ - 2500.f;
 	// Hasta cinco superficies por columna: si entre dos hay más de 1,8 m de aire, ahí abajo se puede estar (techo).
 	constexpr int32 Step = 6;
+	// Con techo (horneado) van cuatro trazas por celda y queda la más alta: las paredes de madera de un galpón miden 10-15 cm y con una sola se perdían.
+	const int32 Sub = CeilingCm < 6000.f ? 4 : 1;
 	do
 	{
 		const int32 Rows = FMath::Min(Step, Side - P.Row);
@@ -152,18 +154,26 @@ bool FMW19Minimap::TraceChunk(const UWorld& W, FPending& P, const APawn* Viewer,
 			Q.bReturnFaceIndex = true;
 			for (int32 x = 0; x < Side; ++x)
 			{
-				FCell& C = P.Cells[y * Side + x];
-				const FVector2D XY = Origin + FVector2D((P.CX * Chunk + x - Pad + 0.5) * CellCm, (P.CY * Chunk + y - Pad + 0.5) * CellCm);
-				float Z = From;
-				for (int32 k = 0; k < 5; ++k)
+				FCell& Out = P.Cells[y * Side + x];
+				for (int32 s = 0; s < Sub; ++s)
 				{
-					FHitResult H;
-					if (!W.LineTraceSingleByChannel(H, FVector(XY, Z), FVector(XY, To), ECC_Visibility, Q)) break;
-					const float HZ = H.ImpactPoint.Z;
-					if (!C.bHit) { C.bHit = true; C.Top = HZ; C.Comp = H.Component; C.Face = H.FaceIndex; }
-					else if (C.Low - HZ >= 180.f) C.bCover = true;
-					C.Low = HZ;
-					Z = HZ - 4.f;
+					FCell C;
+					FVector2D XY = Origin + FVector2D((P.CX * Chunk + x - Pad + 0.5) * CellCm, (P.CY * Chunk + y - Pad + 0.5) * CellCm);
+					if (Sub > 1) XY += FVector2D(s & 1 ? 0.25 : -0.25, s & 2 ? 0.25 : -0.25) * CellCm;
+					float Z = From;
+					for (int32 k = 0; k < 5; ++k)
+					{
+						FHitResult H;
+						if (!W.LineTraceSingleByChannel(H, FVector(XY, Z), FVector(XY, To), ECC_Visibility, Q)) break;
+						const float HZ = H.ImpactPoint.Z;
+						if (!C.bHit) { C.bHit = true; C.Top = HZ; C.Comp = H.Component; C.Face = H.FaceIndex; }
+						else if (C.Low - HZ >= 180.f) C.bCover = true;
+						C.Low = HZ;
+						Z = HZ - 4.f;
+					}
+					// Pared hueca (dos tablas con aire en el medio): parece techada, pero a la altura del pecho hay pared. El dintel de una puerta no.
+					if (Sub > 1 && C.bCover && W.OverlapAnyTestByChannel(FVector(XY, C.Low + 110.f), FQuat::Identity, ECC_Visibility, FCollisionShape::MakeSphere(12.f), Q)) C.bCover = false;
+					if (C.bHit && (!Out.bHit || C.Top > Out.Top)) Out = C;
 				}
 			}
 		});
@@ -185,6 +195,8 @@ void FMW19Minimap::PaintChunk(FPending& P)
 	for (int32 y = FMath::Max(0, CY - 1); y <= FMath::Min(Chunks - 1, CY + 1); ++y)
 		for (int32 x = FMath::Max(0, CX - 1); x <= FMath::Min(Chunks - 1, CX + 1); ++x)
 			if (Done[y * Chunks + x] && Ground > Grounds[y * Chunks + x] + 220.f) Ground = Grounds[y * Chunks + x];
+	// Mapa plano (se horneó con techo): el agua o un foso de al lado no bajan el piso, que en Shipment dejaba todo el patio como macizo.
+	if (CeilingCm < 6000.f) Ground = FMath::Max(Ground, RefZ - 110.f);
 	Grounds[CY * Chunks + CX] = Ground;
 	// Terreno, plantas y alambre no son construcciones: se reconocen por el nombre del material.
 	TMap<TPair<const UPrimitiveComponent*, int32>, bool> Natural;
@@ -196,7 +208,9 @@ void FMW19Minimap::PaintChunk(FPending& P)
 		const UMaterialInterface* M = C.Face >= 0 ? Comp->GetMaterialFromCollisionFaceIndex(C.Face, Section) : Comp->GetMaterial(0);
 		const TPair<const UPrimitiveComponent*, int32> K(Comp, Section);
 		if (const bool* B = Natural.Find(K)) return *B;
-		const FString N = GetNameSafe(M).ToLower() + TEXT("|") + (Comp->GetOwner() ? Comp->GetOwner()->GetName().ToLower() : FString());
+		FString N = GetNameSafe(M).ToLower() + TEXT("|") + (Comp->GetOwner() ? Comp->GetOwner()->GetName().ToLower() : FString());
+		N.ReplaceInline(TEXT("dirty"), TEXT("sucio"));		// madera sucia no es tierra
+		N.ReplaceInline(TEXT("street"), TEXT("calle"));		// ni una barrera de calle, un árbol
 		static const TCHAR* Words[] = { TEXT("terrain"), TEXT("dirt"), TEXT("grass"), TEXT("mud"), TEXT("ground"), TEXT("gravel"), TEXT("soil"), TEXT("sand_"), TEXT("rock"), TEXT("cliff"), TEXT("asphalt"), TEXT("snow"),
 			TEXT("foliage"), TEXT("tree"), TEXT("bush"), TEXT("shrub"), TEXT("leaves"), TEXT("leaf"), TEXT("branch"), TEXT("plant"), TEXT("ivy"), TEXT("weed"), TEXT("twig"), TEXT("bark"), TEXT("barb"), TEXT("razor"), TEXT("wire"), TEXT("cable"), TEXT("decal") };
 		bool bIs = false;
@@ -207,7 +221,7 @@ void FMW19Minimap::PaintChunk(FPending& P)
 	for (FCell& C : Cells)
 	{
 		const float H = C.Top - Ground;
-		C.Class = !C.bHit ? 0 : C.bCover ? 3 : H >= 170.f ? 2 : H >= 45.f ? 1 : 0;
+		C.Class = !C.bHit ? 0 : C.bCover && (CeilingCm >= 6000.f || H >= 170.f) ? 3 : H >= 170.f ? 2 : H >= 45.f ? 1 : 0;
 		if (C.Class && IsNatural(C)) C.Class = 0;
 	}
 	// Lo techado de menos de 60 cm (vigas, el dintel de una puerta) no cuenta: así las puertas cortan la línea de la pared.
@@ -274,8 +288,9 @@ void FMW19Minimap::PaintChunk(FPending& P)
 	P = FPending();
 }
 
-bool FMW19Minimap::Bake(const APawn* Viewer, float RadiusM)
+bool FMW19Minimap::Bake(const APawn* Viewer, float RadiusM, float Ceiling)
 {
+	CeilingCm = Ceiling;
 	const UWorld* W = Viewer ? Viewer->GetWorld() : nullptr;
 	if (!W) return false;
 	World = W;		// que Reset no vuelva a cargar el archivo viejo
@@ -310,11 +325,11 @@ bool FMW19Minimap::Bake(const APawn* Viewer, float RadiusM)
 	return bOk;
 }
 
-static FAutoConsoleCommandWithWorldAndArgs CmdMinimapBake(TEXT("cg_minimapBake"), TEXT("Hornea el minimapa del nivel alrededor del jugador: cg_minimapBake [radio en metros=100]. Queda en Content/_main/ui/minimap."),
+static FAutoConsoleCommandWithWorldAndArgs CmdMinimapBake(TEXT("cg_minimapBake"), TEXT("Hornea el minimapa del nivel alrededor del jugador: cg_minimapBake [radio en metros=100] [techo en cm sobre el jugador=6000: en un galpón, por debajo de las vigas]. Queda en Content/_main/ui/minimap."),
 	FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W)
 	{
 		const APlayerController* PC = W ? W->GetFirstPlayerController() : nullptr;
-		if (PC) FMW19Minimap().Bake(PC->GetPawn(), A.Num() ? FCString::Atof(*A[0]) : 100.f);
+		if (PC) FMW19Minimap().Bake(PC->GetPawn(), A.Num() ? FCString::Atof(*A[0]) : 100.f, A.Num() > 1 ? FCString::Atof(*A[1]) : 6000.f);
 	}));
 
 // Lo que queda fuera de la zona de juego: raya roja en el límite y una trama roja que se apaga al alejarse (video 2026-12-26 21-04-33, 145 s: raya de

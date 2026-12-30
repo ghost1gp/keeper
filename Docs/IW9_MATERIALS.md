@@ -55,3 +55,15 @@ Script: `Scripts/materials/iw9_polish.py` (commandlet). Respaldo previo: `Saved/
 
 El hueco entre balas sigue más oscuro que en MW: en su captura hay una mesa clara que rebota luz y en el estudio el fondo es negro.
 El velo del vidrio se ajusta con el sol del juego, no en el estudio: las luces de área no iluminan lo traslúcido.
+
+## Ronda 3: operadores "bajo la lluvia" (2026-12-30)
+Rangers I (MilSim), Rasp (Thirst) y Barrage parecían mojados. Script: `Scripts/materials/oper_wet_fix.py` (commandlet, 58 instancias).
+
+1. **El alpha no era metal.** `IW9_Base` usa el alpha del color como metal cuando `Default Spec` = 0. En estos tres el alpha trae otra cosa:
+   la cara de Rangers I quedaba 39 % metálica, las manos 48-58 % y el pasamontañas de Barrage 64 %. Con `Default Spec` = 1 se apaga.
+2. **Tela**: le faltaba la rugosidad que sí tiene la de Ghost → `Roughness Scale` 1,8. Piel → 1,4.
+3. **Lentes naranjas de Rangers I**: material `3ac1bed2` con padre `IW9_Glass`, tinte (0,42 0,13 0,015), opacidad 0,45.
+4. **Retratos**: rehechos. `cg_portrait tomar` se usa desde `cg_menu 1` y con `-NoTextureStreaming` (sin eso salen borrosos); el filo rojo de
+   la página de facciones se apaga solo mientras saca la foto. `portraits.py` reimporta los nueve: si solo cambiaron tres, descartar el resto.
+
+Antes de dar por bueno un operador importado: mirar el alpha del color. Si en la piel o la tela no es casi negro, no es metal.

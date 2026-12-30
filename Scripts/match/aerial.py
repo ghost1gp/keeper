@@ -3,7 +3,10 @@ sin color, como el plano de la pausa de MW19 (medido: luminancia p5 44, p50 56, 
     python Scripts/match/aerial.py <captura.png> <mapa>
 La captura (1080 x 1080, norte arriba), con el centro y el lado de FMW19MapInfo::ViewCenter/ViewSize (MW19MatchSetup.cpp):
     showhud; showflag.fog 0; showflag.volumetricfog 0; cg_look 0; cg_photoCam <x> <y> <z> -90 -90 17.68       con z = lado * 5,715
-    Armistice  500 250 107700     proto  -2329 376 59540
+    Armistice  500 250 107700     proto  -2329 376 59540     Shipment  -855 -5000 32004
+    King  0 0 51435     Killhouse  -70 -100 53721
+En un galpón el techo se corta con el plano cercano de la cámara, sin sombras y con menos exposición:
+    r.SetNearClipPlane <z - 580>; showflag.DynamicShadows 0; r.ExposureOffset -2.6 (King) o -0.8 (Killhouse)
 """
 import os, sys
 import numpy as np

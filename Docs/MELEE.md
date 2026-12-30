@@ -37,7 +37,7 @@ sin pared. Los demás lo ven por `TPAnimState.ActionVariant` (variante en los 4 
 - Clips de puños: en primera persona los impares son la mano izquierda; en tercera, los pares. La variante (desde 0) coincide en los dos.
 
 ## Pruebas
-- `cg_melee [alt]`, `cg_meleeDebug 1` (línea del golpe y `[MELEE]` en el log), `cg_meleeCam` (multiplica a `cg_clipCam`, 0,62: cuánto del giro de `tag_camera` se ve, como en MW19), `cg_meleeTurn`, `snd_meleeVolume`.
+- La AR15 esprintaba a 6,92 m/s, muy por encima de Kastov (6,1) y MP5 (5,6). Corregido el 2026-12-29: ver `Docs/MOVEMENT_SPEEDS.md`.
 - `cg_autoTest`: `melee`, `melee_alt`, `slot3`, `slot4`, `melee@0.3`. En red: `signal=<nombre>` y `waitsignal=<nombre>` sincronizan las dos instancias.
 
 FOV de cadera de cuchillo y puños: `HipViewmodelFOV` 85 (antes 70), así entran las dos manos. Esprintando asoman de a una y un instante por

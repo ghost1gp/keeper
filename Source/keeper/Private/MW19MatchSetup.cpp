@@ -10,6 +10,9 @@
 TConstArrayView<FMW19MapInfo> FMW19MatchSetup::Maps()
 {
 	static const FMW19MapInfo All[] = {
+		{ TEXT("mp_shipment"), TEXT("/Game/Maps/mp_shipment/mp_shipment"), TEXT("Shipment"), TEXT("Cuatro pilas de contenedores en un puerto y nada más. El mapa más chico y más caótico: se aparece a metros del enemigo."), 12, FVector2D(-855.0, -5000.0), 5600.f },
+		{ TEXT("mp_m_king"), TEXT("/Game/Maps/mp_m_king/mp_m_king"), TEXT("King"), TEXT("Un galpón de entrenamiento simétrico: la torre de madera del medio, dos hileras de contenedores a los costados y escaleras en las puntas."), 6, FVector2D(0.0, 0.0), 9000.f },
+		{ TEXT("mp_killhouse"), TEXT("/Game/Maps/mp_killhouse/mp_killhouse"), TEXT("Killhouse"), TEXT("Campo de tiro bajo techo: habitaciones de madera y ladrillo en las puntas, vehículos en el centro y líneas largas por los pasillos."), 12, FVector2D(-70.0, -100.0), 9400.f },
 		{ TEXT("mp_br_tut"), TEXT("/Game/Maps/mp_br_tut/mp_br_tut"), TEXT("Armistice"), TEXT("Puesto militar abandonado en las montañas: patio de carga, contenedores y edificios de dos plantas. Pasillos cortos y un par de líneas largas."), 12, FVector2D(500.0, 250.0), 18850.f },
 		{ TEXT("proto"), TEXT("/Game/proto"), TEXT("Prototipo"), TEXT("El mapa de pruebas: torre, cajas y muros a distintas alturas en un terreno abierto."), 12, FVector2D(-2329.0, 376.0), 10400.f },
 	};

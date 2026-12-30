@@ -201,6 +201,31 @@ void AMW19Character::ApplyFallDamage(float FallSpeed)
 	TakeDamage(Damage, FDamageEvent(UMW19DamageFall::StaticClass()), nullptr, this);
 }
 
+static TAutoConsoleVariable<float> CVarVoidFall(TEXT("cg_voidFallSec"), 4.f,
+	TEXT("Segundos seguidos en el aire después de los que se da por caído al vacío (4 s son unos 130 m). 0 = nunca."), ECVF_Default);
+
+// Se cayó del mapa: muere y reaparece como siempre. Sin esto seguía cayendo hasta el límite del motor, que borra al personaje sin
+// pasar por la muerte y con él se iba el aviso de reaparición.
+bool AMW19Character::TickVoidFall(float DeltaTime)
+{
+	const UCharacterMovementComponent* M = GetCharacterMovement();
+	const float Max = CVarVoidFall.GetValueOnGameThread();
+	VoidFallTime = M && M->IsFalling() && GetVelocity().Z < -100.f ? VoidFallTime + DeltaTime : 0.f;
+	if (bDead || Max <= 0.f || VoidFallTime < Max) return false;
+	UE_LOG(LogKeeper, Display, TEXT("[LIFE] %s se cayó del mapa en %s"), *GetName(), *GetActorLocation().ToCompactString());
+	VoidFallTime = 0.f;
+	TakeDamage(MaxHealth * 10.f, FDamageEvent(UMW19DamageFall::StaticClass()), nullptr, this);
+	return bDead;
+}
+
+void AMW19Character::FellOutOfWorld(const UDamageType& DmgType)
+{
+	// El motor lo destruiría en el acto. Vivo, muere bien; muerto, el cuerpo se esconde y espera a que le toque reaparecer.
+	if (!HasAuthority()) return;
+	if (!bDead) TakeDamage(MaxHealth * 10.f, FDamageEvent(UMW19DamageFall::StaticClass()), nullptr, this);
+	if (bDead) GetMesh()->SetVisibility(false, true);
+}
+
 void AMW19Character::TickHealth(float DeltaTime)
 {
 	const float Now = GetWorld()->GetTimeSeconds(), Delay = CVarRegenDelay.GetValueOnGameThread();

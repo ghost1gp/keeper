@@ -3,6 +3,7 @@
     python Scripts/match/loading_pictures.py <captura.png> <mapa>
 Como se sacaron las que estan:
     Armistice  showhud; cg_goTo 350 -500 150 -70 0; cg_photoCam yo 200 202 118 132 50 -52; apuntar y disparar
+    Shipment   igual, desde cg_goTo 250 -3900 60 50 0     King  2300 -300 60 0 0     Killhouse  300 2600 60 80 0
     proto      showhud; cg_goTo -2900 -300 173 230 0; cg_photoCam yo 200 202 105 145 50 -52; apuntar y disparar
 """
 import os, sys

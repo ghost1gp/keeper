@@ -80,6 +80,7 @@ void AMW19WeaponActor::InitializeWeapon(UWeaponReceiverDataAsset* InReceiverData
 	}
 	PartMeshComponents.Empty();
 	CurrentParts.Empty();
+	RecalculateStats();	// sin piezas (cuchillo, puños) nadie más las calcula: corrían a la velocidad por defecto del personaje
 
 	// Importante: equipamos primero las piezas que attachean directo al Receiver, y recién
 	// después las que dependen de otra pieza (ej: Muzzle depende de Barrel). Dos pasadas simples

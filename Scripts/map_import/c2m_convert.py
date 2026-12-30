@@ -177,6 +177,7 @@ def main():
     meshes = [read_mesh(r) for _ in range(n)]
     man = {'map': mapname, 'meshes': [], 'instances': []}
     for m in meshes:
+        m['surfs'] = [x for x in m['surfs'] if x['mat'] != 'nodraw'] or m['surfs']     # caras que el juego no dibuja
         if m['name'] == 'mapGeometry':
             for i, s in enumerate(m['surfs']):
                 nm = 'geo_%02d_%s' % (i, safe(s['mat']))

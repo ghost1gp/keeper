@@ -16,7 +16,7 @@ class FMW19Minimap
 public:
 	void Draw(UCanvas& C, const APawn* Viewer, float Yaw, float UIScale);
 	/** Hace todos los bloques en RadiusM metros alrededor del jugador y los guarda. */
-	bool Bake(const APawn* Viewer, float RadiusM);
+	bool Bake(const APawn* Viewer, float RadiusM, float Ceiling = 6000.f);
 	/** El plano entero del nivel (norte de la textura = -Y), si está horneado; nulo si se arma al vuelo. */
 	UTexture2D* GetBaked(const UWorld& W);
 	/** Esquina del plano en el mundo; mide SizeCm de lado. */
@@ -50,6 +50,8 @@ private:
 	TMap<FName, int32> Names;	// materiales vistos en lo que se dibuja (diagnóstico del horneado)
 	FVector2D Origin = FVector2D::ZeroVector;		// esquina de la textura en el mundo
 	float RefZ = 0.f;
+	/** Desde qué altura (sobre RefZ) se mira hacia abajo: en un galpón, por debajo del techo. */
+	float CeilingCm = 6000.f;
 	int32 Built = 0;
 	bool bBaked = false;
 

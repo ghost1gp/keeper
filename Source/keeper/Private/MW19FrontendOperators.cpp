@@ -2,6 +2,8 @@
 // Los operadores del menú: el actor de exhibición y las dos páginas donde se eligen (las facciones, como en MWIII, y los aspectos de uno, como
 // en MW19). Medidas en px a 1080p sacadas de las capturas; ver Docs/FRONTEND.md.
 #include "MW19Frontend.h"
+#include "Components/LightComponent.h"
+#include "UObject/UObjectIterator.h"
 #include "keeper.h"
 #include "MW19Character.h"
 #include "MW19FaceMeshComponent.h"
@@ -200,6 +202,10 @@ static FAutoConsoleCommandWithWorldAndArgs GPortraitCommand(TEXT("cg_portrait"),
 		if (A[0] != TEXT("tomar")) { Op->Wear(UMW19OperatorDataAsset::Find(A[0])); return; }
 		if (A.Num() < 2) return;
 		constexpr int32 Px = 1280;
+		// El filo rojo de la página de facciones no va en los retratos (los demás no lo tienen).
+		TArray<ULightComponent*> Red;
+		for (TObjectIterator<ULightComponent> It; It; ++It)
+			if (It->GetWorld() == W && It->IsVisible() && It->GetLightColor().R > 4.f * FMath::Max(It->GetLightColor().G, It->GetLightColor().B)) { It->SetVisibility(false); Red.Add(*It); }
 		const FVector Eye = Op->Body->GetSocketLocation(TEXT("j_head")) + FVector(0.f, 0.f, 3.f), Dir = Op->GetActorForwardVector();
 		auto Shoot = [&](ETextureRenderTargetFormat Format, ESceneCaptureSource Source, int32 Times)
 		{
@@ -227,6 +233,7 @@ static FAutoConsoleCommandWithWorldAndArgs GPortraitCommand(TEXT("cg_portrait"),
 		TArray<FLinearColor> Raw;
 		Shoot(RTF_RGBA8_SRGB, SCS_FinalColorLDR, 3)->GameThread_GetRenderTargetResource()->ReadPixels(Colour);
 		Shoot(RTF_RGBA16f, SCS_SceneColorHDR, 1)->GameThread_GetRenderTargetResource()->ReadLinearColorPixels(Raw);
+		for (ULightComponent* L : Red) L->SetVisibility(true);
 		for (int32 i = 0; i < Colour.Num() && i < Raw.Num(); ++i) Colour[i].A = static_cast<uint8>(FMath::RoundToInt(255.f * FMath::Clamp(1.f - Raw[i].A, 0.f, 1.f)));
 		TArray64<uint8> Png;
 		FImageUtils::PNGCompressImageArray(Px, Px, TArrayView64<const FColor>(Colour.GetData(), Colour.Num()), Png);

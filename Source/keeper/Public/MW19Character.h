@@ -894,7 +894,7 @@ private:
 	void ShotMotionFire();
 	void ApplyShotMotion(FTransform& InOutArmsRel, float DeltaTime);
 	EMW19ShotMotionSet ShotMotionSet = EMW19ShotMotionSet::None;
-	FTransform ShotMotionCam = FTransform::Identity; // lo aplicado este cuadro (espacio de camara): la bala no lo sigue
+	FTransform ShotMotionCam = FTransform::Identity; // lo aplicado este cuadro (espacio de camara)
 	FTransform ShotCarry = FTransform::Identity;
 	float ShotTime = 100.f, ShotBurstTime = 0.f, ShotClipW = 0.f, ShotSustainW = 0.f, ShotBurstHeat = 0.f;
 	float ShotPunch = 0.f, ShotPunchVel = 0.f, ShotPunchPending = 0.f, ShotRoll = 0.f, ShotRollVel = 0.f;
@@ -1417,6 +1417,9 @@ public:
 	void Server_RequestRespawn();
 	/** Daño por caída según la velocidad con que toca el piso (servidor). */
 	void ApplyFallDamage(float FallSpeed);
+	bool TickVoidFall(float DeltaTime);
+	virtual void FellOutOfWorld(const class UDamageType& DmgType) override;
+	float VoidFallTime = 0.f;
 	UFUNCTION(Client, Reliable)
 	void Client_DamageFeedback(float Damage, FVector_NetQuantize From, EMW19DamageKind Kind, bool bHead);
 	void OnLocalDamage(float Damage, const FVector& From, EMW19DamageKind Kind, bool bHead);

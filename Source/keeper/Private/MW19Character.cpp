@@ -723,6 +723,9 @@ void AMW19Character::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	CarryAutoTest();		// cambio de mapa o de equipo: lo que falta de la prueba sigue en el cuerpo que venga
 	PostArmsAnimTick.UnRegisterTickFunction();
 	PostArmsAnimTick.Target = nullptr;
+	// Guarda con referencia fuerte materiales que cuelgan de este personaje: sin soltarla, el mundo no se podía liberar al
+	// cambiar de mapa y el juego se cerraba ("Fatal world leaks").
+	OwnShadow.Reset();
 	FMW19Characters::All.RemoveAll([this](const TWeakObjectPtr<AMW19Character>& C) { return !C.IsValid() || C.Get() == this; });
 	Super::EndPlay(EndPlayReason);
 }
@@ -896,6 +899,7 @@ void AMW19Character::Tick(float DeltaTime)
 		if (IsLocalHuman()) TickAutoTest(DeltaTime);
 		return;
 	}
+	if (HasAuthority() && TickVoidFall(DeltaTime)) return;
 	UpdateFirstPersonLive();
 	if (IsLocalHuman()) TickPresentation();
 	TickHealth(DeltaTime);
@@ -3762,8 +3766,9 @@ void AMW19Character::GetFireOriginAndDirection(FVector& OutOrigin, FVector& OutD
 	// quedaba 0,17° arriba del centro con el arma quieta: la mira trasera real no coincide con tag_align_gun.)
 	const FTransform Sight = CurrentWeapon->GetAimFocusTransform();
 	const FTransform Cam = FirstPersonCamera->GetComponentTransform();
-	// Sin el movimiento por tiro (solo visual): en rafaga la mira baja ~1 grado y en MW19 la bala sigue yendo al centro.
-	const FVector AxisCam = ShotMotionCam.InverseTransformPosition(Cam.InverseTransformPositionNoScale(Sight.GetLocation()));
+	// Tal como se ve, con el movimiento por tiro incluido: descontarlo mandaba la bala hasta 25 px arriba del guion en ráfaga
+	// (el tope del poste ya lo deja cerca del centro) y había que bajar la mira para pegar.
+	const FVector AxisCam = Cam.InverseTransformPositionNoScale(Sight.GetLocation());
 	if (AxisCam.X <= 1.f)
 	{
 		return;
@@ -5270,6 +5275,11 @@ void AMW19Character::AddViewmodelImpulse(const FVector& PosVelCm, const FVector&
 }
 
 
+static TAutoConsoleVariable<float> CVarStanceAnimADS(TEXT("cg_stanceAnimADS"), 0.04f,
+	TEXT("Cuánto de las animaciones de tirarse y arrastrarse mueve el arma mientras se apunta (0 = nada, 1 = entero)."), ECVF_Default);
+static TAutoConsoleVariable<float> CVarStanceCamADS(TEXT("cg_stanceCamADS"), 0.35f,
+	TEXT("Lo mismo para la cámara."), ECVF_Default);
+
 // Animaciones de postura de IW: tirarse (prone_drop) y arrastrarse (crawl_in + loop f/l/r). Solo mueven el viewmodel
 // entero (tag_ads -> VmStanceOffset, aplicado en ApplyGunKick) y la cámara (tag_camera -> StanceCamOffset).
 void AMW19Character::UpdateStanceAnims(float DeltaTime)
@@ -5343,8 +5353,11 @@ void AMW19Character::UpdateStanceAnims(float DeltaTime)
 		Ads = Compose(Ads, Crawl);
 		Cam = Compose(Cam, CrawlCam);
 	}
-	Ads = MW19Stance::Scale(Ads, FMath::Max(AnimScale, 0.f));
-	Cam = MW19Stance::Scale(Cam, FMath::Max(AnimScale, 0.f));
+	// Apuntando, el arma no sigue al brazo que se arrastra: con el guion clavado en el centro, el clip hacía girar todo lo demás
+	// alrededor (el alza se iba 30° al costado). Queda un resto en el arma y algo más en la cámara.
+	const float StanceADS = FirstPersonCamera ? FirstPersonCamera->GetADSAlpha() : 0.f;
+	Ads = MW19Stance::Scale(Ads, FMath::Max(AnimScale, 0.f) * FMath::Lerp(1.f, FMath::Clamp(CVarStanceAnimADS.GetValueOnGameThread(), 0.f, 1.f), StanceADS));
+	Cam = MW19Stance::Scale(Cam, FMath::Max(AnimScale, 0.f) * FMath::Lerp(1.f, FMath::Clamp(CVarStanceCamADS.GetValueOnGameThread(), 0.f, 1.f), StanceADS));
 
 	// Salto y aterrizaje: animaciones genéricas de MW19 (iw8_vm_default_jump / _land; solo mueven tag_ads).
 	{
@@ -6671,8 +6684,11 @@ void AMW19Character::UpdateProneViewPitch(float DeltaTime)
 	if (!PCM) return;
 	if (!bViewPitchDefaultsSaved)
 	{
-		DefaultViewPitchMin = PCM->ViewPitchMin;
-		DefaultViewPitchMax = PCM->ViewPitchMax;
+		// De la clase, no del que está en uso: si el cuerpo anterior murió tumbado o deslizándose, dejó puestos sus topes y el
+		// nuevo los tomaba como los normales (la cámara no bajaba de -20° en toda la vida).
+		const APlayerCameraManager* Def = PCM->GetClass()->GetDefaultObject<APlayerCameraManager>();
+		DefaultViewPitchMin = Def->ViewPitchMin;
+		DefaultViewPitchMax = Def->ViewPitchMax;
 		bViewPitchDefaultsSaved = true;
 	}
 	const UMW19MovementComponent* Move = GetMW19Movement();
