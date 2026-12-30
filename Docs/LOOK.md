@@ -16,7 +16,8 @@ No modifica los mapas: al arrancar crea un volumen de posproceso y multiplica so
 | MW19 (video) | 10 | 20 | 52 | 76 | 105 | 229 | 237 | 18 | 7,0 |
 | keeper antes | 23,5 | 41,5 | 114 | 152 | 183 | 216 | 229 | 13,4 | 7,1 |
 | ronda 1 (2026-12-27) | 12,5 | 19,1 | 53 | 84 | 124 | 196 | 208 | 17,0 | 7,5 |
-| **ronda 2 (2026-12-30)** | 15,8 | 28,5 | 66 | 91 | 116 | 164 | 180 | 22,4 | 8,6 |
+| ronda 2 (2026-12-30) | 15,8 | 28,5 | 66 | 91 | 116 | 164 | 180 | 22,4 | 8,6 |
+| **ronda 3 (2026-12-30)** | 8,6 | 19,6 | 54 | 80 | 105 | 158 | 176 | 25,5 | 9,0 |
 
 Las luces altas quedan más bajas que en el video porque ahí el cielo es blanco nublado y el de Armistice es azul.
 
@@ -38,10 +39,22 @@ Las luces altas quedan más bajas que en el video porque ahí el cielo es blanco
 - **En números no está más cerca de MW19**: sombras más claras y luces más bajas que el video (p95 164 contra 229). Variante probada que
   acerca hasta p75: `Mie 0.03`, `EV -0.45`, `Slope 1.1`, `Shoulder 0.16` → 9 / 20 / 54 / 79 / 105 / 158 / 175.
 - El disco de 2,5° también desdibuja la reja que el tragaluz proyecta en King y Killhouse, nítida en las referencias.
-- **`r.Lumen.Reflections.Allow` y `…ProbeResolution` en `DefaultEngine.ini` traban las opciones**: ese archivo manda sobre la calidad
-  elegida, así que «Reflejos» en bajo ya no apaga los de Lumen ni «Iluminación» baja las sondas. En calidad alta esos ya eran los valores:
-  quitar las dos líneas da la misma imagen y destraba las opciones.
 - Costo (12 jugadores, 1080p, editor `-game`): Armistice 15,0 → 16,0 ms por cuadro (p99 20,3 → 23,4); Shipment 16,6 → 17,4.
+
+## Ronda 3 (2026-12-30, la que quedó)
+Sobre la ronda 2: `EV -0.45`, `Slope 1.1`, `Shoulder 0.16`, `Mie 0.03`, `EVMin -4`. Talón 0,44 y exposición local 0,55 / 0,65 sin cambios.
+
+| p5 / p25 / p50 / p75 / p95 | MW19 (capturas) | Ronda 2 | Ronda 3 |
+|---|---|---|---|
+| Shipment | 21 / 49 / 86 / 147 / 213 | 40 / 72 / 95 / 125 / 195 | 30 / 61 / 84 / 115 / 194 |
+| Killhouse | 49 / 71 / 88 / 110 / 175 | 28 / 54 / 78 / 102 / 167 | 25 / 52 / 78 / 104 / 181 |
+| King | 24 / 44 / 68 / 97 / 170 | 38 / 59 / 77 / 103 / 188 | 33 / 55 / 75 / 104 / 199 |
+
+- Con `EVMin -2` la curva nueva aplastaba el cuarto de madera de Killhouse (píxeles por debajo de 16: de 12 % a 25 %). Más rebote, cielo o
+  exposición local movían poco; bajar el piso a -4 lo deja en 6 % y no toca Armistice ni Shipment.
+- **No poner en `[RendererSettings]` cvars que maneja la calidad gráfica** (`r.Lumen.Reflections.Allow`, `…ProbeResolution`): ese archivo
+  manda sobre la opción elegida y la traba. Se quitaron las dos; comprobado que «Reflejos» en 0 apaga los de Lumen. En Épico (3) valen
+  1 y 32, igual que cuando estaban fijas; en Alto (2) las sondas bajan a 16.
 
 ## Nivel frontend
 Exposición manual por zona. Con el banco de la armería comparado contra las capturas (p25 / p50 / mesa):

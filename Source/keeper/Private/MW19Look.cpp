@@ -37,7 +37,7 @@ namespace
 	};
 	// Salen de comparar percentiles de luminancia, saturación y tinte con los videos (Docs/LOOK.md).
 	FLook GLooks[2] = {
-		{ -0.25f, -2.f, 5.f, 0.98f, 0.44f, 0.2f, 1.02f, 0.87f, FVector(1.01, 1.0, 0.98), FVector(1.03, 1.0, 0.95), 6500.f, 0.55f, 0.5f, 0.12f, 0.f, 0.55f, 0.65f, 1.2f, 5700.f, 1.5f, 1.1f, 0.9f, 2.5f, 0.02f },
+		{ -0.45f, -4.f, 5.f, 1.1f, 0.44f, 0.16f, 1.02f, 0.87f, FVector(1.01, 1.0, 0.98), FVector(1.03, 1.0, 0.95), 6500.f, 0.55f, 0.5f, 0.12f, 0.f, 0.55f, 0.65f, 1.2f, 5700.f, 1.5f, 1.1f, 0.9f, 2.5f, 0.03f },
 		{ 0.f, -0.5f, 5.f, 0.88f, 0.55f, 0.26f, 1.f, 0.9f, FVector(0.93, 0.98, 1.14), FVector(1.0, 1.0, 1.0), 6200.f, 0.45f, 0.45f, 0.08f, 0.006f, 0.95f, 0.95f, 1.4f, 6300.f, 1.f, 0.55f, 1.f, 0.f, 0.f } };
 
 	float* Field(FLook& L, const FString& K)
