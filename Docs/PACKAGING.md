@@ -59,3 +59,16 @@
   partida» seis veces, siempre de vuelta al menú, sin cierres.
 - Shipping definitiva con la luz de la ronda 3 (`LOOK.md`): vuelta a armar con lo ya cocinado, 15 min. Killhouse, King y Shipment jugados y
   abandonados desde el menú, sin cierres.
+
+## Cuarta versión (2026-12-30: aire, contacto, capas de mugre y acero de la ronda 4)
+- Development, `-Rapido`: 47 min, 6,2 GB con los símbolos. **Shipping pospuesta por pedido de Ghost**: lo que hay en `Saved/StagedBuilds` es
+  Development. Para armarla con lo ya cocinado: `package.ps1 -Conf Shipping -SoloArmar`.
+- 1080p, RTX 3070, con bots, 17-19 s por mapa. Ningún cierre.
+
+| Mapa | Jugadores | Cuadro (mediana) | p99 | Peor | Antes |
+|---|---|---|---|---|---|
+| Shipment | 12 | 15,7 ms (64 fps) | 22,4 ms | 26 ms | 13,5 ms |
+| Killhouse | 8 | 13,8 ms (72 fps) | 19,5 ms | 22 ms | 12,8 ms |
+| King | 4 | 12,0 ms (83 fps) | 18,9 ms | 29 ms | 10,2 ms |
+
+- Los bots no repiten el recorrido, así que la diferencia con la versión anterior no es solo de la imagen.
