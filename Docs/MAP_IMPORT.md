@@ -65,3 +65,16 @@ Mismos pasos, más dos al final. `MAPIMPORT_MAP` / `MAPIMPORT_SRC` dicen qué ma
 - **Minimapa**: `cg_minimapBake 60 560` en King y Killhouse, `60 1500` en Shipment (ver `Docs/HUD.md`).
 - **Foto aérea y de carga**: ver las cabeceras de `Scripts/match/aerial.py` y `loading_pictures.py`.
 - **Límite conocido**: en King falta la franja roja de las paredes: no viene en el export.
+
+## Capas de mugre (2026-12-30)
+Pasos: `python -I Scripts/map_import/layers.py <export> <mapa>` y después la fase `layers` de `ue_import_map.py` (con el editor compilado).
+
+- **Color de vértice.** El `.c2m` lo trae y `c2m_convert.py` lo salteaba. En capas sueltas el alfa es cuánto se ven. En superficies de 2 y 3
+  capas (`_0_2_2_`, `_0_3_3_` en el TechSet: casi todos los pisos y paredes) verde, azul y alfa son los pesos de las capas de arriba.
+  `cg_vertexColors` los pasa a la malla por posición (error máximo 0,017 cm, ninguno sin pareja en Shipment).
+- **Qué hace cada peso es un estimado**: Husky exporta solo las texturas de la primera capa. Verde = suciedad oscura, azul = humedad (más
+  oscuro, brillante y liso), alfa = mugre de rincones. El dibujo sí es el de IW; un ruido le rompe el borde.
+- `M_IW_Opaque`: interruptor `Layers`; `DirtAmount`, `DampAmount`, `RoughVar` (0,3), `NormalBoost` (1,3). `M_IW_Masked`: `VertexBlend` y
+  `HeightBlend`. Para retocar solo el código: `MAPIMPORT_LAYERS=codigo`.
+- **Máscaras en el canal verde** (rojo lleno): se importaban por el rojo y la capa salía entera. Eran los rectángulos claros de los
+  contenedores, que en realidad son el logo de Cromwell. Los de TAAC y Rothwynn no están en el export (`shipping_container_logo_blank_r`).

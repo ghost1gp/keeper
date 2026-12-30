@@ -68,3 +68,7 @@ Rangers I (MilSim), Rasp (Thirst) y Barrage parecían mojados. Script: `Scripts/
    la página de facciones se apaga solo mientras saca la foto. `portraits.py` reimporta los nueve: si solo cambiaron tres, descartar el resto.
 
 Antes de dar por bueno un operador importado: mirar el alpha del color. Si en la piel o la tela no es casi negro, no es metal.
+
+## Ronda 4: acero más pulido (2026-12-30)
+`iw9_instances.py`: en Kastov, AR15 y MP5 las piezas con acero (receiver, cañones, frenos, miras, rieles, cargadores metálicos) van a
+`Roughness Scale` 0,8 y `Rough Specular` 0,5; el polímero queda en 1 y 0,38 (antes 0,3 todo). El guardamanos comparte material con el cañón.

@@ -41,7 +41,7 @@ Las luces altas quedan más bajas que en el video porque ahí el cielo es blanco
 - El disco de 2,5° también desdibuja la reja que el tragaluz proyecta en King y Killhouse, nítida en las referencias.
 - Costo (12 jugadores, 1080p, editor `-game`): Armistice 15,0 → 16,0 ms por cuadro (p99 20,3 → 23,4); Shipment 16,6 → 17,4.
 
-## Ronda 3 (2026-12-30, la que quedó)
+## Ronda 3 (2026-12-30)
 Sobre la ronda 2: `EV -0.45`, `Slope 1.1`, `Shoulder 0.16`, `Mie 0.03`, `EVMin -4`. Talón 0,44 y exposición local 0,55 / 0,65 sin cambios.
 
 | p5 / p25 / p50 / p75 / p95 | MW19 (capturas) | Ronda 2 | Ronda 3 |
@@ -55,6 +55,35 @@ Sobre la ronda 2: `EV -0.45`, `Slope 1.1`, `Shoulder 0.16`, `Mie 0.03`, `EVMin -
 - **No poner en `[RendererSettings]` cvars que maneja la calidad gráfica** (`r.Lumen.Reflections.Allow`, `…ProbeResolution`): ese archivo
   manda sobre la opción elegida y la traba. Se quitaron las dos; comprobado que «Reflejos» en 0 apaga los de Lumen. En Épico (3) valen
   1 y 32, igual que cuando estaban fijas; en Alto (2) las sondas bajan a 16.
+
+## Ronda 4 (2026-12-30): aire, contacto y tono partido
+Pedido de Ghost: la imagen se veía "limpia y al vacío". Los valores comunes están en `GDefaults`, los de cada mapa en `GMapLooks` (`MW19Look.cpp`).
+
+| | Todos | Shipment | Killhouse | King |
+|---|---|---|---|---|
+| Dispersión del sol en la niebla | ×3 | ×2,5 | ×3,5 | ×3,5 |
+| Extinción / brillo hacia la cámara | 1,5 / 0,7 | 1,2 / 0,7 | 1,5 / 0,7 | 1,5 / 0,7 |
+| Densidad de la niebla del mapa | ×1 | ×0,26 | ×2,5 | ×2,5 |
+| Disco del sol | 2,5° | 2,5° | 0,85° | 0,85° |
+| Cielo (intensidad, tinte) | ×1,5, neutro | ×1,5, (0,93 1 1,2) | ×2, (0,85 1 1,42) | ×2, (0,85 1,03 1,57) |
+
+Oclusión 0,95 / 120 cm / 2,2; sombra de contacto del sol 0,1; tinte del sol (1, 0,92, 0,80); sombras (0,95 0,98 1,04), luces (1,03 1 0,95).
+
+| p5 / p25 / p50 / p75 / p95 | MW19 | Ronda 3 | Ronda 4 |
+|---|---|---|---|
+| Shipment | 21 / 49 / 86 / 147 / 213 | 30 / 61 / 84 / 115 / 194 | 26 / 63 / 91 / 122 / 204 |
+| Killhouse | 49 / 71 / 88 / 110 / 175 | 25 / 52 / 78 / 104 / 181 | 26 / 55 / 82 / 104 / 173 |
+| King | 24 / 44 / 68 / 97 / 170 | 33 / 55 / 75 / 104 / 199 | 36 / 56 / 79 / 115 / 190 |
+
+Azul sobre rojo en sombras / luces: Shipment MW19 0,85 / 0,95, antes 1,10 / 0,91, ahora 0,93 / 0,86. Killhouse MW19 0,91 / 0,90, antes
+0,65 / 0,82, ahora 0,81 / 0,84. King MW19 0,79 / 0,80, ahora 0,80 / 0,86. Armistice: mediana 80, igual que antes.
+
+- **`WhiteTemp` 5900 enfría**: en UE por debajo de 6500 la imagen va al azul. El calor sale del tinte del sol.
+- **Lumen ignora la oclusión del volumen** salvo con `r.Lumen.ScreenProbeGather.ShortRangeAO=0` y `r.Lumen.DiffuseIndirect.SSAO=1`:
+  `UseVolumeAO` los cambia por código. La iluminación global de pantalla (SSGI) y Lumen son excluyentes: quedó Lumen.
+- El cielo de Killhouse y King está puesto cálido en el mapa: por eso el tinte frío es más fuerte ahí.
+- Costo (editor `-game`, 1080p, sin bots, placa): Shipment 14,4 → 15,4 ms; Killhouse 14,9 → 15,1 (ya tenía niebla volumétrica).
+- `cg_lookSet` acepta también `suntint`, `skytint`, `fogtint`, `shadow` y `high` con tres números.
 
 ## Nivel frontend
 Exposición manual por zona. Con el banco de la armería comparado contra las capturas (p25 / p50 / mesa):
