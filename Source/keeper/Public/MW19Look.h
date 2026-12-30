@@ -9,6 +9,7 @@ class APostProcessVolume;
 class UDirectionalLightComponent;
 class UMaterialInstanceDynamic;
 class USceneCaptureComponent2D;
+class USkyAtmosphereComponent;
 class USkyLightComponent;
 class UTextureRenderTarget2D;
 
@@ -53,10 +54,12 @@ private:
 	UPROPERTY() TObjectPtr<USceneCaptureComponent2D> GhostCapture;
 	UPROPERTY() TObjectPtr<UTextureRenderTarget2D> GhostTex;
 	int32 BlastWarm = 0;
-	struct FSun { TWeakObjectPtr<UDirectionalLightComponent> Light; float Intensity, Indirect, Temperature; bool bUseTemperature; };
+	struct FSun { TWeakObjectPtr<UDirectionalLightComponent> Light; float Intensity, Indirect, Temperature, Angle; bool bUseTemperature; };
 	struct FSky { TWeakObjectPtr<USkyLightComponent> Light; float Intensity; };
+	struct FAir { TWeakObjectPtr<USkyAtmosphereComponent> Air; float Mie; };
 	TArray<FSun> Suns;
 	TArray<FSky> Skies;
+	TArray<FAir> Airs;
 	int32 Applied = -1;
 	float GrainApplied = 1.f;
 	bool bBlurApplied = false;

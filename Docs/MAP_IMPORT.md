@@ -59,6 +59,7 @@ Mismos pasos, más dos al final. `MAPIMPORT_MAP` / `MAPIMPORT_SRC` dicen qué ma
   el editor con placa de video.
 - `MAPIMPORT_ONLY=glass,…` rehace solo los materiales con ese texto. `MAPIMPORT_MASTERS=1` rehace los maestros, pero el editor se cierra al borrar
   un grafo ya usado: para agregar un parámetro, hacerlo como `ensure_tint` / `ensure_gloss`.
+- Desde 2026-12-30 los reflejos en vivo son de Lumen (`r.ReflectionMethod=1`); las capturas quedan de respaldo.
 - Volver a hornear reflejos encima de un `_BuiltData` cerraba el editor sin guardar (el paquete viene cargado a medias) y el mapa quedaba sin
   datos. Corregido en `cg_buildReflections`; el registro tiene que decir `16 de 16 capturas con datos … guardado=1`.
 - **Minimapa**: `cg_minimapBake 60 560` en King y Killhouse, `60 1500` en Shipment (ver `Docs/HUD.md`).

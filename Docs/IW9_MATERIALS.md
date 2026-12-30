@@ -32,7 +32,8 @@ Referencias: 9 capturas de Ghost (maniquíes, M4, Kastov, MP5) y los videos de M
 ## Gotchas
 - La primera corrida después de tocar un master sale con materiales a medio compilar (brazos sin normales): descartarla.
 - `delete_all_material_expressions` no borra todo de una pasada: repetir.
-- `r.ReflectionMethod=0` (cambio de Ghost, antes 1): los metales solo reflejan el cielo y el color del piso.
+- `r.ReflectionMethod=1` (Lumen) desde 2026-12-30, pedido de Ghost. Las fotos y medidas anteriores son con 0: los metales reflejaban solo
+  el cielo y el color del piso.
 - Un reimportado con IWToUE puede volver a poner `Default Spec` y texturas: correr `iw9_instances.py`.
 
 ## Ronda 2: cuello de los maniquíes y balas del cargador

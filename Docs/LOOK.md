@@ -5,8 +5,8 @@ No modifica los mapas: al arrancar crea un volumen de posproceso y multiplica so
 
 ## Por qué MW19 se ve así
 1. **Está mucho más oscuro de lo que parece.** La mediana de los videos es 76 de 255; keeper estaba en 152.
-2. **Contraste sol/sombra fuerte.** El sol sube (×1,8, 5750 K) y el rebote baja (×0,5): la sombra es sombra, sin relleno parejo.
-3. **Los negros no llegan a cero** (percentil 1 = 10): hay un piso de luz (`Lift`).
+2. **Sombras abiertas y de borde blando.** Ver «Ronda 2»: con sol ×1,8 y rebote ×0,5 quedaba contraste de maqueta.
+3. **Los negros no llegan a cero** (percentil 1 = 10).
 4. **Poco color** (saturación 18 %), sombras casi neutras y luces apenas cálidas.
 5. Viñeta, bloom y grano suaves.
 
@@ -15,9 +15,33 @@ No modifica los mapas: al arrancar crea un volumen de posproceso y multiplica so
 |---|---|---|---|---|---|---|---|---|---|
 | MW19 (video) | 10 | 20 | 52 | 76 | 105 | 229 | 237 | 18 | 7,0 |
 | keeper antes | 23,5 | 41,5 | 114 | 152 | 183 | 216 | 229 | 13,4 | 7,1 |
-| **keeper ahora** | 12,5 | 19,3 | 52 | 82 | 123 | 197 | 212 | 17,2 | 7,4 |
+| ronda 1 (2026-12-27) | 12,5 | 19,1 | 53 | 84 | 124 | 196 | 208 | 17,0 | 7,5 |
+| **ronda 2 (2026-12-30)** | 15,8 | 28,5 | 66 | 91 | 116 | 164 | 180 | 22,4 | 8,6 |
 
 Las luces altas quedan más bajas que en el video porque ahí el cielo es blanco nublado y el de Armistice es azul.
+
+## Ronda 2 (2026-12-30, pedido de Ghost)
+| | Ronda 1 | Ronda 2 |
+|---|---|---|
+| Reflejos (`r.ReflectionMethod`) | 0 | 1 (Lumen) |
+| Sol | ×1,8, 5750 K | ×1,2, 5700 K, disco de 2,5° como mínimo (penumbra) |
+| Rebote | ×0,5 | ×1,1 |
+| Talón de la curva / `Lift` | 0,55 / 0,006 | 0,44 / 0 |
+| Exposición local sombras / luces | 0,95 / 0,95 | 0,55 / 0,65 |
+| Saturación general / sombras | 0,9 / 1 | 0,87 / 0,90 |
+| Bruma (`Mie`) | la del mapa | 0,02 como mínimo |
+| Piso de exposición (`EVMin`) | -0,5 | -2 |
+
+- `EVMin` no estaba en el pedido: con el rebote nuevo los interiores tocaban ese piso. Mediana de King 51 → 77 (referencia 68), Killhouse
+  51 → 78 (referencia 88). Armistice no cambia.
+- A la vista: se ve el detalle en la sombra, el piso ya no parece helado y el arma no sale plateada bajo techo.
+- **En números no está más cerca de MW19**: sombras más claras y luces más bajas que el video (p95 164 contra 229). Variante probada que
+  acerca hasta p75: `Mie 0.03`, `EV -0.45`, `Slope 1.1`, `Shoulder 0.16` → 9 / 20 / 54 / 79 / 105 / 158 / 175.
+- El disco de 2,5° también desdibuja la reja que el tragaluz proyecta en King y Killhouse, nítida en las referencias.
+- **`r.Lumen.Reflections.Allow` y `…ProbeResolution` en `DefaultEngine.ini` traban las opciones**: ese archivo manda sobre la calidad
+  elegida, así que «Reflejos» en bajo ya no apaga los de Lumen ni «Iluminación» baja las sondas. En calidad alta esos ya eran los valores:
+  quitar las dos líneas da la misma imagen y destraba las opciones.
+- Costo (12 jugadores, 1080p, editor `-game`): Armistice 15,0 → 16,0 ms por cuadro (p99 20,3 → 23,4); Shipment 16,6 → 17,4.
 
 ## Nivel frontend
 Exposición manual por zona. Con el banco de la armería comparado contra las capturas (p25 / p50 / mesa):

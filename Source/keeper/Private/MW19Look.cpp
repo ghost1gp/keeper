@@ -2,6 +2,7 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/DirectionalLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
+#include "Components/SkyAtmosphereComponent.h"
 #include "Components/SkyLightComponent.h"
 #include "Engine/DirectionalLight.h"
 #include "Engine/PostProcessVolume.h"
@@ -31,23 +32,25 @@ namespace
 		float Lift;						// negro mínimo (lineal)
 		float LocalShadow, LocalHigh;	// exposición local (1 = apagada)
 		float Sun, SunTemp, Sky, Indirect;	// multiplicadores de sol, cielo y rebote
+		float SatShadow;				// saturación solo de las sombras
+		float SunAngle, Mie;			// disco del sol (grados: penumbra) y bruma del aire: lo que traiga el mapa, como mínimo esto
 	};
 	// Salen de comparar percentiles de luminancia, saturación y tinte con los videos (Docs/LOOK.md).
 	FLook GLooks[2] = {
-		{ -0.25f, -0.5f, 5.f, 0.98f, 0.55f, 0.2f, 1.02f, 0.78f, FVector(1.01, 1.0, 0.98), FVector(1.03, 1.0, 0.95), 6500.f, 0.55f, 0.5f, 0.12f, 0.012f, 1.f, 1.f, 1.8f, 5750.f, 1.5f, 0.5f },
-		{ 0.f, -0.5f, 5.f, 0.88f, 0.55f, 0.26f, 1.f, 0.9f, FVector(0.93, 0.98, 1.14), FVector(1.0, 1.0, 1.0), 6200.f, 0.45f, 0.45f, 0.08f, 0.006f, 0.95f, 0.95f, 1.4f, 6300.f, 1.f, 0.55f } };
+		{ -0.25f, -2.f, 5.f, 0.98f, 0.44f, 0.2f, 1.02f, 0.87f, FVector(1.01, 1.0, 0.98), FVector(1.03, 1.0, 0.95), 6500.f, 0.55f, 0.5f, 0.12f, 0.f, 0.55f, 0.65f, 1.2f, 5700.f, 1.5f, 1.1f, 0.9f, 2.5f, 0.02f },
+		{ 0.f, -0.5f, 5.f, 0.88f, 0.55f, 0.26f, 1.f, 0.9f, FVector(0.93, 0.98, 1.14), FVector(1.0, 1.0, 1.0), 6200.f, 0.45f, 0.45f, 0.08f, 0.006f, 0.95f, 0.95f, 1.4f, 6300.f, 1.f, 0.55f, 1.f, 0.f, 0.f } };
 
 	float* Field(FLook& L, const FString& K)
 	{
 #define F(Name) if (K.Equals(TEXT(#Name), ESearchCase::IgnoreCase)) return &L.Name;
 		F(EV) F(EVMin) F(EVMax) F(Slope) F(Toe) F(Shoulder) F(Contrast) F(Sat) F(Temp) F(Vignette) F(Bloom) F(Grain) F(Lift) F(LocalShadow) F(LocalHigh)
-		F(Sun) F(SunTemp) F(Sky) F(Indirect)
+		F(Sun) F(SunTemp) F(Sky) F(Indirect) F(SatShadow) F(SunAngle) F(Mie)
 #undef F
 		return nullptr;
 	}
 
 	FAutoConsoleCommandWithWorldAndArgs CmdLookSet(TEXT("cg_lookSet"),
-		TEXT("Ajusta la gradación activa: cg_lookSet <campo> <valor> (EV EVMin EVMax Slope Toe Shoulder Contrast Sat Temp Vignette Bloom Grain Lift LocalShadow LocalHigh Sun SunTemp Sky Indirect) o shadow/high <r> <g> <b>."),
+		TEXT("Ajusta la gradación activa: cg_lookSet <campo> <valor> (EV EVMin EVMax Slope Toe Shoulder Contrast Sat Temp Vignette Bloom Grain Lift LocalShadow LocalHigh Sun SunTemp Sky Indirect SatShadow SunAngle Mie) o shadow/high <r> <g> <b>."),
 		FConsoleCommandWithWorldAndArgsDelegate::CreateLambda([](const TArray<FString>& A, UWorld* W)
 		{
 			if (A.Num() < 2 || !W) return;
@@ -68,8 +71,9 @@ void UMW19LookSubsystem::OnWorldBeginPlay(UWorld& InWorld)
 		if (It->ActorHasTag(TEXT("MW19Look.Off"))) bOff = true;
 		if (ADirectionalLight* D = Cast<ADirectionalLight>(*It))
 			if (UDirectionalLightComponent* C = Cast<UDirectionalLightComponent>(D->GetLightComponent()))
-				Suns.Add({ C, C->Intensity, C->IndirectLightingIntensity, C->Temperature, static_cast<bool>(C->bUseTemperature) });
+				Suns.Add({ C, C->Intensity, C->IndirectLightingIntensity, C->Temperature, C->LightSourceAngle, static_cast<bool>(C->bUseTemperature) });
 		if (ASkyLight* S = Cast<ASkyLight>(*It)) Skies.Add({ S->GetLightComponent(), S->GetLightComponent()->Intensity });
+		if (USkyAtmosphereComponent* A = It->FindComponentByClass<USkyAtmosphereComponent>()) Airs.Add({ A, A->MieScatteringScale });
 	}
 	bBegun = true;
 }
@@ -105,9 +109,12 @@ void UMW19LookSubsystem::Apply(int32 Look)
 			C->SetIndirectLightingIntensity(Look ? S.Indirect * L.Indirect : S.Indirect);
 			C->SetUseTemperature(Look ? true : S.bUseTemperature);
 			C->SetTemperature(Look ? L.SunTemp : S.Temperature);
+			C->SetLightSourceAngle(Look ? FMath::Max(S.Angle, L.SunAngle) : S.Angle);
 		}
 	for (const FSky& S : Skies)
 		if (USkyLightComponent* C = S.Light.Get()) C->SetIntensity(Look ? S.Intensity * L.Sky : S.Intensity);
+	for (const FAir& A : Airs)
+		if (USkyAtmosphereComponent* C = A.Air.Get()) C->SetMieScatteringScale(Look ? FMath::Max(A.Mie, L.Mie) : A.Mie);
 
 	if (!Volume)
 	{
@@ -135,17 +142,17 @@ void UMW19LookSubsystem::Apply(int32 Look)
 	SET(WhiteTemp, L.Temp);
 	SET(ColorContrast, FVector4(1, 1, 1, L.Contrast));
 	SET(ColorSaturation, FVector4(1, 1, 1, L.Sat));
+	SET(ColorSaturationShadows, FVector4(1, 1, 1, L.SatShadow));
 	SET(ColorGainShadows, FVector4(L.ShadowGain.X, L.ShadowGain.Y, L.ShadowGain.Z, 1));
 	SET(ColorGainHighlights, FVector4(L.HighGain.X, L.HighGain.Y, L.HighGain.Z, 1));
 	SET(ColorOffsetShadows, FVector4(0, 0, 0, L.Lift));
 	SET(VignetteIntensity, L.Vignette);
 	SET(BloomIntensity, L.Bloom);
 	SET(FilmGrainIntensity, L.Grain * GrainApplied);
-	if (bBlurApplied)
-	{
-		SET(MotionBlurAmount, 0.4f);
-		SET(MotionBlurMax, 4.f);
-	}
+	SET(LensFlareIntensity, 0.f);
+	SET(MotionBlurTargetFPS, 0);
+	SET(MotionBlurAmount, bBlurApplied ? 0.4f : 0.f);
+	SET(MotionBlurMax, 4.f);
 #undef SET
 }
 
